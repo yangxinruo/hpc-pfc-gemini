@@ -128,11 +128,20 @@ r      = attn @ values          # [L]·[L,2d] → [2d]
 
 ### 部件 5:输出层(用 rule 选前驱/后继)
 
-- **做法 A(第一版用):** 把 r(64)与 hidden(64)拼起来过小 MLP → N 维 logits,
-  cross-entropy 对正确答案 token 训。让网络自己学会"rule=succ 时用 r 的后半段"。
-- **做法 B(无训练 sanity check,先跑这个):** succ 时直接取 r 的后 32 维,
-  与所有 item embedding 算相似度看 argmax 是否为正确答案。**不训练**,纯检查 memory 构造 + attention 对不对。
-  先过做法 B(把构造/接口 bug 和训练 bug 分开),再上做法 A。
+三个层次,分工明确:
+
+- **做法 B(无训练 sanity check):已完成。** succ 时直接取 r 的后 32 维,与所有 item
+  embedding 算相似度看 argmax。纯检查 memory + attention,不训练。见第 3 步进度。
+- **做法 A′(第 4 步第一版,已定):** `v = MLP([hidden; r]) → R^d`,再 `logits = v @ E.T`。
+  即**绑定 readout**——和做法 B 的读出形式(`vec @ E.T`)一致,于是第 3 步量到的 100%
+  直接就是 A′ 的天花板,「第 3 步是第 4 步的对照实验」这个性质完整保留。
+- **做法 A(变体,留作对比):** `logits = MLP([hidden; r]) → N` 维,自由 head,不假设输出是某个
+  embedding。若 A 训不动而 A′ 训得动,这个差本身就是结果(「rule 门控的难点在输出几何」)。
+
+两者都实现,一个 flag 切换,先跑 A′。注意:两者都消费 `r`,所以都属于「PFC + HPC」;
+**只看 `hidden`、不看 `r` 的 vanilla-PFC readout 在本级是 chance 天花板(10%)**——因为序列
+不进 hidden,只给 `(item, rule)` 答案就不确定。把 head 写成「hidden-only ↔ hidden+r 一行可切」,
+vanilla 就是一个自带的负对照(比破坏 memory 更 principled),不必单独建模型。
 
 ### loss
 
@@ -145,8 +154,22 @@ r      = attn @ values          # [L]·[L,2d] → [2d]
 - **Same rule, different graphs:** 训练用一部分随机序列,测试用没见过的新序列。
   准确率不掉 = controller 学到的是"查前驱/后继"这个操作,不是背特定序列。几乎必 work,但要量出来作 baseline。
 - **Different rules, same graph:** 固定一个序列,succ / pred 都问,看同一 memory 能否被两 rule 复用。
-  真正有意思的:存很多 trial 的 hidden 做 PCA,按 rule 上色,看 succ / pred 是否分离在不同子空间。
-  这是第一次把"模型内部表征"和"科学假设"对上号——后面所有 representation 分析的雏形。
+
+**诊断怎么做(⚠️ 以下三条只对当前的单步简化版有效,见下方限定):**
+
+1. **`cos(q, E[item])` 的训练曲线(训练期指标,不是表征分析)。** 未训练时约 `0.00 ± 0.17`;
+   若涨到接近 1,就是「controller 学会了 content-based addressing」的**直接**证据。一个标量。
+2. **hidden 的加性分解(替代 PCA 的表征诊断)。** 收集所有 `(item, rule)` 的 hidden,
+   拟合 `h(item, rule) ≈ a(item) + b(rule)`,看残差。**这才是 factorization 的表征版**,
+   而且**可能失败**、因而可证伪。
+3. **对 `r` 两半做 ablation(因果检验,替代 PCA)。** 把 `r` 的 succ 半段置零:succ 准确率应崩、
+   pred 准确率应纹丝不动。这是「定位与选择分离 / PFC 存 rule」的**因果**证据,比看图有力。
+
+**为什么不用「hidden 做 PCA 按 rule 上色」:** 本级 `hidden = f(item, rule)`,rule 本就是它的输入,
+只有 `N×2 = 20` 个离散状态,按 rule 一定分离——这是构造的必然,不是发现,不可证伪。
+
+**⚠️ 限定:上面三条是为本级的单步 regime 量身定的。** 一旦 controller 跑多步、或 task 有更丰富的
+结构,`hidden` 变成一条轨迹、状态数不再是 20,届时 PCA / 动力学分析重新有意义,这三条要重新审视。
 
 ### 动手顺序(严格执行,别跳步)
 
@@ -155,8 +178,9 @@ r      = attn @ values          # [L]·[L,2d] → [2d]
 2. **memory 构造:** 序列 → keys `[L,d]`、values `[L,2d]`。单独测:手动挑一行,验证 value 前半是不是真的是前驱 embedding。
 3. **无训练 sanity check(做法 B):** embedding 随机初始化即可(随机高维向量近似正交,content matching 大概率能区分)。
    跑一遍看 argmax 准确率。**过了 = 管道数学上通了。这是第一级的命门,务必过了再往下。**
-4. **加 GRU + 做法 A 的 MLP,端到端训练**,看 loss 降、准确率涨。
-5. **存 attention 权重**确认接近 one-hot;**存 hidden 做 PCA**看 rule 是否可分。
+4. **加 GRUCell + 做法 A′ 的绑定 readout,端到端训练**,看 loss 降、准确率涨。
+5. **存 attention 权重**确认接近 one-hot;跑上面「量化 factorization」里的三个诊断
+   (`cos(q, E[item])` 曲线、hidden 加性分解、`r` 两半 ablation)。**不做 hidden-PCA**(理由见上)。
 6. **跑两个 factorization 测试。**
 
 第 1–3 步纯逻辑无训练,可独立完成。第 4 步起涉及训练循环和调参。
@@ -249,8 +273,24 @@ r      = attn @ values          # [L]·[L,2d] → [2d]
       若 `E` 可学,两步的 `E` 是两张表,这个对照就没了。
   (c) 让第一级成为 co-training 策略 (a)(pre-train → freeze → 只训 PFC + 接口)的忠实预演。
       第三级把 `E` 换成 TEM 学出的表征时,接口与诊断可原样搬过来。这就是 HPC / PFC 的分离。
-  (d) 第 5 步 hidden 的 PCA 不会被漂移的 embedding 混淆。
+  (d) 第 5 步的表征诊断不会被漂移的 embedding 混淆。
 - **`make_memory` 内部不 `detach`。** 冻结由调用方通过 `E.requires_grad_(False)` 表达。
   注意 `requires_grad=False` 与 `detach()` **不等价**:前者是整张表的全局开关,后者能只切断一条路径。
   若将来需要「memory 侧冻结、query 侧可学」这种**不对称**配置,必须在调用点写
   `make_memory(seq, E.detach())`——`requires_grad` 这个 flag 表达不了它。
+- **模型持有 `E` 用 `register_buffer`,不用 `nn.Parameter(requires_grad=False)`。**
+  buffer 根本不进 `model.parameters()`,optimizer 物理上碰不到它;且 `.to(device)` / `state_dict()`
+  照常带上它。`requires_grad=False` 的 Parameter 仍会被塞进 optimizer,只是碰巧 `grad is None`——
+  那是薄冰不是墙。同 dataclass 而非 tuple 的思路:让做错在结构上不可能。
+- **第 4 步输出层先用做法 A′(绑定 readout `logits = (MLP([hidden; r])) @ E.T`),A 作变体。**
+  理由:A′ 与做法 B 读出形式一致,保住「第 3 步 = 第 4 步对照」;A 是自由 head。两者都实现、flag 切换。
+  只看 hidden 的 vanilla-PFC readout 在本级是 chance 天花板(序列不进 hidden),
+  留作自带负对照,不单独建模型。详见部件 5。
+- **controller 用 `nn.GRUCell`,不搬旧的 `MyGRUCell`。** 第一级单步、`h0=0`,LayerNorm/dropout
+  无用武之地,且 dropout 会污染 `attn`、`cos(q,E)` 等诊断量。注意单步 + 零初始 hidden 时 GRUCell
+  数学上退化为一个前馈层,recurrence 未被使用——所以**第一级不能用来论证「需要 GRU」**,
+  留 GRUCell 的唯一理由是第二级加多步推理时接口不变。「需不需要循环」这个假设第二级再质疑。
+- **第 5 步诊断放弃「hidden 做 PCA」,改用 `cos(q,E[item])` 曲线 + hidden 加性分解 + `r` 两半 ablation。**
+  理由:本级 `hidden=f(item,rule)` 只有 20 个离散状态、rule 本就是其输入,PCA 按 rule 必分离,
+  不可证伪。**这三条诊断仅对当前单步 regime 有效**;多步 / 更丰富 task 下 hidden 成轨迹,
+  PCA / 动力学分析重新有意义。详见「量化 factorization」。
