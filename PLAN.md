@@ -1,0 +1,244 @@
+# PLAN — HPC/PFC model 路线图
+
+> 这是项目的方法论主轴。coding agent 改代码前必须读此文件。
+> 科学讨论在别处(Claude.ai Project 对话)发散进行,讨论出的**结论**沉淀到这里。
+
+## 科学假设(项目最值钱的部分,先保护好)
+
+Propose:PFC 通过把 HPC 当作 cognitive map(relational map)来扩展其处理 long sequence 的能力
+——既有 PFC 的 flexibility,又有 HPC 提供的 relational structure。
+
+核心 factorization 是**双向**且可证伪的:
+
+- 同一个 PFC controller 能操作不同的 relational memory(same rule, different structure)
+- 同一个 HPC 结构能支持不同的 rule(different rule, same structure)
+
+长期目标 model 组件设想:HPC 用 Tim Behrens 组的 TEM 及其变体;PFC 初步设想基于 NTM / DNC
+(已能做 rule-based operation,但没有 structured memory)。**但这些是终点,不是起点**(见下面阶梯)。
+
+## 为什么不直接把 TEM 接到 DNC 上端到端训练(已讨论的结论)
+
+三个已识别的风险,记录在此以免重蹈:
+
+1. **接口失配(概念问题,不是工程问题):** TEM 不是 DNC 那种 addressable slot memory。
+   TEM 是 generative model,relational 结构隐式分布在 `g` 的 transition dynamics 和 binding 矩阵里,
+   没有现成的、语义清晰的 key/value 向量在那等你查。"PFC query 的到底是 TEM 的哪个 representation、
+   retrieve 回来的是什么类型的东西"必须在写训练代码前先在纸上想清楚。
+2. **训练目标打架:** TEM 靠 self-supervised sequence prediction 学出 grid-like / place-like code;
+   下游 task 是 rule-based 目标。端到端训 task loss 很可能冲垮 TEM 的 structural representation
+   ——得到一个能过 task 但 HPC module 里没有 relational 结构的网络,story 就塌了。
+   co-training 策略建议顺序:(c) 裸 relational memory 跑通机制 → (a) pre-train TEM 后 freeze,只训 PFC+接口
+   → (b) 联合训练但给 TEM 保留 auxiliary self-supervised loss 当 regularizer。
+3. **风险集中:** TEM 和 DNC 各自都以难复现、难训、超参敏感著称。两个串起来端到端训,
+   一旦不 work 根本 debug 不出是哪一环的问题——failure mode 全耦合。
+
+## 阶梯式实现计划(每一级都能独立证伪)
+
+- **第一级(当前):** 最小 PFC(GRU) + hand-crafted ground-truth relational memory + cross-attention。
+  只验证机制,不追求生物真实性。几乎无训练风险,一两周应有结论。**详细设计见下。**
+- **第二级:** 把 controller 从 GRU 换成 DNC(如果确实需要 addressable working memory),
+  或说服自己 GRU 就够。"我到底需不需要 DNC"是个要认真质疑的假设——DNC 可能 overkill,
+  且它的 external memory 会和 HPC memory 角色重叠。别默认要用。
+- **第三级:** 把 hand-crafted memory 换成 learned 的 TEM,处理上面的接口和 co-training 问题。
+  到这一步已有 work 的 baseline 和一套 diagnostic,TEM 掉不掉链子立刻能看出来。
+- **贯穿始终:** 从一开始就让 model 产出可与 neural data 对齐的变量(query 时刻、retrieve 的 node、
+  rank code、operation stage),别等模型搭完才回头想怎么和数据接——那样往往要重训。
+
+---
+
+## 第一级详细设计
+
+目标:验证「一个 controller 通过 query 一个内容完全正确的 relational memory 来解 task」能不能 work,
+并且能不能诱导出 factorization。只追求**能跑通、能证伪、每一部分完全理解**。
+
+### Task:一维序列上的 predecessor / successor query
+
+- N 个 item,用整数 token `0..N-1` 表示(如 N=10)。
+- 每个 trial:随机生成长度 L 的序列(如 `[3,7,1,9,4]`, L=5),它定义 relational 结构
+  (3 的后继是 7,7 的后继是 1 ……)。
+- query = (item, rule),rule ∈ {successor, predecessor}。
+  如 (item=7, rule=succ) → 答案 1;(item=7, rule=pred) → 答案 3。
+- **边界方案 A(已定,见决策记录):** 头元素没有前驱、尾元素没有后继,因此 query 只从
+  「有答案的位置」采样。不引入 NULL sentinel,答案空间就是 N,chance level = 1/N。
+  非法 query(尾问 succ / 头问 pred)一律抛异常,不返回错误答案。
+- **关键约束:序列本身不喂进 controller 的循环状态,序列信息只存在 memory 里。**
+  controller 只拿到 query,想答对就必须 query memory。物理上不让 controller 看到完整序列。
+
+### 数据流
+
+```
+序列 [3,7,1,9,4] ──构造──▶ Memory M(ground-truth key-value 向量)
+                                    │
+query (item=7, rule=succ) ──编码──▶ GRU controller ──▶ query 向量 q
+                                    │
+                    cross-attention: q 查 M ──▶ retrieved 向量 r
+                                    │
+                    [hidden; r] ──▶ 输出层 ──▶ 预测 token(答案=1)
+```
+
+### 部件 1:Memory 构造(本级核心,不学习)
+
+序列每个位置 = memory 一个 slot。对每个 slot:
+
+- **key** = 该位置 item 的 embedding。
+- **value** = `[emb(predecessor); emb(successor)]`(前驱 embedding 拼后继 embedding)。
+
+Controller 查时:用 item 匹配到那一行(content matching 定位),取回 value,
+再根据 rule 决定用前半(pred)还是后半(succ)。**定位与选择分离**——正对应
+HPC 存 relational 结构、PFC 存 rule 的假设。换 TEM 后这个 role division 还能延续。
+
+- embedding:第一级用一张**随机初始化后冻结**的 `nn.Embedding(N, d)`,d=32(`requires_grad=False`)。
+  **构造 memory 和编码 query 共用同一张表**,否则 content matching 不成立。
+  冻结的理由见 2026-07-10 决策记录:它让第 3 步的 sanity check 成为第 4 步的对照,
+  并让第一级成为 co-training 策略 (a)(pre-train → freeze → 只训 PFC + 接口)的忠实预演。
+- 维度:keys `[L, d]` = `[5, 32]`;values `[L, 2d]` = `[5, 64]`。
+- 头/尾 slot 缺失的那半段 value **填零向量**(边界方案 A 的直接后果)。零向量在 soft attention 下
+  只稀释 `r` 的模长,不会注入错误方向;而若 attention 错误地把峰值放到头行去答 pred,
+  `r ≈ 0`、与所有 item embedding 的相似度全趋近 0、argmax 退化——这是一个**响亮的 failure 信号**,
+  比填随机 sentinel 好 debug。切片一律走命名常量(`PRED_HALF` / `SUCC_HALF`),
+  因为 value 是 `[pred; succ]` 而 rule 编码是 `succ=0, pred=1`,**顺序相反**。
+
+### 部件 2:query 编码
+
+- item 用共享 embedding 表 → `[d]`。
+- rule 用另一个小表 `nn.Embedding(2, d_rule)` → `[d_rule]`。
+- 拼成 `[emb_item; emb_rule]` 作为 controller 输入。
+- **controller 只跑一步**(单步查询即可解此 task)。多步推理(backtracking / path-finding)留到后面需要时再引入,别现在抬高 debug 复杂度。
+
+### 部件 3:controller(GRU)
+
+- 输入:`[d + d_rule]`。
+- `GRUCell`,hidden size h=64,hidden0 零初始化,单步。
+- `nn.Linear(h, d)` 把 hidden 投影成 attention query 向量 q(降到 32 维以匹配 key)。
+
+### 部件 4:cross-attention(取回 relational fragment)
+
+标准 scaled dot-product attention:
+
+```
+scores = q @ keys.T / sqrt(d)   # q:[d], keys:[L,d] → [L]
+attn   = softmax(scores)        # [L],和为 1
+r      = attn @ values          # [L]·[L,2d] → [2d]
+```
+
+用 soft attention(可微)而非硬查表,是为了让第一级机制和后面几级**完全一致**,
+只换 memory 来源、不换机制。
+**debug 抓手:存下 `attn` `[L]` 向量。** 理想接近 one-hot,峰值落在被 query 的 item 所在位置。
+训练后若糊成均匀分布,说明 content matching 没学好——第一个要盯的诊断信号。
+
+### 部件 5:输出层(用 rule 选前驱/后继)
+
+- **做法 A(第一版用):** 把 r(64)与 hidden(64)拼起来过小 MLP → N 维 logits,
+  cross-entropy 对正确答案 token 训。让网络自己学会"rule=succ 时用 r 的后半段"。
+- **做法 B(无训练 sanity check,先跑这个):** succ 时直接取 r 的后 32 维,
+  与所有 item embedding 算相似度看 argmax 是否为正确答案。**不训练**,纯检查 memory 构造 + attention 对不对。
+  先过做法 B(把构造/接口 bug 和训练 bug 分开),再上做法 A。
+
+### loss
+
+- `logits = MLP([hidden; r])`, 形状 `[N]`。
+- `cross_entropy(logits, 正确答案 token)`。
+- 一个 batch 放多个 trial(不同序列、不同 query),常规 minibatch。
+
+### 量化 factorization(本级科学产出)
+
+- **Same rule, different graphs:** 训练用一部分随机序列,测试用没见过的新序列。
+  准确率不掉 = controller 学到的是"查前驱/后继"这个操作,不是背特定序列。几乎必 work,但要量出来作 baseline。
+- **Different rules, same graph:** 固定一个序列,succ / pred 都问,看同一 memory 能否被两 rule 复用。
+  真正有意思的:存很多 trial 的 hidden 做 PCA,按 rule 上色,看 succ / pred 是否分离在不同子空间。
+  这是第一次把"模型内部表征"和"科学假设"对上号——后面所有 representation 分析的雏形。
+
+### 动手顺序(严格执行,别跳步)
+
+1. **数据生成:** 给定 N、L,随机序列 + 随机 (item, rule) query + ground-truth 答案。
+   先不碰网络,print 几十个 trial 用眼睛核对答案。
+2. **memory 构造:** 序列 → keys `[L,d]`、values `[L,2d]`。单独测:手动挑一行,验证 value 前半是不是真的是前驱 embedding。
+3. **无训练 sanity check(做法 B):** embedding 随机初始化即可(随机高维向量近似正交,content matching 大概率能区分)。
+   跑一遍看 argmax 准确率。**过了 = 管道数学上通了。这是第一级的命门,务必过了再往下。**
+4. **加 GRU + 做法 A 的 MLP,端到端训练**,看 loss 降、准确率涨。
+5. **存 attention 权重**确认接近 one-hot;**存 hidden 做 PCA**看 rule 是否可分。
+6. **跑两个 factorization 测试。**
+
+第 1–3 步纯逻辑无训练,可独立完成。第 4 步起涉及训练循环和调参。
+
+元原则:每一步写成能独立跑、能 print 中间结果的小脚本,不要憋一个大文件。
+分步验证、每步用眼睛确认——这个习惯比任何 ML 技巧都值钱。
+
+### 进度
+
+- [x] **第 1 步 数据生成** —— `src/task.py` + `tests/test_task.py`(39 passed)。
+  - `.venv/bin/python src/task.py` 打印 trial 与边缘分布,供肉眼核对。
+  - 产出:`Trial` / `Batch`(frozen dataclass;任务不变量由 `Trial.__post_init__` 强制,
+    非法 trial 在类型层面构造不出来)、`make_rng` 显式随机流。
+  - 已量到的事实:rule 50/50;**answer token 边缘分布均匀,chance level = 1/N = 10%**;
+    `item_pos` 分布为 1:2:2:2:1(头尾各被一种 rule 排除),**第 5 步量 attention 准确率时
+    不能拿 uniform 当 baseline**。
+- [x] **第 2 步 memory 构造** —— `src/memory.py` + `tests/test_memory.py`(全套 55 passed)。
+  - `.venv/bin/python -m src.memory` 把 relational 结构从 memory 里反解出来,供肉眼核对。
+  - 产出:`make_memory(sequences, embeddings) -> (keys, values)`,rank 无关(`[L]` 与 `[B, L]` 通吃);
+    `split_value(values) -> (pred, succ)`。**`memory.py` 拥有 `[pred; succ]` 布局**,外部不许手写切片。
+  - `tests/test_memory.py` 永久保留 `_naive_memory` 参考实现,与向量化版逐位对拍;
+    已用 4 种 mutation(平移错向、两半互换、硬编码 zeros、自建 embedding 表)验证测试是活的。
+- [ ] 第 3 步 无训练 sanity check(做法 B)—— 第一级的命门
+- [ ] 第 4 步 端到端训练
+- [ ] 第 5 步 诊断(attention 是否 one-hot、hidden 的 PCA 是否按 rule 分离)
+- [ ] 第 6 步 两个 factorization 测试
+
+---
+
+## 决策记录
+
+> 每次改变重要建模假设,在此追加一条(日期 + 决定 + 理由)。这比"让 agent 记住"可靠,进 git 可 review 可迁移。
+
+### 2026-07-07
+- 采用阶梯式计划,不直接串联 TEM+DNC 端到端训练。理由:接口失配、训练目标打架、风险集中(见上)。
+- 第一级用 hand-crafted ground-truth memory + GRU controller,只验证机制。
+- co-training 策略暂定顺序 (c) → (a) → (b),第一级对应 (c)。
+- DNC 是否必要留到第二级再质疑,不默认使用。
+
+### 2026-07-09
+
+- **边界采用方案 A:** query 只落在有答案的位置,不引入 NULL sentinel。
+  理由:答案空间保持 N,chance level 干净地等于 1/N;做法 B 的无训练 sanity check 里,
+  不会多出一个随机初始化的 NULL embedding 参与 argmax 竞争;moving parts 最少。
+  **代价:模型从未见过「无答案」的情形,边界行为未定义。** 将来若需要,把 sentinel
+  实现成一个命名清晰的变体,而不是改掉方案 A。
+- **memory 的头/尾 slot 缺失半段填零向量**(方案 A 的直接后果,理由见部件 1)。
+- **随机性用显式传递的 `torch.Generator`,不用全局 seed。** 三条理由:
+  (a) 传 seed 会诱导在采样函数里重新 seed,结果是一个 batch 里 B 个 trial 完全相同,而且静默——
+      shape 全对、loss 照降;
+  (b) 全局 seed 让数据依赖于模型初始化消耗了多少随机数,改 hidden size 就会换掉整个数据集,
+      超参比较从此混着数据集差异;
+  (c) 第 6 步的 held-out 序列需要精确控制哪些序列进过训练集,全局 seed 做不到。
+  注:不同 seed **不保证** train / test 序列不相交(N=10, L=5 共 30240 种),
+  第 6 步要显式切分序列集合。
+- **`Trial` / `Batch` 用 frozen dataclass,任务不变量放 `Trial.__post_init__`。**
+  理由:每个 trial 的字段数只会增长(将来还要 rank / stage / retrieved node 去对齐神经数据),
+  而 tuple 的位置即身份,同类型字段调换是静默的(`answers` 和 `item_pos` 都是 `[B]` long)。
+  不变量写进类型之后,任何地方构造出的 Trial 都被校验,**边界方案 A 成为「非法 trial 构造不出来」
+  的类型级保证**,而不只是采样函数里的一条 assert。
+- **不为将来的 task 预先建类层次**(不写 `BaseTrial`)。理由:rule of three——手上只有一个具体 task,
+  提前抽象只会沿着猜错的轴切分。让将来变便宜的是测试 + 版本控制,不是提前写好的基类。
+  而且第一级的 task 会作为 baseline / control 长期保留(factorization 测试需要它),
+  「每个 task 一个 Trial 类」是正常状态,不是待清理的重复。
+- **工具约定:** 代码(含 `.ipynb` code cell)里一律用英文;一律用项目本地 `.venv`,
+  动全局 Python 环境要先经批准。详见 `CLAUDE.md`。
+
+### 2026-07-10
+
+- **第一级的 embedding 表 `E` 随机初始化后冻结(`requires_grad=False`),梯度不回流进 `E`。**
+  这**推翻**了部件 1 原来写的「可学习的 `nn.Embedding`」。四条理由:
+  (a) 让第一级的 claim 保持最强、最干净的形式——「controller 学会 query 一个**给定且正确**的
+      relational memory」。若 `E` 可学,memory 的内容会与 controller 共同演化,
+      claim 弱化成「两者共同适应」。
+  (b) **让第 3 步的 sanity check 成为第 4 步的对照实验。** 两步用同一张 `E`:
+      第 3 步量到的准确率(d=32 时应为 100%)就是第 4 步的参照线,训练后掉下来一定是
+      controller / readout 的问题,不可能是 memory 或 embedding 的问题。
+      若 `E` 可学,两步的 `E` 是两张表,这个对照就没了。
+  (c) 让第一级成为 co-training 策略 (a)(pre-train → freeze → 只训 PFC + 接口)的忠实预演。
+      第三级把 `E` 换成 TEM 学出的表征时,接口与诊断可原样搬过来。这就是 HPC / PFC 的分离。
+  (d) 第 5 步 hidden 的 PCA 不会被漂移的 embedding 混淆。
+- **`make_memory` 内部不 `detach`。** 冻结由调用方通过 `E.requires_grad_(False)` 表达。
+  注意 `requires_grad=False` 与 `detach()` **不等价**:前者是整张表的全局开关,后者能只切断一条路径。
+  若将来需要「memory 侧冻结、query 侧可学」这种**不对称**配置,必须在调用点写
+  `make_memory(seq, E.detach())`——`requires_grad` 这个 flag 表达不了它。

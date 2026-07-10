@@ -1,0 +1,69 @@
+# hpc_pfc_model
+
+一个 computational neuroscience 模型项目:验证 **PFC-as-controller / HPC-as-relational-map** 的
+factorization 假设——PFC(controller)通过 query 一个 relational memory(HPC)来扩展其处理
+long sequence 的能力。
+
+## 当前状态
+
+**第一级(minimal 机制验证)。** 还没有引入 TEM / DNC,先用最小组件把核心机制跑通:
+
+- controller = 一个小 GRU
+- memory = hand-crafted、ground-truth、完全可读的 relational memory(不学习)
+- 接口 = cross-attention
+- task = 一维序列上的 predecessor / successor query
+
+目标是回答一个问题:**「一个 controller 通过 query 一个正确的 relational structure 来解 task」
+这个机制本身能不能 work,以及能不能诱导出 factorization。** 完整路线图见 `PLAN.md`。
+
+### 进度
+
+第 1 步(数据生成,`src/task.py`)和第 2 步(memory 构造,`src/memory.py`)已完成,各带一套测试。
+其余步骤见 `PLAN.md` 的「进度」小节。当前下一步:第 3 步 无训练 sanity check(第一级的命门)。
+
+## 环境
+
+```bash
+python -m venv .venv
+source .venv/bin/activate        # Windows: .venv\Scripts\activate
+pip install -r requirements.txt
+```
+
+一律用项目本地 `.venv`,不要往全局环境装包。
+
+## 跑最小 demo
+
+按 `PLAN.md` 的动手顺序,当前**已经能跑**的入口:
+
+```bash
+# 第 1 步:数据生成 demo —— 打印 trial 与边缘分布,用眼睛核对答案
+.venv/bin/python src/task.py
+
+# 第 2 步:memory demo —— 把 relational 结构从 memory 里反解出来,用眼睛核对
+.venv/bin/python -m src.memory
+
+# 测试
+.venv/bin/python -m pytest
+```
+
+以下还是占位脚本,**现在跑不出东西**:
+
+```bash
+.venv/bin/python scripts/sanity_check.py   # 第 3 步:无训练 sanity check(第一级的命门)
+.venv/bin/python scripts/train.py          # 第 4-6 步:训练 + 诊断 + factorization
+```
+
+## 目录
+
+- `src/` —— 稳定、可复用、可测试的核心代码
+- `scripts/` —— 可重复运行的命令行入口
+- `tests/` —— 保护关键假设不被改坏
+- `results/` —— 生成的输出(大文件不进 git)
+- `scratch/` —— 本地临时沙盒(git 忽略,即抛即用)
+- `PLAN.md` —— 阶梯式路线图与第一级详细设计
+- `CLAUDE.md` —— 给 coding agent 的项目规则
+
+## 一个原则
+
+结构**按需长出来**:上面只有第一级真正会用到的东西。`configs/`、`variants/`、`cluster/`、
+`docs/`、`notebooks/` 等等,等某个真实需求把它逼出来时再加,不预先铺满。
