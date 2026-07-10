@@ -28,9 +28,14 @@ long sequence 的能力。
 python -m venv .venv
 source .venv/bin/activate        # Windows: .venv\Scripts\activate
 pip install -r requirements.txt
+pip install -e . --no-deps       # 让 `from src.xxx import ...` 在任何目录 / notebook 里都能用
 ```
 
 一律用项目本地 `.venv`,不要往全局环境装包。
+
+`pip install -e .` 是**一次性**的:它把仓库根注册进 `.venv`,之后 `from src.task import ...`
+在任何目录、任何脚本跑法、以及 notebook 里都能直接用,不需要 `sys.path` 或 `-m`。
+只有在**重建 `.venv`** 之后需要重跑这一条(`requirements.txt` 不含本项目自身,故不必改)。
 
 ## 跑最小 demo
 

@@ -6,6 +6,11 @@ __pycache__/
 *.py[cod]
 .pytest_cache/
 
+# editable install / build 产物(pip install -e . 可能生成)
+*.egg-info/
+build/
+dist/
+
 # 结果输出(大文件不进 git,但保留目录说明)
 results/**
 !results/README.md

@@ -44,6 +44,8 @@
 - **不要动全局 / 系统 Python 环境。** 我的全局环境是刻意保持干净的(几乎没装包)。
   任何 `pip install` 到全局、`brew install`、`conda` 操作、修改系统 python,**都要先问我批准**。
 - 新包只装进 `.venv`,并同步写进 `requirements.txt`,同时告诉我为什么需要它。
+- 本项目已 editable 安装(`pip install -e . --no-deps`),`from src.xxx import ...` 在任何
+  目录 / notebook 里都能直接用。重建 `.venv` 后要重跑这一条(见 README)。
 
 ## 跑测试与验证
 
