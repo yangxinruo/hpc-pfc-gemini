@@ -29,9 +29,16 @@ query, or content matching does not hold. Gradients flow through `keys` and
 Shapes: sequences [..., L] long, embeddings [N, d]
      -> keys [..., L, d], values [..., L, 2d]
 
+`make_memory` writes the memory, `attend` reads it. Both live here so that the
+retrieval maths has exactly one implementation: the untrained sanity check and
+the trained controller must exercise the same code, or the check proves nothing
+about the thing that gets trained.
+
 Run `python -m src.memory` to print one memory and read the relational structure
 straight off it by eye.
 """
+
+import math
 
 import torch
 
@@ -67,6 +74,37 @@ def make_memory(
     x_succ = torch.cat([x[..., 1:, :], zeros], dim=-2)   # x_succ[i] = x[i + 1]
     values = torch.cat([x_pred, x_succ], dim=-1)         # [..., L, 2d]
     return keys, values
+
+
+def attend(
+    query: torch.Tensor, keys: torch.Tensor, values: torch.Tensor
+) -> tuple[torch.Tensor, torch.Tensor]:
+    """Read the memory with scaled dot-product attention. Soft, hence differentiable.
+
+    Soft attention rather than a hard table lookup so that the mechanism is
+    identical at every level of PLAN.md: only the source of the memory changes.
+
+    Args:
+        query: [..., d]. What to look for. The controller produces this; the
+            untrained sanity check just uses the queried item's embedding.
+        keys: [..., L, d]
+        values: [..., L, 2d]
+
+    Returns:
+        (retrieved [..., 2d], attn [..., L]).
+
+    `attn` is the diagnostic the whole level hangs on: it should peak on the slot
+    holding the queried item. Note that "close to one-hot" is not "one-hot" --
+    with a random table, d=32 and L=5 the peak sits near 0.97 and the worst trial
+    near 0.81. That is what the 1/sqrt(d) temperature buys, not a defect.
+    """
+    d = query.shape[-1]
+    assert keys.shape[-1] == d, f"query dim {d} != key dim {keys.shape[-1]}"
+
+    scores = torch.einsum("...d,...ld->...l", query, keys) / math.sqrt(d)
+    attn = torch.softmax(scores, dim=-1)                      # [..., L]
+    retrieved = torch.einsum("...l,...lv->...v", attn, values)  # [..., 2d]
+    return retrieved, attn
 
 
 if __name__ == "__main__":

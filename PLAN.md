@@ -179,7 +179,19 @@ r      = attn @ values          # [L]·[L,2d] → [2d]
     `split_value(values) -> (pred, succ)`。**`memory.py` 拥有 `[pred; succ]` 布局**,外部不许手写切片。
   - `tests/test_memory.py` 永久保留 `_naive_memory` 参考实现,与向量化版逐位对拍;
     已用 4 种 mutation(平移错向、两半互换、硬编码 zeros、自建 embedding 表)验证测试是活的。
-- [ ] 第 3 步 无训练 sanity check(做法 B)—— 第一级的命门
+- [x] **第 3 步 无训练 sanity check(做法 B)** —— `scripts/sanity_check.py`,**PASS**。
+  - `.venv/bin/python -m scripts.sanity_check`。N=10, L=5, d=32, 2000 trials, seed=0。
+  - **readout 准确率 100.0000%**(succ / pred 各自也都 100%);
+    **attention 峰值落在被 query 的 item 上 100.0000%**。
+  - attention 峰值**大小**是 `0.949 ± 0.044`(最小 0.811),**不是 1.0**。
+    这是 `1/sqrt(d)` 温度下 softmax 的解析结果,第 5 步看到它别当成没学好。
+  - capacity check(证明这条管道**有能力失败**,100% 不是因为检查是空的):
+    `d=8 → 71.85%`,`d=16 → 99.50%`,`d=32 → 100%`,`d=64 → 100%`。
+    content matching 的容量取决于 `d`,与 controller 无关。
+  - `attend(query, keys, values) -> (retrieved, attn)` 放在 `src/memory.py`:
+    「怎么读这块 memory」属于 memory,「query 什么」才属于 controller。
+    第 4 步的 `model.py` 必须调用同一个函数——无训练检查和被训练的东西必须是同一段代码,
+    否则这个检查什么也没证明。
 - [ ] 第 4 步 端到端训练
 - [ ] 第 5 步 诊断(attention 是否 one-hot、hidden 的 PCA 是否按 rule 分离)
 - [ ] 第 6 步 两个 factorization 测试

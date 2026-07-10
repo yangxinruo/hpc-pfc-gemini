@@ -18,8 +18,9 @@ long sequence 的能力。
 
 ### 进度
 
-第 1 步(数据生成,`src/task.py`)和第 2 步(memory 构造,`src/memory.py`)已完成,各带一套测试。
-其余步骤见 `PLAN.md` 的「进度」小节。当前下一步:第 3 步 无训练 sanity check(第一级的命门)。
+第 1–3 步已完成:数据生成(`src/task.py`)、memory 构造与读取(`src/memory.py`)、
+无训练 sanity check(`scripts/sanity_check.py`,**PASS,readout 100%**)。
+其余步骤见 `PLAN.md` 的「进度」小节。当前下一步:第 4 步 GRU controller + 端到端训练。
 
 ## 环境
 
@@ -37,10 +38,13 @@ pip install -r requirements.txt
 
 ```bash
 # 第 1 步:数据生成 demo —— 打印 trial 与边缘分布,用眼睛核对答案
-.venv/bin/python src/task.py
+.venv/bin/python -m src.task
 
 # 第 2 步:memory demo —— 把 relational 结构从 memory 里反解出来,用眼睛核对
 .venv/bin/python -m src.memory
+
+# 第 3 步:无训练 sanity check(第一级的命门)—— 应当 PASS,readout 准确率 100%
+.venv/bin/python -m scripts.sanity_check
 
 # 测试
 .venv/bin/python -m pytest
@@ -49,8 +53,7 @@ pip install -r requirements.txt
 以下还是占位脚本,**现在跑不出东西**:
 
 ```bash
-.venv/bin/python scripts/sanity_check.py   # 第 3 步:无训练 sanity check(第一级的命门)
-.venv/bin/python scripts/train.py          # 第 4-6 步:训练 + 诊断 + factorization
+.venv/bin/python -m scripts.train          # 第 4-6 步:训练 + 诊断 + factorization
 ```
 
 ## 目录

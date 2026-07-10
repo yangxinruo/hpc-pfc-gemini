@@ -17,8 +17,8 @@ Two kinds of oracle appear here, and the distinction matters:
 import pytest
 import torch
 
-from src.memory import make_memory, split_value
-from src.task import make_batch, make_rng
+from src.memory import attend, make_memory, split_value
+from src.task import RULE_SUCC, make_batch, make_rng
 
 N = 10  # number of distinct item tokens
 L = 5   # sequence length
@@ -213,13 +213,96 @@ def test_memory_consumes_a_task_batch(embeddings):
     assert values.shape == (B, L, 2 * D)
 
     # The answer to every query in the batch really is sitting in the memory, in
-    # the half the rule selects. This is the property step 3 will lean on.
+    # the half the rule selects. This is the property step 3 leans on.
     pred, succ = split_value(values)
     rows = torch.arange(B)
     retrieved_succ = succ[rows, batch.item_pos]
     retrieved_pred = pred[rows, batch.item_pos]
-    from src.task import RULE_SUCC
-
     is_succ = batch.rules == RULE_SUCC
     retrieved = torch.where(is_succ.unsqueeze(-1), retrieved_succ, retrieved_pred)
     assert torch.equal(retrieved, embeddings[batch.answers])
+
+
+# --------------------------------------------------------------------------
+# attend: reading the memory.
+# --------------------------------------------------------------------------
+
+def test_attend_returns_a_probability_distribution(embeddings):
+    keys, values = make_memory(BATCHED_SEQ, embeddings)
+    retrieved, attn = attend(embeddings[SEQ[1]].unsqueeze(0), keys, values)
+    assert attn.shape == (1, L)
+    assert retrieved.shape == (1, 2 * D)
+    assert bool((attn >= 0).all())
+    assert torch.allclose(attn.sum(dim=-1), torch.ones(1))
+
+
+@pytest.mark.parametrize("i", range(L))
+def test_attend_peaks_on_the_queried_item(embeddings, i):
+    """Content matching: querying with an item's embedding finds that item's slot."""
+    keys, values = make_memory(BATCHED_SEQ, embeddings)
+    _, attn = attend(embeddings[SEQ[i]].unsqueeze(0), keys, values)
+    assert attn.argmax(dim=-1).item() == i
+
+
+def test_attend_is_a_weighted_sum_of_the_values(embeddings):
+    keys, values = make_memory(BATCHED_SEQ, embeddings)
+    retrieved, attn = attend(embeddings[SEQ[2]].unsqueeze(0), keys, values)
+    manual = (attn.unsqueeze(-1) * values).sum(dim=-2)
+    assert torch.allclose(retrieved, manual, atol=1e-6)
+
+
+def test_attend_scales_the_scores_by_one_over_sqrt_d():
+    """The 1/sqrt(d) temperature. Nothing else in the suite would notice it going missing.
+
+    Dropping it leaves every argmax unchanged, so accuracy stays at 100% and the
+    untrained sanity check still passes. It only bites during training: scores
+    grow with d, the softmax saturates, and the gradient through attention dies.
+    """
+    keys = torch.tensor([[2.0, 0.0, 0.0, 0.0],      # [L=2, d=4]
+                         [0.0, 2.0, 0.0, 0.0]])
+    values = torch.tensor([[1.0, 0.0], [0.0, 1.0]])  # width is irrelevant here
+    query = torch.tensor([2.0, 0.0, 0.0, 0.0])
+
+    _, attn = attend(query, keys, values)
+
+    # raw scores are [4, 0]; divided by sqrt(4) they are [2, 0]
+    assert torch.allclose(attn, torch.softmax(torch.tensor([2.0, 0.0]), dim=-1), atol=1e-6)
+    # Hand-computed: e^2 / (e^2 + 1) = 0.8808. Unscaled it would be 0.9820.
+    assert abs(attn[0].item() - 0.8808) < 1e-3
+
+
+def test_attend_rejects_a_query_of_the_wrong_width(embeddings):
+    keys, values = make_memory(BATCHED_SEQ, embeddings)
+    with pytest.raises(AssertionError):
+        attend(torch.randn(1, D + 1), keys, values)
+
+
+def test_attend_unbatched_matches_batched(embeddings):
+    keys_1d, values_1d = make_memory(SEQ, embeddings)
+    retrieved_1d, attn_1d = attend(embeddings[SEQ[1]], keys_1d, values_1d)
+    assert attn_1d.shape == (L,)
+    assert retrieved_1d.shape == (2 * D,)
+
+    keys_2d, values_2d = make_memory(BATCHED_SEQ, embeddings)
+    retrieved_2d, attn_2d = attend(embeddings[SEQ[1]].unsqueeze(0), keys_2d, values_2d)
+    assert torch.allclose(attn_1d, attn_2d[0])
+    assert torch.allclose(retrieved_1d, retrieved_2d[0])
+
+
+def test_untrained_pipeline_recovers_every_answer(embeddings):
+    """The claim step 3 exists to establish, in miniature.
+
+    A perfect controller would emit q = E[item]. With a random frozen table and
+    d=32 the whole read path is then exact -- no tolerance, no "mostly".
+    """
+    batch = make_batch(N, L, 512, make_rng(5))
+    keys, values = make_memory(batch.sequences, embeddings)
+    retrieved, attn = attend(embeddings[batch.items], keys, values)
+
+    pred, succ = split_value(retrieved)
+    is_succ = (batch.rules == RULE_SUCC).unsqueeze(-1)
+    selected = torch.where(is_succ, succ, pred)
+    predictions = (selected @ embeddings.T).argmax(dim=-1)
+
+    assert torch.equal(attn.argmax(dim=-1), batch.item_pos), "attention must find the item"
+    assert torch.equal(predictions, batch.answers), "the retrieved half must decode to the answer"

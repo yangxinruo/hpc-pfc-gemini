@@ -48,10 +48,13 @@
 ## 跑测试与验证
 
 ```bash
-.venv/bin/python scripts/sanity_check.py   # 无训练验证管道(第一级的命门,务必先过)
 .venv/bin/python -m pytest                 # 单元测试
-.venv/bin/python scripts/train.py          # 端到端训练(sanity check 过了才跑)
+.venv/bin/python -m scripts.sanity_check   # 无训练验证管道(第一级的命门,务必先过)
+.venv/bin/python -m scripts.train          # 端到端训练(sanity check 过了才跑)
 ```
+
+一律用 `python -m`,从仓库根跑。`scripts/` 和 `src/` 之间有 import,
+`python scripts/xxx.py` 会把 `sys.path[0]` 设成 `scripts/`,找不到 `src`。
 
 改完代码后,至少跑相关的测试并简要总结 diff 和你做过的任何假设。
 
