@@ -18,9 +18,10 @@ long sequence 的能力。
 
 ### 进度
 
-第 1–3 步已完成:数据生成(`src/task.py`)、memory 构造与读取(`src/memory.py`)、
-无训练 sanity check(`scripts/sanity_check.py`,**PASS,readout 100%**)。
-其余步骤见 `PLAN.md` 的「进度」小节。当前下一步:第 4 步 GRU controller + 端到端训练。
+第 1–4 步已完成:数据生成(`src/task.py`)、memory 构造与读取(`src/memory.py`)、
+无训练 sanity check(`scripts/sanity_check.py`,**PASS,readout 100%**)、
+GRU controller + 端到端训练(`src/model.py` + `scripts/train.py`,**held-out eval acc 100%**)。
+其余步骤见 `PLAN.md` 的「进度」小节。当前下一步:第 5 步 诊断(attention、`cos(q,E)`、`r` ablation)。
 
 ## 环境
 
@@ -51,15 +52,14 @@ pip install -e . --no-deps       # 让 `from src.xxx import ...` 在任何目录
 # 第 3 步:无训练 sanity check(第一级的命门)—— 应当 PASS,readout 准确率 100%
 .venv/bin/python -m scripts.sanity_check
 
+# 第 4 步:端到端训练 —— held-out eval acc 到 100%;结果自动归档到 results/<stamp>_<tag>/
+.venv/bin/python -m scripts.train
+
 # 测试
 .venv/bin/python -m pytest
 ```
 
-以下还是占位脚本,**现在跑不出东西**:
-
-```bash
-.venv/bin/python -m scripts.train          # 第 4-6 步:训练 + 诊断 + factorization
-```
+第 5-6 步(诊断、factorization)尚未实现。
 
 ## 目录
 

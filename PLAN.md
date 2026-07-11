@@ -216,8 +216,18 @@ vanilla 就是一个自带的负对照(比破坏 memory 更 principled),不必�
     「怎么读这块 memory」属于 memory,「query 什么」才属于 controller。
     第 4 步的 `model.py` 必须调用同一个函数——无训练检查和被训练的东西必须是同一段代码,
     否则这个检查什么也没证明。
-- [ ] 第 4 步 端到端训练
-- [ ] 第 5 步 诊断(attention 是否 one-hot、hidden 的 PCA 是否按 rule 分离)
+- [x] **第 4 步 端到端训练** —— `src/model.py` + `tests/test_model.py`(79 passed);
+    `scripts/train.py`,**held-out eval acc 到 100%**。
+  - `.venv/bin/python -m scripts.train`。默认 n=20, l=10, d=32, B=64, lr=1e-3, 500 步;
+    ~200 步 eval acc 稳定 1.0000,与 sanity check 的 ceiling(此规模 0.9998)一致——对照闭合。
+  - 产出:`Controller`(持 `E` 为冻结 buffer + 可学 `rule_emb`;readout `"tied"`=A′ / `"free"`=A);
+    `ModelOutput(logits, attn, hidden, query)` 供诊断。
+  - 红线以测试固定:两个不相交序列 + 同一 `(item, rule)` → `hidden` 逐位相同(序列进不了 controller)。
+  - 已固定的事实:单步 + `h0=0` 下 `gru_cell.weight_hh` 梯度恒为 0(recurrence 未被使用),
+    有专门测试盯着——改成多步 / 非零 `h0` 会让它变红。
+  - **每次运行自动归档到 `results/<stamp>_<tag>/`**:config.json(超参 + 三 seed + git commit + dirty 标志
+    + torch 版本)、metrics.csv、curves.png、summary.txt。产物不进 git,可复现性进 git。
+- [ ] 第 5 步 诊断(attention 是否 one-hot;`cos(q,E)` 曲线 + hidden 加性分解 + `r` 两半 ablation;不做 PCA)
 - [ ] 第 6 步 两个 factorization 测试
 
 ---
