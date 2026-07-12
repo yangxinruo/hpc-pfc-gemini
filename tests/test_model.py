@@ -69,11 +69,53 @@ def test_hidden_depends_only_on_item_and_rule():
 
 
 def test_forward_signature_has_no_sequence_argument():
-    """A structural echo of the red line: forward cannot receive `sequences`."""
+    """A structural echo of the red line: forward cannot receive `sequences`.
+
+    `ablate` is a diagnostic-only knob (which value half to zero); it still does
+    not let the sequence in.
+    """
     import inspect
 
     params = list(inspect.signature(Controller.forward).parameters)
-    assert params == ["self", "item", "rules", "keys", "values"]
+    assert params == ["self", "item", "rules", "keys", "values", "ablate"]
+
+
+def test_ablate_zeroing_a_half_changes_the_output():
+    """Both halves, when zeroed, must actually change the logits.
+
+    Catches an empty-slice typo (retrieved[..., d:0]) that silently makes the
+    succ ablation a no-op.
+    """
+    model, emb = build()
+    batch = make_batch(N, L, B, make_rng(1))
+    keys, values = make_memory(batch.sequences, emb)
+    with torch.no_grad():
+        base = model(batch.items, batch.rules, keys, values).logits
+        zero_pred = model(batch.items, batch.rules, keys, values, ablate="pred").logits
+        zero_succ = model(batch.items, batch.rules, keys, values, ablate="succ").logits
+    assert not torch.equal(base, zero_pred), "ablate='pred' must change the output"
+    assert not torch.equal(base, zero_succ), "ablate='succ' must change the output"
+    assert not torch.equal(zero_pred, zero_succ), "the two halves are not the same"
+
+
+def test_ablate_does_not_touch_hidden_or_query():
+    """Ablation happens after attend, so it must leave hidden and query untouched."""
+    model, emb = build()
+    batch = make_batch(N, L, B, make_rng(1))
+    keys, values = make_memory(batch.sequences, emb)
+    with torch.no_grad():
+        base = model(batch.items, batch.rules, keys, values)
+        ablated = model(batch.items, batch.rules, keys, values, ablate="succ")
+    assert torch.equal(base.hidden, ablated.hidden)
+    assert torch.equal(base.query, ablated.query)
+
+
+def test_ablate_rejects_an_unknown_value():
+    model, emb = build()
+    batch = make_batch(N, L, B, make_rng(1))
+    keys, values = make_memory(batch.sequences, emb)
+    with pytest.raises(ValueError):
+        model(batch.items, batch.rules, keys, values, ablate="both")
 
 
 # --------------------------------------------------------------------------

@@ -69,12 +69,24 @@ class Controller(nn.Module):
             nn.Linear(cfg.head_hidden, d if cfg.readout == "tied" else n),
         )
 
-    def forward(self, item, rules, keys, values) -> ModelOutput:
+    def forward(self, item, rules, keys, values, ablate=None) -> ModelOutput:
         # item_emb is a tensor -> index it; rule_emb is an nn.Embedding -> call it.
         x = torch.cat([self.item_emb[item], self.rule_emb(rules)], dim=-1)  # [B, d + d_rule]
         hidden = self.gru_cell(x)                    # h0 defaults to zeros on x's device
         query = self.to_query(hidden)                # [B, d]
         retrieved, attn = attend(query, keys, values)  # [B, 2d], [B, L]
+        if ablate is not None:
+            # Zero one half of the retrieved value. Layout is [pred; succ], pred
+            # first, matching memory.split_value. Clone so the in-place zeroing
+            # does not mutate attend's output.
+            d = self.cfg.d
+            retrieved = retrieved.clone()
+            if ablate == "pred":
+                retrieved[..., :d] = 0
+            elif ablate == "succ":
+                retrieved[..., d:] = 0
+            else:
+                raise ValueError(f"ablate must be 'pred', 'succ', or None, got {ablate!r}")
         feat = torch.cat([hidden, retrieved], dim=-1)   # [B, h + 2d]
         if self.cfg.readout == "tied":               # plan A'
             logits = self.head(feat) @ self.item_emb.T  # [B, d] @ [d, N] -> [B, N]

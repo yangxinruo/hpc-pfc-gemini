@@ -105,10 +105,11 @@ def train(model: Controller, embeddings: torch.Tensor) -> list[dict]:
                             "train_acc": train_acc, "eval_acc": eval_acc})
             print(f"step {step:4d}/{N_STEPS}  loss={loss.item():.4f}  "
                   f"train_acc(B={BATCH_SIZE})={train_acc:.3f}  eval_acc={eval_acc:.4f}")
+    
     return metrics
 
 
-def save_run(metrics: list[dict]) -> Path:
+def save_run(model: Controller, metrics: list[dict]) -> Path:
     """Write a self-contained, reproducible record. Returns the run directory."""
     tag = f"n{CFG.n}l{CFG.l}d{CFG.d}_{CFG.readout}"
     run_dir = RESULTS_DIR / f"{datetime.now():%Y%m%d-%H%M%S}_{tag}"
@@ -117,6 +118,14 @@ def save_run(metrics: list[dict]) -> Path:
         suffix += 1
         run_dir = RESULTS_DIR / f"{datetime.now():%Y%m%d-%H%M%S}_{tag}_{suffix}"
     run_dir.mkdir(parents=True)
+
+    # The trained model itself, so scripts.diagnose can reload it later. The
+    # config is a plain dict (asdict), so torch.load(weights_only=True) works and
+    # no custom class is pickled. The frozen table E rides along as a buffer.
+    torch.save(
+        {"state_dict": model.state_dict(), "config": asdict(CFG)},
+        run_dir / "checkpoint.pt",
+    )
 
     config = {
         "controller": asdict(CFG),
@@ -160,7 +169,7 @@ def save_run(metrics: list[dict]) -> Path:
 def main() -> None:
     model, embeddings = build()
     metrics = train(model, embeddings)
-    run_dir = save_run(metrics)
+    run_dir = save_run(model, metrics)
     print(f"\nsaved to {run_dir.relative_to(REPO_ROOT)}")
     print((run_dir / "summary.txt").read_text())
 

@@ -18,10 +18,11 @@ long sequence 的能力。
 
 ### 进度
 
-第 1–4 步已完成:数据生成(`src/task.py`)、memory 构造与读取(`src/memory.py`)、
+第 1–5 步已完成:数据生成(`src/task.py`)、memory 构造与读取(`src/memory.py`)、
 无训练 sanity check(`scripts/sanity_check.py`,**PASS,readout 100%**)、
-GRU controller + 端到端训练(`src/model.py` + `scripts/train.py`,**held-out eval acc 100%**)。
-其余步骤见 `PLAN.md` 的「进度」小节。当前下一步:第 5 步 诊断(attention、`cos(q,E)`、`r` ablation)。
+GRU controller + 端到端训练(`src/model.py` + `scripts/train.py`,**held-out eval acc 100%**)、
+诊断(`scripts/diagnose.py`:attention 对齐、hidden 加性分解、`r` 两半 ablation)。
+其余步骤见 `PLAN.md` 的「进度」小节。当前下一步:第 6 步 两个 factorization 测试。
 
 ## 环境
 
@@ -55,11 +56,14 @@ pip install -e . --no-deps       # 让 `from src.xxx import ...` 在任何目录
 # 第 4 步:端到端训练 —— held-out eval acc 到 100%;结果自动归档到 results/<stamp>_<tag>/
 .venv/bin/python -m scripts.train
 
+# 第 5 步:诊断某一次训练 —— 读该 run 的 checkpoint,结果写回同一个 run 目录
+.venv/bin/python -m scripts.diagnose results/<stamp>_<tag>/
+
 # 测试
 .venv/bin/python -m pytest
 ```
 
-第 5-6 步(诊断、factorization)尚未实现。
+第 6 步(factorization 测试)尚未实现。
 
 ## 目录
 

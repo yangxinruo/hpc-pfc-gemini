@@ -226,8 +226,21 @@ vanilla 就是一个自带的负对照(比破坏 memory 更 principled),不必�
   - 已固定的事实:单步 + `h0=0` 下 `gru_cell.weight_hh` 梯度恒为 0(recurrence 未被使用),
     有专门测试盯着——改成多步 / 非零 `h0` 会让它变红。
   - **每次运行自动归档到 `results/<stamp>_<tag>/`**:config.json(超参 + 三 seed + git commit + dirty 标志
-    + torch 版本)、metrics.csv、curves.png、summary.txt。产物不进 git,可复现性进 git。
-- [ ] 第 5 步 诊断(attention 是否 one-hot;`cos(q,E)` 曲线 + hidden 加性分解 + `r` 两半 ablation;不做 PCA)
+    + torch 版本)、metrics.csv、curves.png、summary.txt、**checkpoint.pt**(权重 + config,E 随 buffer)。
+    产物不进 git,可复现性进 git。
+- [x] **第 5 步 诊断** —— `scripts/diagnose.py` + `tests/test_diagnose.py`(全套 86 passed)。
+  - `.venv/bin/python -m scripts.diagnose results/<run_dir>/`。从该 run 的 `checkpoint.pt` 读回模型
+    (占位表构造 + `load_state_dict` 恢复真 `E`),用 `config.json` 里的 eval seed 重建同一批 held-out 数据,
+    诊断结果写回**同一个** run 目录(`diagnostics.json` + `diagnostics.txt`)。一个 run 从此自包含。
+  - 三个诊断(**不做 hidden-PCA**,理由见「量化 factorization」):
+    1. **attention 对齐**:`cos(q, E[item])` mean ~0.77、峰值落在被 query item 上 100%、峰值大小 ~0.85。
+       `cos<1` 是正常的——只需比其余 item 更近到能出峰值。
+    2. **hidden 加性分解**:方向一致性 mean ~0.976,但**相对残差范数 ~0.22**(未训练参考 ~0.33)。
+       方向一致性大半是架构自带(未训练就 ~0.95),残差范数才是训练真正增强加性的诚实度量。
+    3. **`r` 两半 ablation(因果检验)**:抹 succ 半段 → 只有 succ 崩到 chance,pred 不动;抹 pred 半段对称。
+       干净的对角崩塌 = 定位与选择分离(HPC 存结构 / PFC 存 rule)。
+  - `Controller.forward` 加了诊断用的 `ablate` 参数(`None`/`"pred"`/`"succ"`),默认 `None` 不改变行为;
+    signature 红线测试同步更新,并有专门测试防止「置零变 no-op」(曾因 `d:0` 空切片踩过)。
 - [ ] 第 6 步 两个 factorization 测试
 
 ---
