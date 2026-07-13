@@ -241,7 +241,21 @@ vanilla 就是一个自带的负对照(比破坏 memory 更 principled),不必�
        干净的对角崩塌 = 定位与选择分离(HPC 存结构 / PFC 存 rule)。
   - `Controller.forward` 加了诊断用的 `ablate` 参数(`None`/`"pred"`/`"succ"`),默认 `None` 不改变行为;
     signature 红线测试同步更新,并有专门测试防止「置零变 no-op」(曾因 `d:0` 空切片踩过)。
-- [ ] 第 6 步 两个 factorization 测试
+- [x] **第 6 步 两个 factorization 测试** —— `scripts/factorization.py` + `tests/test_factorization.py`(90 passed)。
+  - `.venv/bin/python -m scripts.factorization`。自包含(自己训模型),不改任何现有代码。
+  - **Test 1 — same rule, different graphs:** pool-size 扫描。`n=20,l=10` 共 ~6.7e11 种序列;
+    训练池 {10,30,100,1000} 各与 held-out 池不相交。结果:**训 ~30 条就泛化到全部没见过的 graph**
+    (held-out 0.998),只有 pool=10 才退化到 0.52。「学到操作而非背序列」的定量证据——
+    比「大池上 100%」有力得多(后者构造上注定)。
+  - **Test 2 — different rules, same graph:** 诚实标注的 factorization 表。四格里三格是**构造强制**
+    (memory 恒等;attn 两 rule 同 slot 100%、`‖Δ‖₁≈0.04`,因为 keys=`E[item]`、只有 item 自己的 slot
+    可定位;hidden 与序列隔离);唯一**学出来**的信号是 rule 沿一致方向改变 hidden
+    (`‖Δh‖/‖h‖≈1.26`,加性残差 ≈0.23)。
+  - **重要结论(见 2026-07-12 决策记录):** 第一级的 factorization 大部分是设计使然;真正的实证产出是
+    「操作从极少 graph 泛化」+「rule 在 hidden 里近似加性编码」+「selection 干净(第 5 步 ablation)」。
+    这正说明该往第二级(多步)走——单步任务里 controller 能做的太少,大部分结构是送的。
+
+**第一级完成。** 六步全部落地,90 tests。下一步:第二级(多步 controller,见阶梯计划 + 决策记录)。
 
 ---
 
@@ -317,3 +331,29 @@ vanilla 就是一个自带的负对照(比破坏 memory 更 principled),不必�
   理由:本级 `hidden=f(item,rule)` 只有 20 个离散状态、rule 本就是其输入,PCA 按 rule 必分离,
   不可证伪。**这三条诊断仅对当前单步 regime 有效**;多步 / 更丰富 task 下 hidden 成轨迹,
   PCA / 动力学分析重新有意义。详见「量化 factorization」。
+
+### 2026-07-12
+
+- **第一级完成。核心科学结论:第一级的 factorization 大部分是「构造使然」,不是「训练发现」。**
+  实测(`scripts/factorization.py`)后重塑了第 6 步的两个测试,推翻了两条一度采纳的建议:
+  (1) **「attention 与 rule 无关」不是可失败的发现,是设计强制的。** keys=`E[item]`,controller 只知
+      item、不知邻居,所以唯一能定位的就是 item 自己的 slot——attn 对两 rule 必然相同
+      (peak-on-item 两 rule 都 100%,`‖Δattn‖₁≈0.04`)。这是把 pred/succ 都存进 item 自己 slot 的
+      memory 设计的必然。
+  (2) **「小训练集正对照会让 held-out 崩」被高估。** 正确 memory 测试时照样提供,操作一旦学会就迁移。
+      实测:pool=30 就泛化到 held-out 0.998,只有 pool=10 才退化到 0.52。真正有价值的做法是
+      **pool-size 扫描**,亮点是「操作从 ~30 个 graph 就泛化到 ~6.7e11」。
+  综上,第一级真正的实证产出只有三条:操作从极少 graph 泛化、rule 在 hidden 里近似加性编码
+  (`‖Δh‖/‖h‖≈1.26`、残差≈0.23)、selection 干净(第 5 步 ablation)。四格 factorization 表里三格是送的。
+- **决定往第二级(多步 controller)走,理由正是上一条。** 单步任务里 `gru_cell.weight_hh` 梯度恒为 0、
+  attention 无处可去、大部分结构由设计强制——controller 几乎没被真正考验。多步任务(如 k-后继、路径)
+  让 recurrence 第一次承重,并**经验性地回答「到底需不需要 DNC」**:先用会 loop 的 GRU 试,装不下中间
+  状态再上外部工作记忆。**在有一个需要工作记忆的任务之前,不上 DNC。** memory / attend / 诊断框架全部复用,
+  只换 controller 的 loop 和数据生成——一次只改一个变量。
+- **第二级开工前要在 Project 对话里定清的建模选择**(讨论发散在那边,结论回沉到此):
+  (a) 哪种多步任务(k-后继 / 路径 / 距离);(b) k 固定还是可变(可变 k 需要 halting,难度陡增);
+  (c) 只监督最终答案还是中间步也监督;(d) loop 怎么闭合——中间答案 token 要不要重新 embedding 当下一步
+  query 喂回;(e) 多步下「序列不进 controller」红线具体意味着什么(现在有 k 个 query)。
+- **`factorization.py` 未把序列切分 promote 进 `task.py`**(遵「别改现有代码」)。决策记录 2026-07-09 里
+  「第 6 步要显式切分序列集合」那条,已由 `factorization.py` 的 `make_pool` + 不相交断言在实验层面结掉;
+  若第二级还要复用,再 promote 进 `task.py` 并补测试。

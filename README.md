@@ -18,11 +18,14 @@ long sequence 的能力。
 
 ### 进度
 
-第 1–5 步已完成:数据生成(`src/task.py`)、memory 构造与读取(`src/memory.py`)、
+**第一级完成(六步全部落地,90 tests)。** 数据生成(`src/task.py`)、memory 构造与读取(`src/memory.py`)、
 无训练 sanity check(`scripts/sanity_check.py`,**PASS,readout 100%**)、
 GRU controller + 端到端训练(`src/model.py` + `scripts/train.py`,**held-out eval acc 100%**)、
-诊断(`scripts/diagnose.py`:attention 对齐、hidden 加性分解、`r` 两半 ablation)。
-其余步骤见 `PLAN.md` 的「进度」小节。当前下一步:第 6 步 两个 factorization 测试。
+诊断(`scripts/diagnose.py`)、factorization 测试(`scripts/factorization.py`)。
+
+核心结论:第一级的 factorization 大部分是**设计使然**,真正的实证产出是「操作从 ~30 个 graph 泛化到
+~6.7e11」+「rule 在 hidden 里近似加性编码」+「selection 干净」。详见 `PLAN.md`。
+下一步:**第二级(多步 controller)**——让 recurrence 真正承重,经验性回答「需不需要 DNC」。
 
 ## 环境
 
@@ -59,11 +62,12 @@ pip install -e . --no-deps       # 让 `from src.xxx import ...` 在任何目录
 # 第 5 步:诊断某一次训练 —— 读该 run 的 checkpoint,结果写回同一个 run 目录
 .venv/bin/python -m scripts.diagnose results/<stamp>_<tag>/
 
+# 第 6 步:factorization 实验 —— 泛化 pool-size 扫描 + 双向 factorization 表(自包含)
+.venv/bin/python -m scripts.factorization
+
 # 测试
 .venv/bin/python -m pytest
 ```
-
-第 6 步(factorization 测试)尚未实现。
 
 ## 目录
 
