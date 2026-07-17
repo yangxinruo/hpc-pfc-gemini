@@ -6,26 +6,36 @@ long sequence 的能力。
 
 ## 当前状态
 
-**第一级(minimal 机制验证)。** 还没有引入 TEM / DNC,先用最小组件把核心机制跑通:
+**第一级已完成;第二级 Level 2A 已完成首轮实现、实验与 review。** 还没有引入 TEM / DNC,
+当前仍用最小、完全可解释的组件验证机制:
 
 - controller = 一个小 GRU
 - memory = hand-crafted、ground-truth、完全可读的 relational memory(不学习)
 - 接口 = cross-attention
-- task = 一维序列上的 predecessor / successor query
+- task = 一维序列上的单步及 k-hop predecessor / successor query
 
-目标是回答一个问题:**「一个 controller 通过 query 一个正确的 relational structure 来解 task」
-这个机制本身能不能 work,以及能不能诱导出 factorization。** 完整路线图见 `PLAN.md`。
+目标是回答:**「一个 controller 能否通过反复 query 一个正确的 relational structure 来解多步 task,
+recurrence 何时真正必要,以及是否有证据需要 DNC?」** 完整路线图、数值和解释边界见 `PLAN.md`。
 
 ### 进度
 
-**第一级完成(六步全部落地,90 tests)。** 数据生成(`src/task.py`)、memory 构造与读取(`src/memory.py`)、
+**第一级完成(六步全部落地)。** 数据生成(`src/task.py`)、memory 构造与读取(`src/memory.py`)、
 无训练 sanity check(`scripts/sanity_check.py`,**PASS,readout 100%**)、
 GRU controller + 端到端训练(`src/model.py` + `scripts/train.py`,**held-out eval acc 100%**)、
 诊断(`scripts/diagnose.py`)、factorization 测试(`scripts/factorization.py`)。
 
-核心结论:第一级的 factorization 大部分是**设计使然**,真正的实证产出是「操作从 ~30 个 graph 泛化到
-~6.7e11」+「rule 在 hidden 里近似加性编码」+「selection 干净」。详见 `PLAN.md`。
-下一步:**第二级(多步 controller)**——让 recurrence 真正承重,经验性回答「需不需要 DNC」。
+**Level 2A 首轮完成。** 新增 k-hop 数据层(`src/task_k.py`)、多步 controller(`src/model_k.py`)、
+无训练 ceiling(`scripts/sanity_check_k.py`,**PASS**)、训练(`scripts/train_k.py`)和逐步诊断
+(`scripts/diagnose_k.py`)。全套测试现为 **139 passed**。
+
+当前结论:
+
+- multi-step retrieval 本身成立;shuffle memory 与 cut feedback 会按预期把表现打回 chance / 0。
+- `every_step` 重给 rule 时 recurrence 不必要;`step0_only` 时 hidden 必须跨步保存 rule。
+- 当前任务没有显示需要 DNC;GRU 足够保存这段控制状态。
+- mixed-k 的强结果依赖 teacher forcing,而 final-only free rollout 仍难训;F0 连续反馈还会累积
+  off-manifold drift。因此 Level 2A 是机制 baseline,不是已经关闭的最终模型。
+- 下一步选择更强的多步 task 还是 learned TEM interface,尚未决定。
 
 ## 环境
 
@@ -65,6 +75,24 @@ pip install -e . --no-deps       # 让 `from src.xxx import ...` 在任何目录
 # 第 6 步:factorization 实验 —— 泛化 pool-size 扫描 + 双向 factorization 表(自包含)
 .venv/bin/python -m scripts.factorization
 
+# Level 2A 第 1 步:k-hop 数据 demo —— 打印 z_0..z_k trajectory
+.venv/bin/python -m src.task_k
+
+# Level 2A 第 3 步:无训练多步 ceiling —— perfect feedback 必须全 k PASS
+.venv/bin/python -m scripts.sanity_check_k
+
+# Level 2A 第 4 步:默认 final-only free-rollout baseline(这是困难对照,不保证收敛)
+.venv/bin/python -m scripts.train_k
+
+# 复现当前 d=32 mixed-k teacher-forced baseline;eval 仍是 free rollout
+.venv/bin/python -m scripts.train_k --teacher-forcing --steps 3500
+
+# 测试 rule 必须由 recurrence 跨步携带的变体
+.venv/bin/python -m scripts.train_k --teacher-forcing --steps 3500 --rule-schedule step0_only
+
+# Level 2A 第 5 步:诊断到 k=6;结果写回同一个 run 目录
+.venv/bin/python -m scripts.diagnose_k results/<stamp>_<tag>/ --k-max-eval 6
+
 # 测试
 .venv/bin/python -m pytest
 ```
@@ -76,10 +104,11 @@ pip install -e . --no-deps       # 让 `from src.xxx import ...` 在任何目录
 - `tests/` —— 保护关键假设不被改坏
 - `results/` —— 生成的输出(大文件不进 git)
 - `scratch/` —— 本地临时沙盒(git 忽略,即抛即用)
-- `PLAN.md` —— 阶梯式路线图与第一级详细设计
-- `CLAUDE.md` —— 给 coding agent 的项目规则
+- `PLAN.md` —— 阶梯式路线图、两级详细设计、结果与决策记录
+- `AGENTS.md` —— 当前 coding agent 工作规则
+- `CLAUDE.md` —— 早期 coding agent 规则,保留作历史兼容
 
 ## 一个原则
 
-结构**按需长出来**:上面只有第一级真正会用到的东西。`configs/`、`variants/`、`cluster/`、
+结构**按需长出来**:上面只有当前两级真正会用到的东西。`configs/`、`variants/`、`cluster/`、
 `docs/`、`notebooks/` 等等,等某个真实需求把它逼出来时再加,不预先铺满。

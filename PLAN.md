@@ -34,11 +34,12 @@ Propose:PFC 通过把 HPC 当作 cognitive map(relational map)来扩展其处理
 
 ## 阶梯式实现计划(每一级都能独立证伪)
 
-- **第一级(当前):** 最小 PFC(GRU) + hand-crafted ground-truth relational memory + cross-attention。
-  只验证机制,不追求生物真实性。几乎无训练风险,一两周应有结论。**详细设计见下。**
-- **第二级:** 把 controller 从 GRU 换成 DNC(如果确实需要 addressable working memory),
-  或说服自己 GRU 就够。"我到底需不需要 DNC"是个要认真质疑的假设——DNC 可能 overkill,
-  且它的 external memory 会和 HPC memory 角色重叠。别默认要用。
+- **第一级(完成):** 最小 PFC(GRU) + hand-crafted ground-truth relational memory + cross-attention。
+  单步机制、诊断和 factorization baseline 已闭环。**详细设计见下。**
+- **第二级(当前,Level 2A 首轮完成):** 保留同一个 GRU 和 ground-truth memory,先把 task 扩展为
+  k-hop predecessor / successor,让 controller 真正多步 loop,再经验性检验 recurrence 是否承重、
+  是否需要 DNC。首轮实现、实验、诊断和人工 review 已完成;当前任务没有给出需要 DNC 的证据。
+  **详细设计与结果见「第二级详细设计与首轮结果」。**
 - **第三级:** 把 hand-crafted memory 换成 learned 的 TEM,处理上面的接口和 co-training 问题。
   到这一步已有 work 的 baseline 和一套 diagnostic,TEM 掉不掉链子立刻能看出来。
 - **贯穿始终:** 从一开始就让 model 产出可与 neural data 对齐的变量(query 时刻、retrieve 的 node、
@@ -255,7 +256,138 @@ vanilla 就是一个自带的负对照(比破坏 memory 更 principled),不必�
     「操作从极少 graph 泛化」+「rule 在 hidden 里近似加性编码」+「selection 干净(第 5 步 ablation)」。
     这正说明该往第二级(多步)走——单步任务里 controller 能做的太少,大部分结构是送的。
 
-**第一级完成。** 六步全部落地,90 tests。下一步:第二级(多步 controller,见阶梯计划 + 决策记录)。
+**第一级完成。** 六步全部落地。加入 Level 2A 后,当前全套测试为 **139 passed**。
+
+---
+
+## 第二级详细设计与首轮结果(Level 2A)
+
+目标:在**不改变 memory 内容和读取机制**的前提下,把单步 query 扩展为多步 traversal,
+让 feedback 与 recurrence 第一次真正进入计算图,并回答两个问题:
+
+1. 同一个 controller 能否逐步 query 同一 relational memory,完成 k-hop predecessor / successor?
+2. GRU recurrence 是「收到梯度」还是「行为上必要」,进而有没有理由引入 DNC?
+
+### Task:k-hop predecessor / successor
+
+- trial = `(sequence, item, rule, k)`,ground-truth trajectory 为 `z_0..z_k`;
+  `z_0=item`,`z_k=answer`。
+- succ 沿序列向右走 k 步,pred 向左走 k 步。边界方案 A 推广为:只采样整条 k-hop chain
+  都落在序列内的 query,仍不引入 NULL token。
+- `KTrial` 保存完整 `hop_items=z_0..z_k`;mixed-k 的 `KBatch` 用 `-1` pad 到 `k_max+1`,
+  但所有 target 和 diagnostic 都按每个 trial 的 k mask。
+- **k 不喂给 controller。** 外部 loop 决定 unroll 几步,loss 从第 `k-1` 步取最终答案;
+  因而 k>训练 horizon 是 transition 的重复应用外推,但本级没有 learned halting。
+- 红线保持不变:sequence 只用于构造 memory;controller 只能通过 `attend()` 接触 relational structure。
+
+实现:`src/task_k.py` + `tests/test_task_k.py`。
+
+### Memory:完全复用第一级
+
+`src/memory.py` 不改:
+
+```
+keys[i]   = E[s_i]
+values[i] = [E[s_{i-1}]; E[s_{i+1}]]
+```
+
+仍使用同一张冻结的随机表 `E`,同一个 `make_memory()`、`attend()` 和 `split_value()`。
+Level 2A 一次只改变 task 与 controller loop,不把 learned memory 混进来。
+
+### Controller loop
+
+`src/model_k.py` 的每一步为:
+
+```
+e_0 = E[z_0]
+for t = 0 .. k_max-1:
+    ctrl_t    = rule_emb(rule)                         # every_step
+              = rule_emb(rule) if t=0 else continue   # step0_only
+    h_t       = GRUCell([e_t; ctrl_t], h_{t-1})
+    q_t       = W_q h_t
+    r_t, a_t  = attend(q_t, keys, values)
+    v_t       = MLP([h_t; r_t])
+    logits_t  = v_t @ E.T                              # decode z_{t+1}
+    e_{t+1}   = Phi(v_t, logits_t)
+loss = CE(logits_{k-1}, z_k)
+```
+
+两个 rule schedule 是刻意的因果轴:
+
+- `every_step`:每一步重给 rule;当前 node + rule 已足够决定下一跳,recurrence 可能不必要。
+- `step0_only`:只在 t=0 给 rule,之后给 learned `continue_emb`;若想继续同一方向走,
+  hidden 必须跨步保存 rule。
+
+三个 feedback map `Phi` 是另一个一等实验轴:
+
+- **F0/free:** `e_{t+1}=v_t`,允许连续向量自由反馈,也允许逐步 off-manifold drift。
+- **F1/soft:** `e_{t+1}=softmax(logits_t/tau) @ E`,投影回 vocabulary mixture。
+- **F2/hard-STE:** forward 用 `E[argmax(logits_t)]`,backward 走 soft projection 的 straight-through gradient。
+
+### 动手顺序与进度
+
+- [x] **第 1 步 数据生成:** `src/task_k.py`;完整 trajectory、mixed-k padding、边界方案 A 均有测试固定。
+- [x] **第 2 步 memory:** 原样复用 `src/memory.py`;没有为 Level 2 另写一套 memory。
+- [x] **第 3 步 无训练 sanity check:** `scripts/sanity_check_k.py`,**PASS**。
+  - `N=20,L=10,d=32,k=1..6,B=4000`:perfect feedback 全部 100%,证明 loop indexing 正确。
+  - d=32 时 k=6:`raw=98.60%`,`soft=99.65%`,`hard=99.975%`;d=8/16 会随 k 明显衰减,
+    证明反馈几何与 embedding capacity 确实能成为瓶颈。
+- [x] **第 4 步 多步训练:** `src/model_k.py` + `scripts/train_k.py`。
+  - 单步 k=1 的 F0 仍为 100%,与 Level 1 对齐。
+  - fixed k=2、final-only free rollout 难训:F0 最好约 60%,F1 约 56%,F2 约 20%;
+    把步数堆到 6000 也没有解决 F0 plateau。
+  - intermediate auxiliary loss (`aux_weight=1`) 使 fixed k=2 F0 达到 100%;teacher forcing 训练、
+    free-rollout eval 达到 95.2%。这把 failure 定位到 temporal credit assignment / feedback interface,
+    而不是 ground-truth memory 本身。
+  - mixed `k={1,2,3}` + teacher forcing,d=32:`every_step` overall 97.70%
+    (`k1=100%,k2=99.25%,k3=93.77%`);`step0_only` overall 98.08%
+    (`k1=100%,k2=99.47%,k3=94.68%`)。
+- [x] **第 5 步 多步诊断:** `scripts/diagnose_k.py`。
+  - `accuracy(k,phi)`:同一 checkpoint 在 F0/F1/F2 下 free rollout 到 k=6。
+  - trajectory grid:`I_t` 检查 step t 是否 decode `z_{t+1}`;`A_t` 检查 attention 是否定位 `z_t`。
+  - controls:C1 shuffle memory、C2 zero recurrent hidden、C3 cut node feedback。
+  - off-manifold:`max_i cos(e_t,E_i)` 只量「像不像某个 item」,必须与 I/A correctness 合看。
+- [ ] **第 6 步 Level 2 factorization:** 尚未做 graph-disjoint pool sweep 或多步双向 factorization;
+  不能用 Level 1 的结果替代。
+
+Level 2A 加入 49 个参数化 test case;与 Level 1 合计 **139 passed**。
+
+### 诊断结果与当前结论
+
+代表性 d=32、teacher-forced、mixed-k checkpoint 在训练 horizon 外继续 rollout:
+
+- F0 随 k 累积误差:`every_step` 从 k1=100% 降到 k6=63.4%;`step0_only` 降到 70.05%。
+  `I_t` 与 `A_t` 同步逐步下降,同时 nearest-E cosine 从 1 降到约 0.45/0.50,符合 off-manifold drift。
+- 把同一权重在 eval 时换成 F1/F2,k=1..6 均为 100%。对 teacher-forced run,训练绕过 phi,
+  因而这是干净的 feedback-interface 对照;对 free-rollout-trained run,换 phi 只能解释为 counterfactual diagnostic。
+- C1 shuffle memory 后所有 k 回到约 5% chance:正确 relational memory 是因果必要的。
+- C3 cut feedback 后 k=1 保持 100%、k>=2 为 0:模型确实沿 feedback path 逐节点行走。
+- C2 zero hidden 在 `every_step` 下完全不掉,说明 recurrent weights 虽收到梯度,但行为上不必要;
+  在 `step0_only` 下从 k2≈51% 继续降到 k6≈3%,说明 recurrence 的确在跨步保存 rule。
+
+因此本级的结论是:
+
+1. **多步 relational retrieval 机制成立。** 同一 controller 可以反复 query 同一 ground-truth memory,
+   intermediate trajectory 可逐步观测和因果破坏。
+2. **「recurrence 被使用」不等于「recurrence 必要」。** `every_step` 可由 node feedback + repeated rule
+   完成;`step0_only` 才让 GRU hidden 真正承担 rule retention。
+3. **当前任务没有给出需要 DNC 的证据。** GRU 足以保存这一小段控制状态;这不排除更复杂、真正需要
+   多个中间变量或 learned halting 的任务将来需要 external working memory。
+4. **首轮训练瓶颈主要是 credit assignment 和 feedback geometry。** auxiliary supervision / teacher forcing
+   能解开训练,离散或 soft vocabulary projection 能阻止 F0 drift;这两者都必须诚实标注,不能当成纯 final-only
+   free-rollout 自发学出的结果。
+
+### 尚未关闭的限制
+
+- 正式结果目前主要来自单个 model/data seed,没有多 seed 均值与方差。
+- Level 2 尚未显式构造 train/test graph-disjoint pool,也未做 factorization step 6。
+- mixed-k 的强结果依赖 teacher forcing;默认 final-only free rollout 仍没有稳定解决。
+- k 由外部 loop 控制,没有 learned halting,所以尚未测试 controller 自主决定何时停止。
+- 2026-07-13 的 run 都记录为 `dirty=true`:数值产物是在 Level 2 代码 commit 前生成的。
+  代码现已 review 并归档,但这些旧 run 的 provenance 仍应保留其历史 dirty 标记;若要形成正式比较,
+  应从干净 commit 重新做多 seed run。
+- 下一步是增加更强的 Level 2 task/controls,还是进入 learned TEM interface,属于新的科学选择;
+  本轮不替未来实验作决定。
 
 ---
 
@@ -357,3 +489,13 @@ vanilla 就是一个自带的负对照(比破坏 memory 更 principled),不必�
 - **`factorization.py` 未把序列切分 promote 进 `task.py`**(遵「别改现有代码」)。决策记录 2026-07-09 里
   「第 6 步要显式切分序列集合」那条,已由 `factorization.py` 的 `make_pool` + 不相交断言在实验层面结掉;
   若第二级还要复用,再 promote 进 `task.py` 并补测试。
+
+### 2026-07-17
+
+- **Level 2A 首轮实现与人工 review 完成。** 接受 k-hop task、三种 feedback map、两种 rule schedule、
+  teacher-forcing / auxiliary diagnostic ladder 和 `diagnose_k.py` 的四组诊断作为当前 baseline。
+- **不引入 DNC。** `step0_only` 已证明 GRU recurrence 能保存当前任务所需的 rule;尚无行为证据说明
+  controller 需要额外 addressable working memory。若未来任务要求同时维护多个中间变量,再重开此假设。
+- **不把 teacher forcing 成功写成 final-only free-rollout 成功。** 当前最强 mixed-k 结果依赖 teacher forcing;
+  F0 drift、phi switching 和 auxiliary supervision 都作为机制诊断分别报告。
+- `scratch/level2_arch.md` 保留为首轮设计草稿;正式、可引用的当前结论以本节为准。
