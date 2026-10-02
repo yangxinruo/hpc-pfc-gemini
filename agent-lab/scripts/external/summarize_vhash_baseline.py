@@ -196,7 +196,8 @@ def summarize_grid_place(runs):
     """Fig. 6 statistic: fraction of (grid, place) cell pairs co-active at both locations, vs shuffled place fields."""
     out, data = [], {}
     c2 = runs[0]["dumps"]["cell02"]
-    true = np.array([float(r["dumps"]["cell22"]["true_both"]) for r in runs])
+    # true_both is the normalized 2x2 table (grid inactive/active in room 1 x room 2); [1, 1] = active in both.
+    true = np.array([float(r["dumps"]["cell22"]["true_both"][1, 1]) for r in runs])
     shuf = np.stack([r["dumps"]["cell23"]["shuf_both"] for r in runs])  # (seeds, shuffles)
     rank = [float((s_ >= t).mean()) for t, s_ in zip(true, shuf)]
     data.update(true_both=true.tolist(), shuf_both=shuf.tolist(), frac_shuffles_ge_true=rank)
