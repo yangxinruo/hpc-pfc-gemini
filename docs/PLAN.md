@@ -6,7 +6,7 @@
 
 ## 当前阶段
 
-**阶段 0（文献收尾）进行中；下一步是阶段 1：搭 HPC 底座。** 具体做哪一步以用户的指令为准。
+**阶段 1（搭 HPC 底座）进行中。** Vector-HaSH 已原样跑通并记下基线（Fig. 2–3 的 scaffold 与 cue 回忆、`Grid_place_tuning`、`11Rooms` 的路径积分；见 `agent-lab/handoffs/2026-10-02_*`）。下一步：在 `agent-lab` 里用 numpy 重写最小的 Vector-HaSH（1D 环和 2D 同一套代码），用基线数字做回归测试；然后做 T0 式的不训练检查（路径积分 + cue 回忆接成一个流程）。具体做哪一步以用户的指令为准。
 
 ## 核心问题
 
@@ -115,6 +115,7 @@ rate RNN（GRU 或 vanilla），不用 DNC。先用监督训练。
 - context 入口：三种都会实现，哪一种作为主结果，等用户读完相关文献（Ito 2015 等）后再讨论。
 - Ito 2015 有没有 CA3 的数据（决定入口之间的不同预测能否用数据检验）。
 - aliasing 时内容 cue 指向多个地址，scaffold 纠错实际会怎样（阶段 1 的 sanity check 里记录，不预先假设）。
+- 路径积分的噪声模型（CA1 sanity check 需要）：Vector-HaSH 的路径积分是置换，没有误差来源。用户暂定**在 grid 状态上加连续噪声、再经模块内 argmax 纠错**，读文献后再定；**实现前和用户确认**。
 - PFC 训练：先监督还是直接 RL（倾向先监督）。
 - 绑定的实现：沿用 Vector-HaSH 的 pseudo-inverse / Hebbian，还是其他。
 - 什么时候从 1D 上 2D（T1 的 shortcut 需要 2D）。

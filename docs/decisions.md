@@ -2,6 +2,12 @@
 
 每条：日期 + 决定 + 理由。只记已经由用户确认的决定。新的写在最上面。
 
+## 2026-10-02 阶段 1 重写 Vector-HaSH 的实现选择
+
+- **用 numpy，不用 torch。** 理由：阶段 1 全是不训练的检查，numpy 最容易和原样运行的基线数字对比；到阶段 2 训练 PFC 时再决定是否移到 torch（以及 HPC 是否需要可微）。
+- **1D 环和 2D 用同一套代码**，检查先在 1D 上做，再上 2D（T1 的捷径需要 2D）。
+- 路径积分的噪声模型**未定**（暂定 grid 状态加连续噪声），见 `PLAN.md` 的"待定的设计选择"。
+
 ## 2026-10-02 agent-lab 的代码结构（详见 `agent-lab/AGENTS.md`）
 
 - **包名 `hpcpfc_lab`**，flat layout（`agent-lab/hpcpfc_lab/`）。core、shared 建包时用同一个前缀：`hpcpfc_core`、`hpcpfc_shared`。
