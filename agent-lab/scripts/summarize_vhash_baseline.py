@@ -91,8 +91,9 @@ def summarize_fig2(runs, generalization):
     if not generalization:
         cap = np.stack([r["dumps"]["cell04"]["capacity"][:, 0] for r in runs])  # (seeds, Np)
         data["capacity"] = cap.tolist()
-        out += [f"Scaffold capacity: largest number of trained patterns before the first one with error > "
-                f"{float(runs[0]['dumps']['cell04']['errthresh'])} (notebook definition, step 100; Npos = {int(d0['Npos'])}).", ""]
+        out += [f"Scaffold capacity (notebook definition): the Npatts just before the first Npatts whose error, "
+                f"averaged over all trained patterns, exceeds {float(runs[0]['dumps']['cell04']['errthresh'])}; "
+                f"step 100, Npos = {int(d0['Npos'])} if never exceeded. A few wrong patterns can stay below this average.", ""]
         out += md_table(["Np", "capacity per seed"], [[int(n), cap[:, i].astype(int).tolist()] for i, n in enumerate(Np_lst)])
         out += ["", "Fraction of trained patterns that are exact fixed points (num_correct / Npatts):", ""]
         frac = num_correct / Npatts_lst[None, None, :]
