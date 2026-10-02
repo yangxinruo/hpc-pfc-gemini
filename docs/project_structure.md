@@ -82,6 +82,12 @@ hpc_pfc/
 - 不要用 `--no-verify` 绕过 hook。pre-commit hook 拒绝超过 5 MB 的文件；被拒时告诉用户，不要绕过。
 - commit message 用英文，前缀标明区域：`core:`、`shared:`、`lab:`、`docs:`、`tools:`、`evidence:`。
 
+**文档修改的例外**
+- 文档（`docs/` 下的文件、各处的 `README.md`、`AGENTS.md` / `CLAUDE.md`）可以由 agent **直接 commit 到 main**，在主目录里也可以。
+  前提不变：哪些文档的内容需要用户先同意（`PLAN.md`、`decisions.md`、规则文件），仍然先得到同意再改。
+- commit 之后，**告诉用户改了哪些文件、每个文件改了什么**（几句话即可，不用贴完整 diff）。
+- 这个例外只适用于文档。代码、`shared/`、`tools/`、`.claude/settings.json` 照常走 worktree / branch。push 仍然由用户决定。
+
 ## 6. 运行与结果
 
 - 每次 run 一个目录：`$HPC_PFC_RUNS/<区域>/<YYYYMMDD-HHMMSS>_<tag>/`，区域是 `core`、`lab` 等。

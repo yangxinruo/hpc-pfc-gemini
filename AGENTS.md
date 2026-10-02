@@ -12,6 +12,7 @@ hpc-pfc：PFC 如何控制海马检索的计算模型（Vector-HaSH 作为 HPC �
 
 - **不编辑 `core/` 和 `agent-lab/legacy_level12/`；改 `shared/` 先得到用户同意。**
 - **在 worktree 里工作，不在主目录里。** 不 commit 到 main，不 push main。
+  例外：文档修改可以直接 commit 到 main，commit 后告诉用户改了哪里（见 `docs/project_structure.md` 第 5 节）。
 - **只 `git add` 自己改的具体文件**，不用 `git add -A` / `git add .` / `git commit -a`。
 - 结果写到 `$HPC_PFC_RUNS`（默认 `~/Dev/runs/hpc_pfc`），第三方模型在 `$HPC_PFC_EXTERNAL`（默认 `~/Dev/external`），都不在 repo 里。
 - 不动全局 Python 环境；装包先问。
