@@ -1,0 +1,62 @@
+{
+  "tag": "vhash_11rooms_path_integration",
+  "external": "vector_hash",
+  "notebook": "11Rooms_11Maps_Fig_4.ipynb",
+  "description": "Path-integration section of 11Rooms_11Maps_Fig_4 (cells 0-21), run as-is: 2D scaffold (lambdas [3,4,5,7], Np=342), a 100-step boustrophedon route in a 10x10 room, an sklearn MLPClassifier trained to map place state -> next action, then a rollout where g <- W_gg(action) g (W_gg: per-module permutation) and g, p, s errors are recorded at each step. Cells in document order, so cell 10 (fixed room locations) overrides cell 9 (random). Cells 22-65 (hex plots, remapping statistics) are not run.",
+  "cell_order": [
+    0,
+    2,
+    3,
+    4,
+    6,
+    7,
+    8,
+    9,
+    10,
+    11,
+    12,
+    15,
+    16,
+    17,
+    18,
+    19,
+    20,
+    21
+  ],
+  "expected_errors": {},
+  "source_replacements": {},
+  "dump_after": {
+    "3": [
+      "Np",
+      "Ng",
+      "Npos",
+      "lambdas",
+      "c",
+      "thresh"
+    ],
+    "10": [
+      "path_locations_arr"
+    ],
+    "17": [
+      "abook"
+    ],
+    "19": {
+      "train_score": "model.score(X, y)",
+      "n_iter": "model.n_iter_",
+      "Ns": "Ns",
+      "Npatts": "Npatts"
+    },
+    "20": [
+      "err_g",
+      "err_p",
+      "err_s",
+      "decoded_path_locations",
+      "path_locations"
+    ]
+  },
+  "cell_timeout_s": 3600,
+  "env": {
+    "OPENBLAS_NUM_THREADS": "4"
+  },
+  "env_note": "Same as configs/vhash_baseline: numpy 1.26 OpenBLAS is pathologically slow with default threads on this machine."
+}

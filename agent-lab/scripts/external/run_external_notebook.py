@@ -11,8 +11,9 @@ An executed copy is built in memory from a JSON config:
 - `source_replacements`: {cell index: [[old, new], ...]}. Literal text
   substitutions, each `old` must occur exactly once. Use only to flip switches
   the notebook itself documents; every substitution is recorded in run_meta.
-- `dump_after`: {cell index: [variable names]}. After that cell, the listed
-  kernel variables are saved to `dumps/cellNN.npz` in the run directory.
+- `dump_after`: {cell index: [variable names] or {saved name: expression}}.
+  After that cell, the listed kernel variables (or expression values) are
+  saved to `dumps/cellNN.npz` in the run directory.
 - `env`: {name: value}. Environment variables set before the kernel starts
   (e.g. OPENBLAS_NUM_THREADS); recorded in run_meta with the other BLAS vars.
 
@@ -102,16 +103,16 @@ def setup_cell_source(seed, expected_prefix):
     )
 
 
-def dump_cell_source(names, out_file):
+def dump_cell_source(spec, out_file):
+    """spec: list of variable names, or {saved name: expression evaluated in the kernel}."""
+    exprs = spec if isinstance(spec, dict) else {n: n for n in spec}
     return INJECTED_HEADER + "\n".join(
         [
             "import numpy as _np_dump",
-            f"_names = {names!r}",
-            "_missing = [n for n in _names if n not in globals()]",
-            "assert not _missing, f'variables not defined: {_missing}'",
+            f"_exprs = {exprs!r}",
             f"_np_dump.savez_compressed({str(out_file)!r}, "
-            "**{n: _np_dump.asarray(globals()[n]) for n in _names})",
-            f"print('dumped', _names, 'to', {out_file.name!r})",
+            "**{k: _np_dump.asarray(eval(e, globals())) for k, e in _exprs.items()})",
+            f"print('dumped', list(_exprs), 'to', {out_file.name!r})",
         ]
     )
 
