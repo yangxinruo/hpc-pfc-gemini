@@ -1,0 +1,24 @@
+# 决策记录
+
+每条：日期 + 决定 + 理由。只记已经由用户确认的决定。新的写在最上面。
+
+## 2026-10-02 项目结构
+
+- **一个 repo**（`hpc_pfc/`）同时装 core、agent-lab、shared、docs。
+  理由：shared 是两边的共同基准，需要和两边一起版本化；task 定义改动时两边要在同一个 commit 里变；pod 上一次 clone 拿到全部；
+  分开 repo 带来的隔离是假的，真正的隔离靠权限规则和 diff review。
+- **core 和 agent-lab 靠规则隔离**：`.claude/settings.json` 禁止 agent 编辑 core 和 legacy；改 shared 需要用户确认；Codex 靠 `AGENTS.md`。
+- **第三方模型放 repo 外，平铺**：`~/Dev/external/<模型>/`，各自独立环境，本 repo 的代码不 import 它们。
+  理由：依赖隔离；同一模型可被多个项目共用；git 不会误加嵌套 repo。从属关系记在 `docs/external.md`。
+- **结果放 repo 外**：`~/Dev/runs/hpc_pfc/`。理由：worktree 被清理时里面的结果会一起删掉；固定位置让主目录、worktree、pod 指向同一处。
+- **路径通过环境变量**：`HPC_PFC_EXTERNAL`、`HPC_PFC_RUNS`，有默认值。
+- **branch**：用户在主目录里用 `core/*`、`shared/*`；agent 一律在 worktree 里用 `lab/*`；未合并的 branch 删除前打 `archive/*` tag。
+- **旧 Level 1/2A 代码**用 git subtree 搬进 `agent-lab/legacy_level12/`，保留历史（旧 run 记录的 commit 仍然有效），冻结。
+  原 GitHub repo `hpc-pfc-agent-lab` 归档。
+
+## 2026-09-29 科学方向（详见 Obsidian 核心笔记 v4.0）
+
+- 核心问题定为"PFC 对海马检索的控制形式"，主假设是向有 scaffold 的记忆发出低维指令。
+- paper 1 的 HPC 底座用 Vector-HaSH；非欧结构 / TEM 留到 paper 2。
+- PFC 用 rate RNN，不用 DNC。
+- Level 1/2A 的结果大多是构造使然，作为参照，不作为发现。

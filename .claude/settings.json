@@ -1,0 +1,11 @@
+{
+  "permissions": {
+    "deny": [
+      "Edit(/core/**)",
+      "Edit(/agent-lab/legacy_level12/**)"
+    ],
+    "ask": [
+      "Edit(/shared/**)"
+    ]
+  }
+}

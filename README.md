@@ -1,73 +1,25 @@
-# HPC–PFC Workspace
+# hpc-pfc
 
-Research workspace for hippocampus–prefrontal cortex modeling.
+PFC 如何控制海马检索的计算模型：Vector-HaSH 作为 HPC 底座，rate RNN 作为 PFC，
+比较几种已发表的 PFC–HPC 接口形式（见 `docs/PLAN.md`）。
 
-## Structure
+## 结构
 
-| Folder | Role |
+| 目录 | 内容 |
 |---|---|
-| `core/` | Canonical implementation that I understand and maintain |
-| `agent-lab/` | AI-agent-led exploration and alternative implementations |
-| `external/` | Third-party repositories used for reference, reproduction, or comparison |
-| `shared/` | Project-level task specifications and benchmarks shared across implementations |
+| `core/` | 我自己写的代码 |
+| `agent-lab/` | agent 写的代码；`legacy_level12/` 是冻结的 Level 1/2A 代码 |
+| `shared/` | task 生成器和评估指标，两边共用 |
+| `evidence/` | 进 git 的小结果 |
+| `docs/` | 计划、决策记录、结构说明、第三方模型清单 |
+| `tools/` | 脚本和 git hooks |
 
-## Working principles
+repo 外：第三方模型在 `~/Dev/external/`，训练结果在 `~/Dev/runs/hpc_pfc/`。
+完整的结构和规则见 `docs/project_structure.md`。
 
-### core/
-- Main scientific implementation.
-- Architecture and core modeling decisions are manually controlled.
-- Agent assistance is allowed, but changes should be understood and reviewed.
+## 新 clone 之后
 
-### agent-lab/
-- High-freedom exploration space for AI agents.
-- May contain alternative architectures, experiments, agent logs, and temporary implementations.
-- Code is not automatically promoted into `core/`.
-
-### external/
-- Preserve third-party repositories as independently cloned Git repositories.
-- Do not treat them as part of `core`.
-- Record purpose, source, tested commit, and relevant notes in `external/README.md`.
-
-### shared/
-- Common task definitions and benchmark specifications.
-- Avoid placing shared model implementation code here.
-
-## Promotion rule
-
-Agent/external results should generally transfer into `core` as ideas, specifications,
-or validated mechanisms rather than by directly merging entire implementations.
-
-## Git
-
-`hpc-pfc` is not a git repo, instead the subfolders are organized as git repos. The basic structure works like:
-
-Dev/projects/
-└── hpc_pfc/
-    ├── core/                       # Repo A：你自己的 canonical implementation
-    │   ├── .git/
-    │   ├── src/
-    │   ├── scripts/
-    │   ├── tests/
-    │   └── results/
-    │
-    ├── agent-lab/                  # Repo B：agent 主导探索
-    │   ├── .git/
-    │   ├── src/
-    │   ├── experiments/
-    │   ├── results/
-    │   ├── agent_runs/
-    │   └── AGENTS.md
-    │
-    ├── external/                   # Repo C/D/E...：第三方代码
-    │   ├── tem/
-    │   │   └── .git/
-    │   ├── vector_hash/
-    │   │   └── .git/
-    │   └── some_hpc_model/
-    │       └── .git/
-    │
-    ├── shared/
-    │   ├── task_specs/
-    │   └── benchmark_specs/
-    │
-    └── hpc_pfc.code-workspace
+```bash
+git config core.hooksPath tools/hooks   # 启用 pre-commit 检查（拒绝大文件）
+tools/fetch_external.sh                 # 拉取第三方模型
+```
