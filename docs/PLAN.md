@@ -1,7 +1,8 @@
 # PLAN
 
 > **草稿（2026-10-02），待用户审核。** 从用户的 Obsidian 核心笔记摘出执行需要的部分：
-> `_Core Note v4.0 - PFC对海马检索的控制形式 - 2026-09-29`。两者不一致时，以核心笔记为准，并提醒用户更新这里。
+> `_Core Note v4.0 - PFC对海马检索的控制形式 - 2026-09-29`。
+> "HPC 的实现"一节是 2026-10-02 和用户讨论后定的，比核心笔记更细；其余部分两者不一致时以核心笔记为准，并提醒用户更新这里。
 
 ## 当前阶段
 
@@ -15,30 +16,76 @@ PFC 对海马检索的控制是什么形式？三个候选，各对应一个已�
 2. **不需要 PFC 控制**：海马内部的时间 context 选出正确的经历（Hasselmo & Eichenbaum 2005）。
 3. **向有 scaffold 的海马–内嗅记忆发出低维指令**：想象速度、context、内容线索、读 / 写模式。**主假设。**
 
-## 模型
+## HPC 的实现
 
-**HPC（底座：Vector-HaSH）**
+**分清哪些是 Vector-HaSH 已有的，哪些是新加的。** 新加的部分没有现成代码可以对照，每一块都要先做不训练的 sanity check。
 
-| 区域 | 实现 | 来源 |
+| 组件 | 实现 | 来源 | 状态 |
+|---|---|---|---|
+| MEC | 多周期 grid modules，由速度驱动（真实速度或 PFC 的想象速度）；`g ← CAN(B h)` 纠错 | Vector-HaSH | 已有 |
+| DG / CA3 | `h = ReLU(A g − θ)`；`A` 随机固定，`B` 在建 scaffold 时学好后固定 | Vector-HaSH | 已有 |
+| LEC：内容 | 就是 Vector-HaSH 的 sensory layer `s`；item 用固定的随机 ±1 向量（便于精确控制 aliasing）；`E = H S⁺`、`D = S H⁺` | Vector-HaSH | 已有 |
+| PFC → LEC 内容线索 | PFC 经低秩投影给出 `s̃`，之后走原有的 cue 回忆路径：`h0 = ReLU(E s̃)` → scaffold 纠错 → 读出 | Vector-HaSH 的通路 | 新：线索的来源是 PFC |
+| CA1 比较层 | 见下 | 借用 Chen et al. 2024 的原理 | **新** |
+| LEC：时间 context | TCM，见下 | Howard & Kahana 2002；Hasselmo & Eichenbaum 2005 | **新**，只在 I-internal 里用（阶段 3） |
+| context 入口 | 见下 | — | **新**（阶段 3） |
+
+### CA1 比较层
+
+保留 Chen 2024 的核心：CA1 比较"CA3 的预测"和"经 EC3 直接到达的输入"。
+区别在于：**预测来自 path integration + 一次性回忆**，而不是训练出来的 CA3 RNN。
+
+```text
+g_{t+1} = PI(g_t, v_t)          # 按速度更新 grid 地址
+h_{t+1} = ReLU(A g_{t+1} − θ)   # CA3：这个地址的索引
+ŝ_{t+1} = D h_{t+1}             # CA3 → CA1：记忆中这里应该是什么
+e_{t+1} = x_{t+1} − ŝ_{t+1}     # x：经 EC3 直接到达 CA1 的输入
+CA1 输出 = [ŝ, e]               # 同时编码预测和误差（同 Chen 2024）
+→ PFC：低秩读出 U Vᵀ [ŝ; e]，秩 r 要扫
+```
+
+- **编码模式**：`x` 是当前的真实观测，`e` 是新奇信号（熟悉的地方接近 0）。paper 2 用它决定何时写入。
+- **检索模式**：`x` 是 PFC 放在 LEC 里的**目标内容**；`e` 表示"想象走到的位置是不是目标"，到达时接近 0，供 PFC 判断何时停下。（这是本项目的设计，不是 Chen 的原文。）
+- 模式由 PFC 给出（读 / 写模式信号）。
+- CA1 在 paper 1 里**不学习**：`D` 已经由伪逆写好，相当于 Chen 模型里的 CA3→CA1 权重；不使用 Chen 的 Hebbian 规则。CA1 的维度等于 `N_s`。
+- 写论文时要说明：因为 CA3 是一次性绑定，这个模型不复现 Chen 的"CA3 学得慢、CA1 反应快"。
+- **sanity check**（不训练）：熟悉位置与新位置的误差分布能分开；path integration 加噪声后误差随漂移增大；检索模式下到达目标时误差接近 0。
+- **对照**：去掉 CA1，让 PFC 直接拿到 `ŝ` 自己比较。
+
+### 时间 context（TCM，只在 I-internal 里用）
+
+```text
+c_t = ρ c_{t−1} + β M x_t     # ρ 取值使 ‖c_t‖ = 1；M 是固定的随机投影
+```
+
+- **sanity check**：自相关随时间间隔衰减，ρ 控制衰减速度。
+
+### context 入口
+
+- **I-internal 和 I-command 共用同一个入口，只有来源不同**：I-internal 的 context 是 HPC 内部漂移的 TCM，I-command 的 context 由 PFC 经"Re"给出。
+  这样两者的比较只回答"context 从哪来"，一次只改一个变量。
+- 三种候选入口，**都要实现并比较**：
+
+| 变体 | 做法 | 主要问题 |
 |---|---|---|
-| MEC | 多周期 grid modules，由速度驱动（真实速度或 PFC 的想象速度） | Vector-HaSH |
-| LEC | 内容嵌入；缓慢漂移的时间 context（只在 I-internal 对照里用） | Tsao 2018；Hasselmo 2005 |
-| DG | 固定随机投影 + 稀疏化 | Vector-HaSH |
-| CA3 | 与 grid 成环的吸引子，一次性绑定 | Vector-HaSH |
-| CA1 | retrieval 时输出取回的内容，encoding 时输出 mismatch | Chen et al. 2024 |
+| ② `ca1`（**先实现**） | `CA1 += C c`，对应 Re → CA1 | 不改变 CA3 取回什么；CA1 的轨迹依赖编码是构造出来的 |
+| ① `map` | context 决定使用 scaffold 的哪一块区域（Vector-HaSH 的 splitter 实验是手动平移路径，这里改为由 context 决定） | 连续的 context 怎么变成离散的 map 选择，需要另外规定 |
+| ③ `hpc` | `h = ReLU(A g + C c − θ)` | 会扰动 scaffold 的吸引子，要重新验证纠错是否成立 |
 
-grid modules 和 DG 投影固定；绑定一次性写入（同 Vector-HaSH）。
+- 三种入口在"Re 失活"时的预测不同（例如 ② 预测只有 CA1 失去轨迹依赖编码，① 和 ③ 预测 CA3 也会失去），可能成为可检验的预测。
 
-**PFC**：rate RNN（GRU 或 vanilla），不用 DNC。先用监督训练。
+## PFC
 
-**接口条件（自变量）**
+rate RNN（GRU 或 vanilla），不用 DNC。先用监督训练。
+
+## 接口条件（自变量）
 
 | 条件 | 内容 | 对应已有工作 |
 |---|---|---|
 | I-bottom-up | 只有 HPC → PFC | Xie et al. 2025 |
-| I-internal | 没有自上而下通道，靠 HPC 内部时间 context | Hasselmo & Eichenbaum 2005 |
+| I-internal | 没有自上而下通道，靠 HPC 内部的时间 context（经上面的 context 入口） | Hasselmo & Eichenbaum 2005 |
 | I-query | PFC 学 query → softmax 取回 → 送回 PFC | Zheng et al. 2025 |
-| I-command | PFC → {想象速度 → MEC，context → CA1，线索 → LEC，模式}；HPC → PFC 低秩读回 | 主假设 |
+| I-command | PFC → {想象速度 → MEC，context → context 入口，内容线索 → LEC，模式}；HPC → PFC 经 CA1 低秩读回 | 主假设 |
 | I-command + I-query | 两者都有 | — |
 
 每个通道扫秩（1、2、4、8……）。各条件的参数量、训练量要匹配。
@@ -58,13 +105,16 @@ grid modules 和 DG 投影固定；绑定一次性写入（同 Vector-HaSH）。
 | 阶段 | 内容 | 产出 / 决策点 |
 |---|---|---|
 | 0 文献收尾 | 读清单上的论文 | 一页定位说明 |
-| 1 搭底座 | 跑通 Vector-HaSH（先 1D 后 2D），复现路径积分与回忆；加 CA1 比较层 | T0 通过 |
-| 2 T1 与接口比较 | 先手工连一个 PFC 得到 ceiling，再换训练出来的 RNN；比较 I-command 与 I-query；扫秩；测 OOD | H1 是否成立 |
-| 3 T2 | T2a、T2b；模型内 Re 失活；Hasselmo 式内部 context 作对照 | H2 的结果 |
+| 1 搭底座 | 原样跑通 Vector-HaSH（先 1D 后 2D），复现路径积分与 cue 回忆，记下基线数字；加 CA1 比较层并做它的 sanity check | T0 通过 |
+| 2 T1 与接口比较 | PFC → LEC 线索、检索模式下的 CA1 目标匹配；先手工设定线索 / 指令得到 ceiling，再换训练出来的 RNN；比较 I-command 与 I-query；扫秩；测 OOD | H1 是否成立 |
+| 3 T2 | TCM、context 入口（先 `ca1`，再 `map`、`hpc`）；T2a、T2b；模型内 Re 失活 | H2 的结果 |
 | 4 验证与写作 | T3、读回子空间分析；有余力做 T4 | 短文 |
 
 ## 待定的设计选择（遇到时问用户）
 
+- context 入口：三种都会实现，哪一种作为主结果，等用户读完相关文献（Ito 2015 等）后再讨论。
+- Ito 2015 有没有 CA3 的数据（决定入口之间的不同预测能否用数据检验）。
+- aliasing 时内容 cue 指向多个地址，scaffold 纠错实际会怎样（阶段 1 的 sanity check 里记录，不预先假设）。
 - PFC 训练：先监督还是直接 RL（倾向先监督）。
 - 绑定的实现：沿用 Vector-HaSH 的 pseudo-inverse / Hebbian，还是其他。
 - 什么时候从 1D 上 2D（T1 的 shortcut 需要 2D）。

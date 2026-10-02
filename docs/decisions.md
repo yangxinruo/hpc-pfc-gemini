@@ -2,6 +2,16 @@
 
 每条：日期 + 决定 + 理由。只记已经由用户确认的决定。新的写在最上面。
 
+## 2026-10-02 HPC 中新加组件的实现（详见 `docs/PLAN.md` 的"HPC 的实现"）
+
+- **区分已有和新加**：LEC 的内容就是 Vector-HaSH 的 sensory layer（已有）；CA1 比较层、LEC 时间 context、context 入口是新加的，每一块都要先做不训练的 sanity check。
+- **CA1 比较层**：借 Chen 2024 的原理，比较"预测"和"经 EC3 直接到达的输入"；预测来自 path integration + 一次性回忆，不来自训练出来的 CA3 RNN。
+  编码模式下输出新奇信号，检索模式下输出"是否到达目标"。paper 1 中 CA1 不学习。
+  理由：和 Vector-HaSH 的一次性绑定兼容，不引入第二套慢学习；同一个比较器同时服务 T0 和 T1。
+- **时间 context 用 TCM**，只在 I-internal 里用。
+- **I-internal 和 I-command 共用同一个 context 入口，只有来源不同。** 理由：这样两者的比较只回答"context 从哪来"，一次只改一个变量。
+- **context 入口三种都实现**（`ca1`、`map`、`hpc`），**先实现 `ca1`**（`CA1 += C c`）。理由：不改动 scaffold，能直接接上连续的 context，最贴近 Re → CA1 的解剖。主结果用哪一种，等用户读完文献后再讨论。
+
 ## 2026-10-02 项目结构
 
 - **一个 repo**（`hpc_pfc/`）同时装 core、agent-lab、shared、docs。
