@@ -1,0 +1,51 @@
+# hpc_pfc .gitignore
+#
+# Directory rules that should only match at the repository root are anchored
+# with a leading slash. An unanchored `data/` would also hide e.g. `docs/data/`
+# (this happened in pv_dreadd). Unanchored rules below are meant to match at
+# any depth.
+#
+# Results, checkpoints and third-party code never live in this repository:
+#   third-party models  -> $HPC_PFC_EXTERNAL  (default ~/Dev/external)
+#   runs / checkpoints  -> $HPC_PFC_RUNS      (default ~/Dev/runs/hpc_pfc)
+# See docs/project_structure.md. The rules in the "stray outputs" section only
+# guard against accidents.
+
+# --- Python -----------------------------------------------------------------
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ipynb_checkpoints/
+*.egg-info/
+build/
+dist/
+
+# --- Environments -----------------------------------------------------------
+.venv/
+.venv.*
+venv/
+
+# --- Secrets / machine-local config -----------------------------------------
+.env
+.claude/settings.local.json
+
+# --- Agent worktrees --------------------------------------------------------
+/.claude/worktrees/
+
+# --- Local scratch ----------------------------------------------------------
+scratch/
+
+# --- Stray outputs (should go to $HPC_PFC_RUNS instead) ---------------------
+/results/
+/runs/
+/data/
+/checkpoints/
+/external/
+*.pt
+*.pth
+*.ckpt
+
+# --- OS / editor ------------------------------------------------------------
+.DS_Store
+.vscode/
+.idea/
