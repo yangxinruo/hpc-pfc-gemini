@@ -1,0 +1,27 @@
+[build-system]
+requires = ["setuptools>=64"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "hpcpfc-lab"
+version = "0.0.0"
+description = "Agent-developed models for hpc-pfc (see docs/PLAN.md)."
+requires-python = ">=3.11"
+# Loose bounds here; exact versions are pinned in requirements.lock.
+# torch is added when the PFC code starts (phase 2).
+dependencies = [
+    "numpy>=2",
+    "scipy",
+    "matplotlib",
+]
+
+[project.optional-dependencies]
+dev = ["pytest"]
+
+# Only the hpcpfc_lab package is installed; scripts/, configs/, tests/ and
+# legacy_level12/ are not.
+[tool.setuptools.packages.find]
+include = ["hpcpfc_lab*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

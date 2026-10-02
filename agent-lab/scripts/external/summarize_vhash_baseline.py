@@ -7,7 +7,7 @@ $HPC_PFC_RUNS/lab/<YYYYMMDD-HHMMSS>_vhash_baseline_summary/.
 
 Only needs numpy. Example, from agent-lab/:
 
-    ~/Dev/external/vector_hash/.venv/bin/python scripts/summarize_vhash_baseline.py \
+    ~/Dev/external/vector_hash/.venv/bin/python scripts/external/summarize_vhash_baseline.py \
         ~/Dev/runs/hpc_pfc/lab/*_vhash_fig*
 """
 

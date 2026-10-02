@@ -54,13 +54,13 @@ hpc_pfc/
 ## 3. 代码边界
 
 - **import 方向**：`core` → `shared`，`agent-lab` → `shared`。core 和 agent-lab **互相不 import**；都不 import external 和 legacy。
-- **包名唯一**：core、agent-lab、shared 的包名互不相同，不叫 `src`（legacy 用的是 `src`）。具体名字在写第一份代码时和用户确认。
+- **包名唯一**：core、agent-lab、shared 的包名互不相同，不叫 `src`（legacy 用的是 `src`）。统一用 `hpcpfc_` 前缀：`hpcpfc_core`、`hpcpfc_shared`、`hpcpfc_lab`（agent-lab 的已建好，见 `agent-lab/AGENTS.md`）。
 - **借鉴第三方代码**：只复制需要的一小段，在注释里写明来源 repo、文件、commit 和 license。
 - agent-lab 里验证有效的东西不直接搬进 core；由用户决定是否在 core 里重写。
 
 ## 4. 环境
 
-- 每个区域一个环境：`core/.venv`、`agent-lab/.venv`（开始写代码时再建）；每个第三方模型在自己的目录下有自己的 `.venv`。
+- 每个区域一个环境：`core/.venv`、`agent-lab/.venv`；每个第三方模型在自己的目录下有自己的 `.venv`。`.venv` 属于某一个 checkout（主目录或 worktree），可编辑安装指向那个 checkout。
 - **不要动全局 / 系统 Python**。不要 `pip install` 到全局，不要 `brew` / `conda` 操作——都要先问用户。
 - 新包只装进对应区域的 `.venv`，同步写进该区域的依赖文件，并告诉用户为什么需要它。
 - 从区域根目录用 `python -m ...` 运行。

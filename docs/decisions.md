@@ -2,6 +2,14 @@
 
 每条：日期 + 决定 + 理由。只记已经由用户确认的决定。新的写在最上面。
 
+## 2026-10-02 agent-lab 的代码结构（详见 `agent-lab/AGENTS.md`）
+
+- **包名 `hpcpfc_lab`**，flat layout（`agent-lab/hpcpfc_lab/`）。core、shared 建包时用同一个前缀：`hpcpfc_core`、`hpcpfc_shared`。
+  理由：三者互不相同、都不叫 `src`，从 import 语句就能看出代码来自哪个区域。
+- **环境**：`agent-lab/.venv`，Python 3.13（Homebrew）；`pyproject.toml` 写宽松依赖、`requires-python >= 3.11`，`requirements.lock` 记精确版本。
+  numpy 用 2.x（macOS 上是 Accelerate；numpy 1.26 的 OpenBLAS 在这台机器上 `pinv` 慢上千倍）。torch 等到 PFC 阶段再装。
+- **目录**：`scripts/`（入口）、`scripts/external/`（在第三方模型的 venv 里跑，不 import `hpcpfc_lab`）、`configs/`、`tests/`、`handoffs/`。
+
 ## 2026-10-02 HPC 中新加组件的实现（详见 `docs/PLAN.md` 的"HPC 的实现"）
 
 - **区分已有和新加**：LEC 的内容就是 Vector-HaSH 的 sensory layer（已有）；CA1 比较层、LEC 时间 context、context 入口是新加的，每一块都要先做不训练的 sanity check。

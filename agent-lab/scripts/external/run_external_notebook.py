@@ -21,7 +21,7 @@ a setup cell (seeds numpy / random, checks the interpreter) and the dump cells.
 
 Must be run with the external model's own interpreter, e.g. from agent-lab/:
 
-    ~/Dev/external/vector_hash/.venv/bin/python scripts/run_external_notebook.py \
+    ~/Dev/external/vector_hash/.venv/bin/python scripts/external/run_external_notebook.py \
         --config configs/vhash_baseline/fig2.json --seed 0
 
 Outputs go to $HPC_PFC_RUNS/lab/<YYYYMMDD-HHMMSS>_<tag>_seed<seed>/.
@@ -43,7 +43,7 @@ import nbformat
 from nbclient import NotebookClient
 from nbclient.exceptions import CellExecutionError
 
-INJECTED_HEADER = "# [injected by agent-lab/scripts/run_external_notebook.py]\n"
+INJECTED_HEADER = "# [injected by agent-lab/scripts/external/run_external_notebook.py]\n"
 BLAS_ENV_VARS = ["OPENBLAS_NUM_THREADS", "OMP_NUM_THREADS", "MKL_NUM_THREADS", "VECLIB_MAXIMUM_THREADS"]
 
 

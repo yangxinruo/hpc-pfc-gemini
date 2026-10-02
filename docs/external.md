@@ -21,7 +21,7 @@ clone 在 `$HPC_PFC_EXTERNAL`（默认 `~/Dev/external`）下，不进本 repo�
   `pip install "numpy==1.26.4" scipy matplotlib tqdm nbclient nbformat ipykernel`
   （得到 scipy 1.13.1、matplotlib 3.9.4、nbclient 0.10.2、ipykernel 6.31.0；完整列表在每个 run 的 `run_meta.json` 里）。
   repo 没有 requirements 文件；代码里没有用到 numpy 2 删掉的 API。
-- **怎么跑**：`agent-lab/scripts/run_external_notebook.py` + `agent-lab/configs/vhash_baseline/*.json`，
+- **怎么跑**：`agent-lab/scripts/external/run_external_notebook.py` + `agent-lab/configs/vhash_baseline/*.json`，
   用 nbclient 在这个 `.venv` 里执行 notebook 的副本，原文件不动。基线数字见
   `agent-lab/handoffs/2026-10-02_vhash-baseline.md`。
 - **能否跑通**：`Scaffold_testing_Fig_2` 全部 cell 通过；`Full_model_testing_Fig_3` 除了需要 miniImageNet 的 cell 6、7，其余通过；
