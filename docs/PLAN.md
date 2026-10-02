@@ -6,7 +6,9 @@
 
 ## 当前阶段
 
-**阶段 1（搭 HPC 底座）进行中。** Vector-HaSH 已原样跑通并记下基线（Fig. 2–3 的 scaffold 与 cue 回忆、`Grid_place_tuning`、`11Rooms` 的路径积分；见 `agent-lab/handoffs/2026-10-02_*`）。下一步：在 `agent-lab` 里用 numpy 重写最小的 Vector-HaSH（1D 环和 2D 同一套代码），用基线数字做回归测试；然后做 T0 式的不训练检查（路径积分 + cue 回忆接成一个流程）。具体做哪一步以用户的指令为准。
+**阶段 1（搭 HPC 底座）进行中。** Vector-HaSH 已原样跑通并记下基线（Fig. 2–3 的 scaffold 与 cue 回忆、`Grid_place_tuning`、`11Rooms` 的路径积分；见 `agent-lab/handoffs/2026-10-02_*`）。
+numpy 重写的最小 Vector-HaSH 已完成（`agent-lab/hpcpfc_lab/hpc/`，1D 环和 2D 同一套代码），用同样的随机数流逐 seed 复现了全部基线数字（`agent-lab/handoffs/2026-10-02_vhash-numpy-rewrite.md`）。
+下一步：T0 式的不训练检查（路径积分 + cue 回忆接成一个流程，先 1D 后 2D）；之后是 CA1 比较层（需要先定路径积分的噪声模型）。具体做哪一步以用户的指令为准。
 
 ## 核心问题
 
@@ -119,5 +121,7 @@ rate RNN（GRU 或 vanilla），不用 DNC。先用监督训练。
 - PFC 训练：先监督还是直接 RL（倾向先监督）。
 - 绑定的实现：沿用 Vector-HaSH 的 pseudo-inverse / Hebbian，还是其他。
 - 什么时候从 1D 上 2D（T1 的 shortcut 需要 2D）。
+- T0 用的 grid 周期和 Np：回归测试用的是 Fig. 2–3 的 1D 周期 (9, 16, 25)、Np = 400；T0 时再讨论（一般选两两互素的周期）。
+- `W_pg` 的稀疏 mask：目前原样复现 Vector-HaSH（有放回地剪枝，实际连接概率约 `exp(−(1−c))`，不是 c）；是否改成严格按概率 c 连接，之后再定。改了以后基线数字不再适用。
 - 接口秩的扫描范围。
 - T2a 怎样把回溯性编码和前瞻性编码分开。
