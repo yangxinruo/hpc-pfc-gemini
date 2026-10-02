@@ -1,0 +1,11 @@
+{
+  "_source": "Vector-HaSH Full_model_testing_Fig_3.ipynb (cells 1, 2) and Scaffold_testing_Fig_2.ipynb (cell 6); gen_gbook([9, 16, 25]) is the 1D ring with these periods",
+  "periods": [9, 16, 25],
+  "dim": 1,
+  "n_place": 400,
+  "conn_prob": 0.6,
+  "theta": 0.5,
+  "n_iter": 1,
+  "n_sensory": 3600,
+  "mask": "vhash"
+}

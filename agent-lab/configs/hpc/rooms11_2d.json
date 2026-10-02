@@ -1,0 +1,11 @@
+{
+  "_source": "Vector-HaSH 11Rooms_11Maps_Fig_4.ipynb (cells 2, 3, 16); 2D torus of 420 x 420 positions",
+  "periods": [3, 4, 5, 7],
+  "dim": 2,
+  "n_place": 342,
+  "conn_prob": 0.1,
+  "theta": 2.0,
+  "n_iter": 1,
+  "n_sensory": 100,
+  "mask": "vhash"
+}

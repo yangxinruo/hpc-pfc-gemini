@@ -1,0 +1,13 @@
+"""Minimal numpy re-implementation of Vector-HaSH (Chandra et al. 2025).
+
+Modules:
+    config            HPCConfig and JSON loading
+    grid              modular one-hot grid code, codebook, encode / decode, CAN cleanup
+    path_integration  velocity-driven shifts of the grid state (permutation within modules)
+    scaffold          grid <-> place scaffold (W_pg random, W_gp Hebbian)
+    sensory           sensory binding (W_ps, W_sp by pseudo-inverse) and recall
+
+Weight names follow Vector-HaSH; in docs/PLAN.md notation
+W_pg = A, W_gp = B, W_ps = E, W_sp = D.
+Arrays put cells on axis 0 and samples on axis 1 (e.g. a codebook is (n_cells, n_pos)).
+"""

@@ -25,3 +25,6 @@ include = ["hpcpfc_lab*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+# Slow tests (full regression sweeps) are skipped by default; run them with `pytest -m slow`.
+addopts = "-m 'not slow'"
+markers = ["slow: full regression sweeps against the Vector-HaSH baseline (minutes)"]
