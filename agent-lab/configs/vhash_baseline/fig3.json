@@ -1,0 +1,17 @@
+{
+  "tag": "vhash_fig3",
+  "external": "vector_hash",
+  "notebook": "Full_model_testing_Fig_3.ipynb",
+  "description": "Full model (sensory cue -> place -> grid -> place -> sensory) recall, cue basins, novelty detection and Hopfield baselines, run as-is (Chandra et al. 2025, Fig. 3). Cells follow the authors' execution_count order. Cell 6 defines pbook/Wpg/Wgp used by cells 4-5 and then fails loading miniImageNet (not in the repo); cell 7 (colour miniImageNet) is skipped.",
+  "cell_order": [0, 1, 2, 3, 6, 4, 5, 8, 9, 10, 11],
+  "expected_errors": {"6": "FileNotFoundError"},
+  "source_replacements": {},
+  "dump_after": {
+    "3": ["err_pc", "err_gc", "err_sens", "err_sensl1", "MI", "Npatts_lst", "Np_lst", "Ns", "Npos", "Niter", "pflip"],
+    "4": ["noise_vals", "correct_per_pat", "Npatts"],
+    "5": ["TP", "TN", "FP", "FN", "Npatts_lst", "mu", "std", "stdf"],
+    "10": ["init_overlap", "final_overlap", "MI_hc", "Npatts_list", "N", "learning", "nruns", "iterations", "corrupt_fraction"],
+    "11": ["init_overlap", "final_overlap", "MI_hc", "Npatts_list", "N", "gamma", "nruns", "iterations", "corrupt_fraction"]
+  },
+  "cell_timeout_s": 7200
+}
