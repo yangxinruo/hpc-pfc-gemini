@@ -45,4 +45,10 @@ clone 在 `$HPC_PFC_EXTERNAL`（默认 `~/Dev/external`）下，不进本 repo�
     会让它偏移的那段循环写成了 `for t in []`）。路径积分在 `11Rooms_11Maps_Fig_4`（cell 20）、`SplitterCells`、
     `VectorHASH_minimal_MLP_seq_Fig_5` 里：`g ← W_gg g`，`W_gg` 是每个模块内的置换矩阵（`path_integration_Wgg_2d`），
     所以平移是精确的；每一步的动作由 sklearn 的 `MLPClassifier` 从 place 状态预测，需要在 venv 里装 scikit-learn。
-- **借鉴了什么**：还没有。
+- **借鉴了什么**（`lab/vhash-numpy-rewrite`）：
+  - `agent-lab/hpcpfc_lab/hpc/` 按 `gen_gbook` / `gen_gbook_2d`、`path_integration_Wgg_2d`、`gridCAN_2d`、`nonlin`、`train_gcpc`、
+    `pseudotrain_Wps/Wsp`、`dynamics_gs_vectorized_patts` 的数学重写（不是复制），docstring 里注明对应的文件和函数。
+  - `agent-lab/tests/vhash_original.py`：上面这些函数**原样复制**（只删了注释），只给测试做对照，文件头写明 repo、commit、MIT。
+  - `W_pg` 的稀疏 mask 沿用原写法：有放回地抽 `int((1−c)·Np·Ng)` 个位置置零，所以实际连接概率约为 `exp(−(1−c))`，不是 c
+    （Fig. 2–3 的 c = 0.6 实际约 0.67；11Rooms 的 c = 0.1 实际约 0.41）。
+  - `gen_gbook([9,16,25])`（Fig. 2–3）在数学上就是周期 9、16、25 的 1D 环；我们的 1D 回归用这组周期。
