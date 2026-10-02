@@ -1,5 +1,9 @@
 # CLAUDE.md
 
+> **已冻结（2026-10-02）。** 这是 v1 时期 Level 1/2A 的代码，作为参照保留，不再修改。
+> 下面是当时的规则，对新代码不适用。新的规则见仓库根目录的 `AGENTS.md` 和 `docs/project_structure.md`。
+> 旧的运行结果在 `$HPC_PFC_RUNS/legacy_level12/`（默认 `~/Dev/runs/hpc_pfc/legacy_level12/`）。
+
 ## 项目目标
 
 验证 PFC-controller 通过 query 一个 relational memory 来解 task 的机制。

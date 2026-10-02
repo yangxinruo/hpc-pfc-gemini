@@ -1,5 +1,9 @@
 # results/
 
+> **已冻结（2026-10-02）。** 这是 v1 时期 Level 1/2A 的代码，作为参照保留，不再修改。
+> 下面是当时的说明（结果目录已移出 repo），对新代码不适用。新的规则见仓库根目录的 `AGENTS.md` 和 `docs/project_structure.md`。
+> 旧的运行结果在 `$HPC_PFC_RUNS/legacy_level12/`（默认 `~/Dev/runs/hpc_pfc/legacy_level12/`）。
+
 生成的输出放这里。大文件不进 git(见 `.gitignore`),但本说明文件保留。
 
 ## provenance 约定
