@@ -28,6 +28,7 @@ FIG2_NOISE_ROWS = [0.0, 0.5, 1.0, 1.5, 2.0, 3.0, 5.0, 10.0]
 FIG3_FLIP_ROWS = [0.0, 0.05, 0.1, 0.15, 0.2, 0.3, 0.4, 0.5]
 HOPFIELD_NPATTS_ROWS = [1, 51, 91, 101, 151, 201, 401, 791]
 OVERLAP_OK = 0.99  # overlap counted as "recalled" in the Hopfield capacity estimate
+P_ERR_TOL = 1e-6  # place-state error above floating-point noise
 
 
 def load_runs(run_dirs):
@@ -147,6 +148,9 @@ def summarize_fig3(runs):
                      fmt(mi[:, j].mean() * n, digits=1), fmt(errp[:, j].mean(), digits=4)])
     out += md_table(["Npatts", "bit error fraction", "MI per input bit", "MI per bit × Npatts", "p error (L2/Np)"], rows)
     data["Npatts_MI_below_0.99"] = [first_crossing_below(Npatts_lst, m_, 0.99) for m_ in mi]
+    p_bad = {r["seed"]: Npatts_lst[errp[i] > P_ERR_TOL].tolist() for i, r in enumerate(runs)}
+    data["Npatts_with_p_error"] = p_bad
+    out += ["", f"Columns are means over seeds. Npatts with p error > {P_ERR_TOL}, per seed: {p_bad}"]
 
     c4 = r0["cell04"]
     flips = c4["noise_vals"]
@@ -173,7 +177,8 @@ def summarize_fig3(runs):
         fo = np.concatenate([r["dumps"][key]["final_overlap"] for r in runs])  # (seeds * nruns, Npatts)
         mih = np.concatenate([r["dumps"][key]["MI_hc"] for r in runs])
         extra = f", gamma={float(h['gamma'])}" if "gamma" in h else f", learning={h['learning']}"
-        out += ["", f"Baseline {label}: N={int(h['N'])}{extra}, {fo.shape[0]} runs, clean cue, "
+        out += ["", f"Baseline {label}: N={int(h['N'])}{extra}, {fo.shape[0]} runs "
+                    f"({len(runs)} seeds x nruns={int(h['nruns'])}), clean cue, "
                     f"up to {int(h['iterations'])} iterations.", ""]
         wanted = HOPFIELD_NPATTS_ROWS if key == "cell10" else npl.tolist()
         out += md_table(["Npatts", "final overlap", "MI per bit"],
@@ -222,7 +227,7 @@ def main():
         "commit": git("rev-parse", "HEAD"), "branch": git("rev-parse", "--abbrev-ref", "HEAD"),
         "dirty": bool(status), "seed": None, "shared_task_version": None,
         "config": {"FIG2_NPATTS_ROWS": FIG2_NPATTS_ROWS, "FIG2_NOISE_ROWS": FIG2_NOISE_ROWS,
-                   "FIG3_FLIP_ROWS": FIG3_FLIP_ROWS, "HOPFIELD_NPATTS_ROWS": HOPFIELD_NPATTS_ROWS, "OVERLAP_OK": OVERLAP_OK},
+                   "FIG3_FLIP_ROWS": FIG3_FLIP_ROWS, "HOPFIELD_NPATTS_ROWS": HOPFIELD_NPATTS_ROWS, "OVERLAP_OK": OVERLAP_OK, "P_ERR_TOL": P_ERR_TOL},
     }, indent=2))
     if status:
         (out_dir / "uncommitted.patch").write_text(git("diff", "HEAD"))
