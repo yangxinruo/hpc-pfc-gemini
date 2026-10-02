@@ -16,7 +16,7 @@
   - `hpcpfc_lab/hpc/vhash_replay.py`：用上面这些模块重放 notebook 的实验（Fig. 2 cell 3、6；Fig. 3 cell 1、2、6、4；11Rooms cell 2–20），随机数按 notebook 的顺序抽。
   - `configs/hpc/fig23_ring1d.json`、`configs/hpc/rooms11_2d.json`。
   - `scripts/extract_vhash_reference.py`：从 `$HPC_PFC_RUNS/lab/` 的基线 dump 抽出逐 seed 的数字，写成 `tests/data/vhash_reference.json`（27 KB）。
-  - `scripts/vhash_regression.py`：逐 seed 打印"我们的 vs 基线"的最大偏差。
+  - `scripts/vhash_regression.py`：逐 seed 打印"我们的 vs 基线"的最大偏差，并写 run 目录（`run_meta.json`、`report.txt`、`summary.json`、`outputs_seed<s>.npz`）。
   - `tests/test_hpc_{grid,path_integration,scaffold,sensory,regression}.py`；`tests/vhash_original.py` 是 Vector-HaSH 函数的原样副本，只给测试做对照。
   - `pyproject.toml`：pytest 加 `slow` 标记，默认跳过（`addopts = "-m 'not slow'"`）。
   - `docs/external.md`："借鉴了什么"一节。
@@ -64,8 +64,9 @@
 
 **运行时间**（M4 Pro）：每个 seed 的 Fig. 2 全部约 38 s，Fig. 3 全部约 45–62 s，11Rooms 0.2 s。
 
-**没有写 run 目录**：这次的结果是测试的通过与否和上面的对照表，`scripts/vhash_regression.py` 目前只打印，不写 `$HPC_PFC_RUNS`
-（原因见"建议的下一步" 3）。
+**run 目录**：`~/Dev/runs/hpc_pfc/lab/20261002-164353_vhash_numpy_regression`（commit `1a440cb`，`dirty = false`，seed 0、1、2，约 4 分钟）。
+`report.txt` 是上面第一层的完整对照表，`summary.json` 里 `all_match = true`。
+起初读 `paths.py` 被权限分类器拦了（理由是 "Security Weaken"），我没有绕过；用户同意之后才读，补上了写 run 目录的部分。
 
 ## 解释（agent 的看法，需要用户判断）
 
@@ -90,15 +91,16 @@
 cd agent-lab
 .venv/bin/python -m pytest                          # 快测试（约 10 s）
 .venv/bin/python -m pytest -m slow                  # 完整回归（约 5–7 分钟）
-.venv/bin/python -m scripts.vhash_regression        # 逐 seed 打印对照表（约 4 分钟）
+.venv/bin/python -m scripts.vhash_regression        # 逐 seed 对照表 + run 目录（约 4 分钟）
 .venv/bin/python -m scripts.extract_vhash_reference # 重新生成 fixture（需要 $HPC_PFC_RUNS 里的基线 run）
 ```
+
+run 目录：`~/Dev/runs/hpc_pfc/lab/20261002-164353_vhash_numpy_regression`。
 
 ## 建议的下一步
 
 1. **T0 式的不训练检查**：把路径积分和 cue 回忆接成一个流程（1D 环上走一圈、每个位置绑定一个 item；位置 → item、item → 位置），先 1D 后 2D。
    需要先定 T0 的 1D 周期和 Np（Npatts ≤ Np 时读出按构造精确，建议同时扫 Npatts / Np）。
 2. **CA1 比较层**：需要先和用户定路径积分的噪声模型（PLAN 的"待定的设计选择"）。
-3. **`scripts/vhash_regression.py` 写 run 目录**：本应该用 `hpcpfc_lab.paths.new_run_dir()` / `write_run_meta()`。
-   这次我读 `paths.py` 时被权限分类器拦了（理由是 "Security Weaken"，我认为是误判），没有绕过，所以这个脚本暂时只打印。
-4. 合并顺序：`lab/vhash-baseline` → `lab/agent-lab-setup` → `lab/vhash-grid-place-tuning` → `lab/vhash-path-integration` → `lab/vhash-numpy-rewrite`。
+3. 合并：用户同意后，把 `lab/vhash-baseline` → `lab/agent-lab-setup` → `lab/vhash-grid-place-tuning` → `lab/vhash-path-integration` → `lab/vhash-numpy-rewrite`
+   以 fast-forward 合进了本地 `main`（它们是一条线性的历史）。push 和删除 branch / worktree 由用户决定。合并后，主目录要建自己的 `agent-lab/.venv`。
