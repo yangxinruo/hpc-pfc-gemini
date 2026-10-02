@@ -213,6 +213,33 @@ def summarize_grid_place(runs):
     return out, data
 
 
+def summarize_11rooms_pi(runs):
+    """11Rooms path-integration section: learned action sequence drives exact grid shifts."""
+    out, data = [], {}
+    c3 = runs[0]["dumps"]["cell03"]
+    c19 = runs[0]["dumps"]["cell19"]
+    out += [f"2D scaffold: lambdas={c3['lambdas'].tolist()}, Ng={int(c3['Ng'])}, Np={int(c3['Np'])}, "
+            f"{int(c3['Npos'])}x{int(c3['Npos'])} positions, c={float(c3['c'])}, thresh={float(c3['thresh'])}; "
+            f"route of {int(c19['Npatts'])} steps in a 10x10 room (room 0), Ns={int(c19['Ns'])} random +-1 sensory patterns.",
+            "MLP (place state -> next action) is scored on its own training route; the rollout uses its predicted actions "
+            "and g <- W_gg g (per-module permutation). g error = L1 to the true grid code; p, s errors as in the notebook.", ""]
+    rows = []
+    for r in runs:
+        d19, d20 = r["dumps"]["cell19"], r["dumps"]["cell20"]
+        decoded = np.asarray(d20["decoded_path_locations"])
+        true = np.asarray(d20["path_locations"])
+        on_path = float((decoded == true).all(axis=1).mean())
+        rec = {"seed": r["seed"], "train_score": float(d19["train_score"]), "n_iter": int(d19["n_iter"]),
+               "max_err_g": float(d20["err_g"].max()), "max_err_p": float(d20["err_p"].max()),
+               "max_err_s": float(d20["err_s"].max()), "frac_steps_decoded_on_route": on_path}
+        data[str(r["seed"])] = rec
+        rows.append([rec["seed"], f"{rec['train_score']:.3f}", rec["n_iter"], f"{rec['max_err_g']:.3g}",
+                     f"{rec['max_err_p']:.3g}", f"{rec['max_err_s']:.3g}", f"{on_path:.2f}"])
+    out += md_table(["seed", "MLP train score", "MLP iterations", "max g error", "max p error", "max s error",
+                     "steps decoded on the true route"], rows)
+    return out, data
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("run_dirs", nargs="+", type=Path)
@@ -224,7 +251,9 @@ def main():
     sections = (("vhash_fig2", "Fig. 2: scaffold", lambda r: summarize_fig2(r, False)),
                 ("vhash_fig2_generalization", "Fig. 2: scaffold generalization", lambda r: summarize_fig2(r, True)),
                 ("vhash_fig3", "Fig. 3: full model cue recall", summarize_fig3),
-                ("vhash_grid_place_tuning", "Figs. 1, 4, 6: 2D grid / place tuning", summarize_grid_place))
+                ("vhash_grid_place_tuning", "Figs. 1, 4, 6: 2D grid / place tuning", summarize_grid_place),
+                ("vhash_11rooms_path_integration", "Fig. 4 notebook: path integration with a learned action sequence",
+                 summarize_11rooms_pi))
     for tag, title, fn in sections:
         if tag not in by_tag:
             continue
