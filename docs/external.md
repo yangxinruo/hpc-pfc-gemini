@@ -28,6 +28,8 @@ clone 在 `$HPC_PFC_EXTERNAL`（默认 `~/Dev/external`）下，不进本 repo�
   `autoencoder_assoc_mem_Fig_3` 没跑（需要 tensorflow 和 miniImageNet）。
 - **坑**：
   - notebook 不设 seed（代码用 numpy 全局 RNG）。
+  - numpy 1.26 的 wheel 用 OpenBLAS，默认线程数下 `pinv` 会慢上千倍（3600×600：102 s 对 0.1 s）。
+    运行时设 `OPENBLAS_NUM_THREADS=4`；已核对过不影响结果（逐位相同）。
   - Fig. 3 的 cell 4、5 用到的 `pbook/Wpg/Wgp` 定义在 cell 6 里；作者是按 `execution_count` 的顺序跑的（0,1,2,3,6/7,4,5,…），不是文档顺序。
   - Fig. 3 cell 6 的数据路径是 `../../BW_miniimagenet_…npy`，指到 clone 外面；数据要用 `miniimagenet_processing.ipynb` 另外生成。
   - Fig. 2–3 默认的 `gen_gbook([9,16,25], …)` 把 3600 个 grid 状态按中国剩余定理排成一列（"optimal / rank-ordered" 顺序），
