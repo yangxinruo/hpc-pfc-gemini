@@ -16,6 +16,11 @@ An executed copy is built in memory from a JSON config:
 - `env`: {name: value}. Environment variables set before the kernel starts
   (e.g. OPENBLAS_NUM_THREADS); recorded in run_meta with the other BLAS vars.
 
+Files the notebook writes into the clone (it runs with the clone as working
+directory, e.g. plt.savefig) are moved to `notebook_outputs/` in the run
+directory afterwards. Do not run two notebooks that write files at the same
+time: new files are attributed by comparing untracked files before and after.
+
 Two kinds of cells are injected and marked with `"injected": true` metadata:
 a setup cell (seeds numpy / random, checks the interpreter) and the dump cells.
 
@@ -158,6 +163,23 @@ def error_of(cell):
     return None
 
 
+def untracked_files(repo_dir):
+    """Untracked files (one per line, directories expanded) in a git checkout, excluding .venv/."""
+    # -z: no quoting of unusual paths; NUL-separated "XY path" records.
+    out = git(["status", "--porcelain", "-z", "--untracked-files=all", "--", ".", ":(exclude).venv"], repo_dir) or ""
+    return {rec[3:] for rec in out.split("\0") if rec.startswith("?? ")}
+
+
+def move_new_outputs(model_dir, before, out_dir):
+    """Move files the notebook wrote into the clone (e.g. plt.savefig) to out_dir; return their paths."""
+    new = sorted(untracked_files(model_dir) - before)
+    for rel in new:
+        dest = out_dir / rel
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        (model_dir / rel).rename(dest)
+    return new
+
+
 def save_figures(nb, fig_dir):
     """Write every PNG output to fig_dir as cellNN_k.png (NN = original index)."""
     saved = []
@@ -258,6 +280,7 @@ def main():
 
     expected_errors = cfg.get("expected_errors", {})
     failure = None
+    untracked_before = untracked_files(model_dir)
     with client.setup_kernel():
         for i, cell in enumerate(nb.cells):
             label = f"cell {cell.metadata['source_cell']:02d}" if "source_cell" in cell.metadata else (
@@ -285,6 +308,12 @@ def main():
 
     nbformat.write(nb, run_dir / "executed.ipynb")
     meta["figures"] = save_figures(nb, fig_dir)
+    meta["notebook_outputs"] = move_new_outputs(model_dir, untracked_before, run_dir / "notebook_outputs")
+    if meta["notebook_outputs"]:
+        print(f"moved files written into the clone to notebook_outputs/: {meta['notebook_outputs']}", flush=True)
+    meta["external_modified_after"] = repo_state(model_dir)["modified"]
+    if meta["external_modified_after"]:
+        print(f"WARNING: tracked files in the clone changed: {meta['external_modified_after']}", flush=True)
     meta["dumps"] = sorted(p.name for p in dump_dir.iterdir())
     meta["status"] = "failed" if failure else "ok"
     meta["failure"] = failure
