@@ -8,7 +8,7 @@ clone 在 `$HPC_PFC_EXTERNAL`（默认 `~/Dev/external`）下，不进本 repo�
 
 | 名字 | 来源 | 固定的 commit | license | 用途 | 状态 |
 |---|---|---|---|---|---|
-| `vector_hash` | https://github.com/FieteLab/VectorHaSH | `c71317d` | MIT | HPC 底座（Chandra et al. 2025）；阶段 1 先复现路径积分与回忆 | Fig. 2–3 和 `Grid_place_tuning`（Fig. 1/4/6）已原样跑通（2026-10-02）；路径积分未跑 |
+| `vector_hash` | https://github.com/FieteLab/VectorHaSH | `c71317d` | MIT | HPC 底座（Chandra et al. 2025）；阶段 1 先复现路径积分与回忆 | 已原样跑通（2026-10-02）：Fig. 2–3、`Grid_place_tuning`（Fig. 1/4/6）、`11Rooms` 的路径积分部分 |
 | `tem` | 待定：原版（Whittington et al. 2020）或 PyTorch 重写版，clone 前和用户确认 | — | 待查 | paper 2 的非欧结构；对照 | 未 clone |
 
 ## 记录
@@ -20,15 +20,19 @@ clone 在 `$HPC_PFC_EXTERNAL`（默认 `~/Dev/external`）下，不进本 repo�
 - **环境**：用系统的 `/usr/bin/python3`（3.9.6；作者的 notebook 是 3.9.7）建 `.venv`，再在 venv 里
   `pip install "numpy==1.26.4" scipy matplotlib tqdm nbclient nbformat ipykernel`
   （得到 scipy 1.13.1、matplotlib 3.9.4、nbclient 0.10.2、ipykernel 6.31.0；完整列表在每个 run 的 `run_meta.json` 里）。
+  之后为 `11Rooms` 的 `MLPClassifier` 加装了 `scikit-learn`（1.6.1，Python 3.9 能用的最后一版）。
   repo 没有 requirements 文件。`src/` 里没有用到 numpy 2 删掉的 API，但 `Grid_place_tuning` notebook 用了 `np.product`（numpy 2 已删除），所以这个 venv 固定 numpy 1.26。
 - **怎么跑**：`agent-lab/scripts/external/run_external_notebook.py` + `agent-lab/configs/vhash_baseline/*.json`，
   用 nbclient 在这个 `.venv` 里执行 notebook 的副本，原文件不动。基线数字见
   `agent-lab/handoffs/2026-10-02_vhash-baseline.md`。
 - **能否跑通**：`Scaffold_testing_Fig_2` 全部 cell 通过；`Full_model_testing_Fig_3` 除了需要 miniImageNet 的 cell 6、7，其余通过；
   `autoencoder_assoc_mem_Fig_3` 没跑（需要 tensorflow 和 miniImageNet）；
-  `Grid_place_tuning_curves_and_additional_expts_Fig1_4_6` 全部 cell 通过（每个 kernel 约 4.6 GB 内存，约 2.5 分钟）。
+  `Grid_place_tuning_curves_and_additional_expts_Fig1_4_6` 全部 cell 通过（每个 kernel 约 4.6 GB 内存，约 2.5 分钟）；
+  `11Rooms_11Maps_Fig_4` 的 cell 0–21（路径积分）通过，每个 seed 十几秒；cell 22–65（六边形作图、重映射统计）没跑。
 - **坑**：
   - notebook 不设 seed（代码用 numpy 全局 RNG）。
+  - notebook 以 clone 为当前目录运行，`Grid_place_tuning` 的 cell 19 会 `plt.savefig` 一个 PDF 到 clone 里；
+    runner 现在会把运行中新出现的文件挪到 run 目录的 `notebook_outputs/`。
   - numpy 1.26 的 wheel 用 OpenBLAS，默认线程数下 `pinv` 会慢上千倍（3600×600：102 s 对 0.1 s）。
     运行时设 `OPENBLAS_NUM_THREADS=4`；已核对过不影响结果（逐位相同）。
   - Fig. 3 的 cell 4、5 用到的 `pbook/Wpg/Wgp` 定义在 cell 6 里；作者是按 `execution_count` 的顺序跑的（0,1,2,3,6/7,4,5,…），不是文档顺序。
