@@ -1,0 +1,67 @@
+{
+  "tag": "vhash_grid_place_tuning",
+  "external": "vector_hash",
+  "notebook": "Grid_place_tuning_curves_and_additional_expts_Fig1_4_6.ipynb",
+  "description": "Grid and place cell tuning curves on the true 2D grid code (lambdas [3,4,5,7], 420x420 positions), remapping across rooms, and the grid-place co-activation statistic, run as-is (Chandra et al. 2025, Figs. 1, 4, 6). All code cells in document order. No path integration: the grid state is read from the codebook at the true position.",
+  "cell_order": [
+    0,
+    1,
+    2,
+    3,
+    4,
+    5,
+    6,
+    7,
+    8,
+    9,
+    10,
+    11,
+    12,
+    13,
+    14,
+    15,
+    16,
+    17,
+    18,
+    19,
+    21,
+    22,
+    23,
+    24,
+    26,
+    27,
+    28,
+    29
+  ],
+  "expected_errors": {},
+  "source_replacements": {},
+  "dump_after": {
+    "2": [
+      "lambdas",
+      "Np",
+      "Ng",
+      "Npos",
+      "c"
+    ],
+    "3": [
+      "thresh"
+    ],
+    "6": [
+      "path",
+      "T",
+      "L"
+    ],
+    "22": [
+      "true_both",
+      "gcntr"
+    ],
+    "23": [
+      "shuf_both"
+    ]
+  },
+  "cell_timeout_s": 3600,
+  "env": {
+    "OPENBLAS_NUM_THREADS": "4"
+  },
+  "env_note": "Same as configs/vhash_baseline: numpy 1.26 OpenBLAS is pathologically slow with default threads on this machine."
+}
