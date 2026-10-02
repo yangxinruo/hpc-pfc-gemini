@@ -192,6 +192,26 @@ def summarize_fig3(runs):
     return out, data
 
 
+def summarize_grid_place(runs):
+    """Fig. 6 statistic: fraction of (grid, place) cell pairs co-active at both locations, vs shuffled place fields."""
+    out, data = [], {}
+    c2 = runs[0]["dumps"]["cell02"]
+    true = np.array([float(r["dumps"]["cell22"]["true_both"]) for r in runs])
+    shuf = np.stack([r["dumps"]["cell23"]["shuf_both"] for r in runs])  # (seeds, shuffles)
+    rank = [float((s_ >= t).mean()) for t, s_ in zip(true, shuf)]
+    data.update(true_both=true.tolist(), shuf_both=shuf.tolist(), frac_shuffles_ge_true=rank)
+    out += [f"2D grid code: lambdas={c2['lambdas'].tolist()}, Ng={int(c2['Ng'])}, Np={int(c2['Np'])}, "
+            f"{int(c2['Npos'])}x{int(c2['Npos'])} positions, grid->place connection prob c={float(c2['c'])}, "
+            f"place threshold={float(runs[0]['dumps']['cell03']['thresh'])}.", "",
+            "Grid-place co-activation (notebook cell 21-23): among (grid cell, place cell) pairs whose place cell has a "
+            "peak >= 0.2 in both 10x10 rooms, the fraction where the grid cell is active at the place peak in both rooms; "
+            f"null = place fields shuffled ({shuf.shape[1]} shuffles).", ""]
+    out += md_table(["seed", "true fraction", "shuffle mean ± std", "fraction of shuffles >= true"],
+                    [[r["seed"], f"{t:.4f}", fmt(s_.mean(), s_.std(), 4), f"{q:.2f}"]
+                     for r, t, s_, q in zip(runs, true, shuf, rank)])
+    return out, data
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("run_dirs", nargs="+", type=Path)
@@ -199,10 +219,11 @@ def main():
     args = parser.parse_args()
 
     by_tag = load_runs(args.run_dirs)
-    lines, data = ["# Vector-HaSH baseline (Fig. 2-3 notebooks, run as-is)", ""], {}
+    lines, data = ["# Vector-HaSH baseline (notebooks run as-is)", ""], {}
     sections = (("vhash_fig2", "Fig. 2: scaffold", lambda r: summarize_fig2(r, False)),
                 ("vhash_fig2_generalization", "Fig. 2: scaffold generalization", lambda r: summarize_fig2(r, True)),
-                ("vhash_fig3", "Fig. 3: full model cue recall", summarize_fig3))
+                ("vhash_fig3", "Fig. 3: full model cue recall", summarize_fig3),
+                ("vhash_grid_place_tuning", "Figs. 1, 4, 6: 2D grid / place tuning", summarize_grid_place))
     for tag, title, fn in sections:
         if tag not in by_tag:
             continue
