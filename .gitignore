@@ -30,7 +30,10 @@ venv/
 .claude/settings.local.json
 
 # --- Agent worktrees --------------------------------------------------------
-/.claude/worktrees/
+# Match at any depth: a session started from a subdirectory (e.g. agent-lab/)
+# creates its worktrees under <subdir>/.claude/worktrees/. The leading `**/`
+# is required; a pattern with a slash in the middle is root-anchored.
+**/.claude/worktrees/
 
 # --- Local scratch ----------------------------------------------------------
 scratch/
