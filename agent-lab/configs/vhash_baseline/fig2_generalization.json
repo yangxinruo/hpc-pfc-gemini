@@ -3,14 +3,46 @@
   "external": "vector_hash",
   "notebook": "Scaffold_testing_Fig_2.ipynb",
   "description": "Same as fig2.json, but with the notebook's own switch test_generalization='yes' (needed by its cell 5): after training on the first k positions, count fixed points over all Npos positions.",
-  "cell_order": [0, 1, 2, 3, 4, 5, 6],
+  "cell_order": [
+    0,
+    1,
+    2,
+    3,
+    4,
+    5,
+    6
+  ],
   "expected_errors": {},
   "source_replacements": {
-    "3": [["test_generalization='no'", "test_generalization='yes'"]]
+    "3": [
+      [
+        "test_generalization='no'",
+        "test_generalization='yes'"
+      ]
+    ]
   },
   "dump_after": {
-    "3": ["err_gcpc", "num_correct", "Np_lst", "Npatts_lst", "lambdas", "Npos", "Niter", "pflip"],
-    "6": ["noise_vals", "correct_per_pat", "Np", "thresh", "basin_runs"]
+    "3": [
+      "err_gcpc",
+      "num_correct",
+      "Np_lst",
+      "Npatts_lst",
+      "lambdas",
+      "Npos",
+      "Niter",
+      "pflip"
+    ],
+    "6": [
+      "noise_vals",
+      "correct_per_pat",
+      "Np",
+      "thresh",
+      "basin_runs"
+    ]
   },
-  "cell_timeout_s": 3600
+  "cell_timeout_s": 3600,
+  "env": {
+    "OPENBLAS_NUM_THREADS": "4"
+  },
+  "env_note": "numpy 1.26.4 wheels use OpenBLAS; with its default thread count, pinv of a 3600x600 matrix took 102 s on an M4 Pro under load vs 0.1 s with 4 threads. Only affects speed (and at most floating-point rounding)."
 }

@@ -8,9 +8,30 @@ clone 在 `$HPC_PFC_EXTERNAL`（默认 `~/Dev/external`）下，不进本 repo�
 
 | 名字 | 来源 | 固定的 commit | license | 用途 | 状态 |
 |---|---|---|---|---|---|
-| `vector_hash` | https://github.com/FieteLab/VectorHaSH | `c71317d` | MIT | HPC 底座（Chandra et al. 2025）；阶段 1 先复现路径积分与回忆 | 已 clone，未运行 |
+| `vector_hash` | https://github.com/FieteLab/VectorHaSH | `c71317d` | MIT | HPC 底座（Chandra et al. 2025）；阶段 1 先复现路径积分与回忆 | Fig. 2–3 已原样跑通（2026-10-02）；路径积分未跑 |
 | `tem` | 待定：原版（Whittington et al. 2020）或 PyTorch 重写版，clone 前和用户确认 | — | 待查 | paper 2 的非欧结构；对照 | 未 clone |
 
 ## 记录
 
 每个模型跑过之后，在这里补充：环境怎么建、能否跑通、遇到的坑、从中借鉴了什么。
+
+### vector_hash（2026-10-02，`lab/vhash-baseline`）
+
+- **环境**：用系统的 `/usr/bin/python3`（3.9.6；作者的 notebook 是 3.9.7）建 `.venv`，再在 venv 里
+  `pip install "numpy==1.26.4" scipy matplotlib tqdm nbclient nbformat ipykernel`
+  （得到 scipy 1.13.1、matplotlib 3.9.4、nbclient 0.10.2、ipykernel 6.31.0；完整列表在每个 run 的 `run_meta.json` 里）。
+  repo 没有 requirements 文件；代码里没有用到 numpy 2 删掉的 API。
+- **怎么跑**：`agent-lab/scripts/run_external_notebook.py` + `agent-lab/configs/vhash_baseline/*.json`，
+  用 nbclient 在这个 `.venv` 里执行 notebook 的副本，原文件不动。基线数字见
+  `agent-lab/handoffs/2026-10-02_vhash-baseline.md`。
+- **能否跑通**：`Scaffold_testing_Fig_2` 全部 cell 通过；`Full_model_testing_Fig_3` 除了需要 miniImageNet 的 cell 6、7，其余通过；
+  `autoencoder_assoc_mem_Fig_3` 没跑（需要 tensorflow 和 miniImageNet）。
+- **坑**：
+  - notebook 不设 seed（代码用 numpy 全局 RNG）。
+  - Fig. 3 的 cell 4、5 用到的 `pbook/Wpg/Wgp` 定义在 cell 6 里；作者是按 `execution_count` 的顺序跑的（0,1,2,3,6/7,4,5,…），不是文档顺序。
+  - Fig. 3 cell 6 的数据路径是 `../../BW_miniimagenet_…npy`，指到 clone 外面；数据要用 `miniimagenet_processing.ipynb` 另外生成。
+  - Fig. 2–3 默认的 `gen_gbook([9,16,25], …)` 把 3600 个 grid 状态按中国剩余定理排成一列（"optimal / rank-ordered" 顺序），
+    没有空间上的相邻关系；真正的 2D 排列是 `gen_gbook_2d`（notebook 里注释掉的 hairpin / spiral）。Fig. 2–3 不含 path integration；
+    含 path integration 的是 `11Rooms_11Maps_Fig_4`、`SplitterCells`、`VectorHASH_minimal_MLP_seq_Fig_5`、`Grid_place_tuning_curves…`。
+  - `train_gcpc`（place → grid）是 Hebbian（`1/Npatts · g pᵀ`）；`pseudotrain_Wsp/Wps`（sensory ↔ place）是伪逆。
+- **借鉴了什么**：还没有。

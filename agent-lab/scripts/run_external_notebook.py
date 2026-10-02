@@ -13,6 +13,8 @@ An executed copy is built in memory from a JSON config:
   the notebook itself documents; every substitution is recorded in run_meta.
 - `dump_after`: {cell index: [variable names]}. After that cell, the listed
   kernel variables are saved to `dumps/cellNN.npz` in the run directory.
+- `env`: {name: value}. Environment variables set before the kernel starts
+  (e.g. OPENBLAS_NUM_THREADS); recorded in run_meta with the other BLAS vars.
 
 Two kinds of cells are injected and marked with `"injected": true` metadata:
 a setup cell (seeds numpy / random, checks the interpreter) and the dump cells.
@@ -42,6 +44,7 @@ from nbclient import NotebookClient
 from nbclient.exceptions import CellExecutionError
 
 INJECTED_HEADER = "# [injected by agent-lab/scripts/run_external_notebook.py]\n"
+BLAS_ENV_VARS = ["OPENBLAS_NUM_THREADS", "OMP_NUM_THREADS", "MKL_NUM_THREADS", "VECLIB_MAXIMUM_THREADS"]
 
 
 class Tee:
@@ -213,6 +216,8 @@ def main():
     for var, sub in (("MPLCONFIGDIR", "matplotlib"), ("IPYTHONDIR", "ipython"), ("JUPYTER_RUNTIME_DIR", "jupyter_runtime")):
         os.environ[var] = str(var_dir / sub)
         (var_dir / sub).mkdir(parents=True, exist_ok=True)
+    for var, value in cfg.get("env", {}).items():
+        os.environ[var] = str(value)
 
     original = nbformat.read(model_dir / cfg["notebook"], as_version=4)
     nb = build_notebook(original, cfg, args.seed, venv_prefix, dump_dir)
@@ -242,6 +247,7 @@ def main():
         "external": external,
         "python": platform.python_version(),
         "platform": platform.platform(),
+        "env": {k: os.environ.get(k) for k in BLAS_ENV_VARS + sorted(cfg.get("env", {}))},
         "pip_freeze": subprocess.run(
             [sys.executable, "-m", "pip", "freeze"], capture_output=True, text=True
         ).stdout.splitlines(),
