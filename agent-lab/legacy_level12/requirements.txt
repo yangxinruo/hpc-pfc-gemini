@@ -1,0 +1,6 @@
+# 第一级最小依赖。跑起来后用 `pip freeze > requirements.txt` 锁定确切版本。
+torch
+numpy
+matplotlib
+pytest
+scikit-learn   # 第 5 步 PCA 用

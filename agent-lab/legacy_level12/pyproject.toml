@@ -1,0 +1,15 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "hpc-pfc-model"
+version = "0.0.0"
+requires-python = ">=3.11"
+
+# The importable package is `src` (so `from src.task import ...` works anywhere
+# once this project is installed editable: `pip install -e . --no-deps`).
+# Runtime dependencies live in requirements.txt, not here, so `-e .` touches
+# nothing else in the venv.
+[tool.setuptools]
+packages = ["src"]
