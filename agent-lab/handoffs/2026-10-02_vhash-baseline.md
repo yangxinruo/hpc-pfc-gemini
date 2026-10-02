@@ -50,3 +50,37 @@ for s in 0 1 2; do $PY scripts/run_external_notebook.py --config configs/vhash_b
 nohup $PY scripts/run_external_notebook.py --config configs/vhash_baseline/fig3.json --seed 0 > /dev/null 2>&1 &
 $PY scripts/summarize_vhash_baseline.py ~/Dev/runs/hpc_pfc/lab/<run 目录>...
 ```
+
+## 提议：agent-lab 的代码结构（待用户确认，尚未实施）
+
+```text
+agent-lab/
+├── pyproject.toml        # 包名、依赖（宽松版本）、pytest 设置
+├── requirements.lock     # pip freeze 的精确版本；装新包后更新（pod 上用它重建环境）
+├── .venv/                # 已被 gitignore
+├── hpcpfc_lab/           # 可 import 的包（flat layout，不用 src/ 目录，避免和 legacy 的 `src` 混淆）
+│   ├── __init__.py
+│   ├── paths.py          # 读 HPC_PFC_RUNS / HPC_PFC_EXTERNAL；建 run 目录；写 run_meta.json（+ uncommitted.patch）
+│   ├── hpc/              # 自己重写的 Vector-HaSH：grid code、CAN、path integration、scaffold、sensory 绑定
+│   │                     #   需要时从 vector_hash 复制小段，注释写明来源 repo / 文件 / commit / MIT
+│   ├── ca1.py            # CA1 比较层（阶段 1 下一步）
+│   └── pfc/              # 阶段 2
+├── scripts/              # 可运行入口：从 agent-lab/ 用 `python -m scripts.<name>` 运行
+│   └── external/         # 在第三方模型自己的 .venv 里运行的脚本（本次的两个脚本挪到这里）；
+│                         #   只能用标准库 + 该 venv 里的包，不 import hpcpfc_lab
+├── configs/              # 实验 config（JSON；需要时再考虑 YAML）
+├── tests/                # pytest
+├── handoffs/
+└── legacy_level12/       # 冻结
+```
+
+需要用户决定的点：
+
+1. **包名**。建议三个区域用同一个前缀：`hpcpfc_core`（core）、`hpcpfc_shared`（shared）、`hpcpfc_lab`（agent-lab）。
+   互不相同、都不叫 `src`，从 import 语句一眼看出代码来自哪个区域。备选：`lab`（短，但太泛）、`agentlab`。
+2. **Python 版本**：建议用 Homebrew 已有的 `/opt/homebrew/bin/python3.13` 建 `agent-lab/.venv`（torch 有 3.13 的 macOS arm64 wheel）；
+   `pyproject.toml` 里写 `requires-python = ">=3.11"`，给 pod 留余地（RunPod 镜像常见 3.10–3.12，到时再确认）。
+3. **依赖放哪**：建议 `pyproject.toml` 写宽松依赖（`torch`、`numpy`、`scipy`、`matplotlib`，dev 组里放 `pytest`），
+   `requirements.lock` 记精确版本。legacy 的做法是依赖只写 `requirements.txt`、`pip install -e . --no-deps`，也可以沿用。
+4. **shared 的接入**：shared 有 `pyproject.toml` 以后，在 agent-lab 的 venv 里 `pip install -e ../shared`。shared 归用户管，结构由用户定。
+5. **numpy 的 BLAS**：numpy ≥ 2.0 的 macOS 14+ wheel 用 Accelerate，没有本次遇到的 OpenBLAS 线程问题；agent-lab 建议直接用 numpy 2.x。
