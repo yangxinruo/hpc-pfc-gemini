@@ -203,7 +203,7 @@ def panel_cleanup(ax, run):
     ax.set_ylim(1e-6, 1)
     ax.set_xlabel("sigma (noise on one-hot grid activations)", color=TEXT_2)
     ax.set_ylabel("P(module phase changed by the noise) per step", color=TEXT_2)
-    ax.text(0.02, 0.02, "measured 0 is not drawn (log axis)", transform=ax.transAxes, color=TEXT_2, fontsize=7.5)
+    ax.text(0.02, 0.95, "measured 0 is not drawn (log axis)", transform=ax.transAxes, color=TEXT_2, fontsize=7.5)
     ax.set_title(f"(a) {run['label']}: the scaffold cleans up worse than a module-wise argmax",
                  color=TEXT, fontsize=10, loc="left")
     style(ax)
