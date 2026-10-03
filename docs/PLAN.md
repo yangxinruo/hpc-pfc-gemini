@@ -97,6 +97,8 @@ c_t = ρ c_{t−1} + β M x_t     # ρ 取值使 ‖c_t‖ = 1；M 是固定的�
 
 rate RNN（GRU 或 vanilla），不用 DNC。先用监督训练。
 手工 PFC（不训练）作为 ceiling：`agent-lab/hpcpfc_lab/pfc/handset.py`。训练的 RNN 接同一个接口（`agent-lab/hpcpfc_lab/interface.py`）。
+每个 PFC → HPC 通道用低秩线性读出 `U Vᵀ`（秩要扫，不用 MLP）；速度是对几种单位步的 softmax；监督训练时 HPC 是固定的环境，不需要可微（PFC 用 torch，HPC 保持 numpy）；
+答案的类别用固定的 item 词表（2026-10-03，见 `decisions.md`）。
 
 ## 接口条件（自变量）
 
@@ -142,8 +144,7 @@ rate RNN（GRU 或 vanilla），不用 DNC。先用监督训练。
   - aliasing 的目标：同一个 item 绑在两个位置时，两处的 `e` 都是 0。留到 T1 第二种形式。
   - 想象速度不准（`velocity` 噪声）时，想象的路径错过目标。T1 第一种形式里已测（正确率 = 净位移为 0 的概率，偏离是局部的，见 `agent-lab/handoffs/2026-10-03_t1-handset.md`）；第二种形式里还没做。
 - CA1 的比较是否只在回忆时起作用：用户 2026-10-03 的意见是"CA1 的 predictive coding 的作用可能在回忆时才起效"。编码模式的新奇信号要不要保留，待讨论。
-- 训练的 RNN 怎样发指令：用户倾向每个通道用线性读出（低秩），速度通道是对几种单位步的 softmax 选择。待讨论：要不要 MLP、HPC 是否需要可微、答案的类别（固定的 item 词表）。
-- PFC 训练：先监督还是直接 RL（倾向先监督）。
+- PFC 训练：**已定先监督**（2026-10-03，见 `decisions.md`）；需要行为自然涌现时（T2 / T3）再考虑 RL。
 - 绑定的实现：沿用 Vector-HaSH 的 pseudo-inverse / Hebbian，还是其他。
 - 什么时候从 1D 上 2D（T1 的 shortcut 需要 2D）。
 - `W_pg` 的稀疏 mask：目前原样复现 Vector-HaSH（有放回地剪枝，实际连接概率约 `exp(−(1−c))`，不是 c）；是否改成严格按概率 c 连接，之后再定。改了以后基线数字不再适用。
