@@ -2,6 +2,20 @@
 
 每条：日期 + 决定 + 理由。只记已经由用户确认的决定。新的写在最上面。
 
+## 2026-10-03 路径积分的噪声（详见 `agent-lab/handoffs/2026-10-02_pi-noise.md`）
+
+- **路径积分默认精确**（同 Vector-HaSH：每个模块内的置换）。**需要位置偏差时，用速度噪声**（`hpcpfc_lab/hpc/pi_noise.py` 的 `velocity`：每步以概率 q 多走一个单位步，所有模块相同）。
+  目前只在 CA1 的 sanity check 里用。
+  理由：项目的重点在 PFC 和 HPC 的交互，底座尽量简单、和 Vector-HaSH 一致。
+  所有模块共用同一个速度输入，所以速度误差是共模的，位置估计只会偏到附近，状态始终是某个合法位置的码；PFC 给出的想象速度不准时，产生的也是这一类误差。
+  另外三个候选（`module_slip`、`grid_gauss_argmax`、`grid_gauss_scaffold`）留在代码里，不作为主模型。
+- **路径积分的每一步不跑 scaffold**（同 Vector-HaSH Fig. 4），scaffold 只在 cue 回忆时用。
+  理由：scaffold 在整个 grid 范围上训练，argmax 之后的状态几乎都是它的不动点，跑了也不会改变；
+  直接拿 scaffold 给 grid 活动上的噪声纠错，比模块内 argmax 差一个数量级以上。
+- **item 保持随机 ±1，不做空间平滑**（同 Vector-HaSH 和 PLAN 的 LEC）。
+  后果（构造使然）：CA1 的误差 `e` 只表示位置偏没偏，不表示偏多远；CA1 sanity check 相应地看 `e ≠ 0` 的比例随时间增大。
+- **编码时用精确的路径积分**，噪声只加在之后的行走 / 检索里。理由：简单，和 Vector-HaSH 一致；编码时的误差会和绑定混在一起。
+
 ## 2026-10-02 伪逆绑定的截断（详见 `agent-lab/handoffs/2026-10-02_aliasing.md`）
 
 - **新代码（`EpisodeMemory`）用伪逆绑定时，截断小奇异值用数值秩容差 `max(M, N)·eps`**（`np.linalg.matrix_rank` 的容差）；

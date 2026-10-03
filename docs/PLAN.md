@@ -11,7 +11,8 @@ numpy 重写的最小 Vector-HaSH 已完成（`agent-lab/hpcpfc_lab/hpc/`，1D �
 T0 式的不训练检查（只检查 HPC 底座：路径积分 + cue 回忆接成一个流程，位置 → item、item → 位置）在 1D、2D 上通过（`agent-lab/handoffs/2026-10-02_t0-walk-recall.md`）。
 T0 里"每个接口条件能存能取"的部分等 PFC 接入后再做，那时把 T0 的定义整理进 `shared/`。
 aliasing（同一个 item 绑定到两个位置）的不训练检查已记录（`agent-lab/handoffs/2026-10-02_aliasing.md`）。
-下一步：先定路径积分的噪声模型，再做 CA1 比较层。具体做哪一步以用户的指令为准。
+路径积分噪声的四个候选已实现并比较（`agent-lab/handoffs/2026-10-02_pi-noise.md`），已定：默认精确，需要时加速度噪声（见 `decisions.md`）。
+下一步：CA1 比较层。具体做哪一步以用户的指令为准。
 
 ## 核心问题
 
@@ -27,7 +28,7 @@ PFC 对海马检索的控制是什么形式？三个候选，各对应一个已�
 
 | 组件 | 实现 | 来源 | 状态 |
 |---|---|---|---|
-| MEC | 多周期 grid modules，由速度驱动（真实速度或 PFC 的想象速度）；`g ← CAN(B h)` 纠错 | Vector-HaSH | 已有 |
+| MEC | 多周期 grid modules，由速度驱动（真实速度或 PFC 的想象速度）；`g ← CAN(B h)` 纠错（cue 回忆时用；路径积分的每一步不用）。路径积分默认精确，可选速度噪声 | Vector-HaSH；速度噪声是新加的选项 | 已有 |
 | DG / CA3 | `h = ReLU(A g − θ)`；`A` 随机固定，`B` 在建 scaffold 时学好后固定 | Vector-HaSH | 已有 |
 | LEC：内容 | 就是 Vector-HaSH 的 sensory layer `s`；item 用固定的随机 ±1 向量（便于精确控制 aliasing）；`E = H S⁺`、`D = S H⁺` | Vector-HaSH | 已有 |
 | PFC → LEC 内容线索 | PFC 经低秩投影给出 `s̃`，之后走原有的 cue 回忆路径：`h0 = ReLU(E s̃)` → scaffold 纠错 → 读出 | Vector-HaSH 的通路 | 新：线索的来源是 PFC |
@@ -54,7 +55,8 @@ CA1 输出 = [ŝ, e]               # 同时编码预测和误差（同 Chen 2024
 - 模式由 PFC 给出（读 / 写模式信号）。
 - CA1 在 paper 1 里**不学习**：`D` 已经由伪逆写好，相当于 Chen 模型里的 CA3→CA1 权重；不使用 Chen 的 Hebbian 规则。CA1 的维度等于 `N_s`。
 - 写论文时要说明：因为 CA3 是一次性绑定，这个模型不复现 Chen 的"CA3 学得慢、CA1 反应快"。
-- **sanity check**（不训练）：熟悉位置与新位置的误差分布能分开；path integration 加噪声后误差随漂移增大；检索模式下到达目标时误差接近 0。
+- **sanity check**（不训练）：熟悉位置与新位置的误差分布能分开；path integration 加速度噪声后，`e ≠ 0` 的比例随时间（漂移的概率）增大；检索模式下到达目标时误差接近 0。
+  item 是随机 ±1、没有空间平滑，所以 `e` 只表示位置偏没偏，不表示偏多远（构造使然）。
 - **对照**：去掉 CA1，让 PFC 直接拿到 `ŝ` 自己比较。
 
 ### 时间 context（TCM，只在 I-internal 里用）
@@ -121,7 +123,7 @@ rate RNN（GRU 或 vanilla），不用 DNC。先用监督训练。
 - Ito 2015 有没有 CA3 的数据（决定入口之间的不同预测能否用数据检验）。
 - aliasing 时内容 cue 指向多个地址，scaffold 纠错实际会怎样：**完全相同的 item 绑定到两个位置的情况已记录**（`agent-lab/handoffs/2026-10-02_aliasing.md`；结论由用户判断）。
   还没做：部分相同的 item（共享一部分 bit）、一个 item 绑定到三个以上位置、用路径积分或 context 消除歧义。
-- 路径积分的噪声模型（CA1 sanity check 需要）：Vector-HaSH 的路径积分是置换，没有误差来源。用户暂定**在 grid 状态上加连续噪声、再经模块内 argmax 纠错**，读文献后再定；**实现前和用户确认**。
+- 路径积分的噪声模型：**已定**（2026-10-03，见 `decisions.md`）。默认精确；需要时用速度噪声 `velocity`。四个候选的比较见 `agent-lab/handoffs/2026-10-02_pi-noise.md`。
 - PFC 训练：先监督还是直接 RL（倾向先监督）。
 - 绑定的实现：沿用 Vector-HaSH 的 pseudo-inverse / Hebbian，还是其他。
 - 什么时候从 1D 上 2D（T1 的 shortcut 需要 2D）。
