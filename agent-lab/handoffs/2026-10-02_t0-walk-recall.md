@@ -23,7 +23,8 @@
   - branch 从 `claude/phase1-path-integral-cue-recall-42475a` 改名为 `lab/t0-walk-recall`（用户同意）。
   - **没能修好 hooksPath**：本 worktree 的 `config.worktree` 里有 `core.hooksPath = /Users/yangxinruo/Dev/projects/hpc_pfc/agent-lab/tools/hooks`（不存在），pre-commit hook 因此不会自动运行。
     我想删掉这一行（用户同意了），但被权限分类器拦下（理由 "Logging/Audit Tampering"），我没有绕过。
-    作为替代，每次 commit 前我都手动运行了 `tools/hooks/pre-commit`，全部通过。需要用户自己执行的命令见"建议的下一步"。
+    作为替代，每次 commit 前我都手动运行了 `tools/hooks/pre-commit`，全部通过。
+    **之后用户自己执行了 `git config --worktree --unset core.hooksPath`**，现在继承主配置的 `tools/hooks`；本 handoff 的最后一次 commit 由 hook 自动检查。
     原因：主配置里是相对路径 `tools/hooks`（正确）；session 从 `agent-lab/` 启动、自动建 worktree 时，有东西把它按 `agent-lab/` 解析成绝对路径写进了 `config.worktree`。这是第三次遇到。
 - 和用户确认过的选择：
   - 周期和 Np：沿用 Fig. 2–3 的 scaffold。1D 周期 (9, 16, 25)，2D 周期 (3, 4, 5)，两者的 grid 状态集合相同；Np = 400，c = 0.6，θ = 0.5，Ns = 3600，n_iter = 1。
@@ -135,8 +136,8 @@ run 目录：`~/Dev/runs/hpc_pfc/lab/20261002-175037_t0_walk_recall_ring1d`、`~
 
 ## 建议的下一步
 
-1. **用户执行**（在本 worktree 里），修好 hooksPath，让 pre-commit hook 自动运行：`git config --worktree --unset core.hooksPath`。
-   长期的办法：session 从 repo 根目录启动；或者查清楚是哪一步把相对路径按 `agent-lab/` 解析成了绝对路径。
+1. hooksPath 已由用户修好（见"做了什么"）。长期的办法：session 从 repo 根目录启动；
+   或者查清楚是哪一步把相对路径按 `agent-lab/` 解析成了绝对路径（三个 worktree 都遇到了）。
 2. **aliasing**（PLAN 里要求阶段 1 记录）：同一个 item 绑定到多个位置时，`ReLU(W_ps s)` 是几个 place 状态的混合，看 scaffold 纠错落到哪里。可以直接在 `EpisodeMemory` 上做：item 允许重复，位置不允许重复。
 3. **路径积分的噪声模型**（需要用户先定），然后做 CA1 比较层。建议环境大小取 L/Np ≤ 0.5（见"解释"）。
 4. 可选：把带噪 cue 的鲁棒性在 Np 和 Ns 两个方向上分开扫（固定 L，只改 Ns；或者只改 Np），验证上面的推测。
