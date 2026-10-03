@@ -25,17 +25,38 @@ def random_patterns(n_sensory: int, n_patterns: int, rng: Rng) -> np.ndarray:
     return np.sign(rng.standard_normal((n_sensory, n_patterns)))
 
 
+PINV_CUTOFFS = ("legacy", "rank")
+
+
+def pinv(A: np.ndarray, cutoff: str = "legacy") -> np.ndarray:
+    """Pseudo-inverse with an explicit cutoff for small singular values.
+
+    "legacy": numpy's default (rcond = 1e-15 relative), as Vector-HaSH used; the
+              regression tests reproduce the baseline with it.
+    "rank":   max(M, N) * eps relative, the tolerance of np.linalg.matrix_rank.
+              Needed when A is rank-deficient, e.g. items bound at several
+              positions (aliasing): a singular value that is zero up to rounding
+              (~1e-15 relative) can survive the legacy cutoff and add an arbitrary
+              component to the pseudo-inverse.
+    """
+    if cutoff == "legacy":
+        return np.linalg.pinv(A)
+    if cutoff == "rank":
+        return np.linalg.pinv(A, rtol=max(A.shape) * np.finfo(A.dtype).eps)
+    raise ValueError(f"unknown pinv cutoff {cutoff!r}; expected one of {PINV_CUTOFFS}")
+
+
 @dataclass
 class SensoryBinding:
     W_ps: np.ndarray   # (Np, Ns)
     W_sp: np.ndarray   # (Ns, Np)
 
     @classmethod
-    def fit(cls, S: np.ndarray, P: np.ndarray) -> SensoryBinding:
-        """Bind items S (Ns, N) to place states P (Np, N) by pseudo-inverse."""
+    def fit(cls, S: np.ndarray, P: np.ndarray, cutoff: str = "legacy") -> SensoryBinding:
+        """Bind items S (Ns, N) to place states P (Np, N) by pseudo-inverse (cutoff: see pinv)."""
         if S.shape[1] != P.shape[1]:
             raise ValueError(f"S and P need the same number of columns, got {S.shape} and {P.shape}")
-        return cls(W_ps=P @ np.linalg.pinv(S), W_sp=S @ np.linalg.pinv(P))
+        return cls(W_ps=P @ pinv(S, cutoff), W_sp=S @ pinv(P, cutoff))
 
     def place_from_sensory(self, s: np.ndarray) -> np.ndarray:
         """p = ReLU(W_ps s)."""

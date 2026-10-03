@@ -43,12 +43,16 @@ class HPCConfig:
         return dataclasses.replace(self, **changes)
 
 
-def load_config(path: str | Path) -> HPCConfig:
-    """Read an HPCConfig from JSON. Keys starting with '_' (comments) are ignored."""
-    data = json.loads(Path(path).read_text())
+def config_from_dict(data: dict, source: str = "config") -> HPCConfig:
+    """Build an HPCConfig from a dict. Keys starting with '_' (comments) are ignored."""
     fields = {f.name for f in dataclasses.fields(HPCConfig)}
     kwargs = {k: v for k, v in data.items() if not k.startswith("_")}
     unknown = set(kwargs) - fields
     if unknown:
-        raise ValueError(f"unknown config keys in {path}: {sorted(unknown)}")
+        raise ValueError(f"unknown config keys in {source}: {sorted(unknown)}")
     return HPCConfig(**kwargs)
+
+
+def load_config(path: str | Path) -> HPCConfig:
+    """Read an HPCConfig from JSON. Keys starting with '_' (comments) are ignored."""
+    return config_from_dict(json.loads(Path(path).read_text()), source=str(path))

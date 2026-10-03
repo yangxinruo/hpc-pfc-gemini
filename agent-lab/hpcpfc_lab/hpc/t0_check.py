@@ -23,14 +23,13 @@ Criteria (docs: agent-lab/handoffs/2026-10-02_t0-walk-recall.md):
 
 from __future__ import annotations
 
-import dataclasses
 import json
 from dataclasses import dataclass, field
 from pathlib import Path
 
 import numpy as np
 
-from hpcpfc_lab.hpc.config import HPCConfig
+from hpcpfc_lab.hpc.config import HPCConfig, config_from_dict
 from hpcpfc_lab.hpc.episode import EpisodeMemory, ring_distance, scaffold_fixed_points
 from hpcpfc_lab.hpc.grid import GridCode
 from hpcpfc_lab.hpc.path_integration import integrate
@@ -92,14 +91,6 @@ class T0Criteria:
     same_as_clean_bands: dict[int, dict[float, tuple[float, float]]] = field(default_factory=dict)
 
 
-def _hpc_config_from_dict(data: dict) -> HPCConfig:
-    kwargs = {k: v for k, v in data.items() if not k.startswith("_")}
-    unknown = set(kwargs) - {f.name for f in dataclasses.fields(HPCConfig)}
-    if unknown:
-        raise ValueError(f"unknown hpc config keys: {sorted(unknown)}")
-    return HPCConfig(**kwargs)
-
-
 def _criteria_from_dict(data: dict) -> T0Criteria:
     data = {k: v for k, v in data.items() if not k.startswith("_")}
     return T0Criteria(
@@ -119,7 +110,7 @@ def load_t0_config(path: str | Path) -> tuple[HPCConfig, T0Params, T0Criteria, l
     unknown = {k for k in raw if not k.startswith("_")} - {"hpc", "t0", "criteria", "seeds"}
     if unknown:
         raise ValueError(f"unknown top-level keys in {path}: {sorted(unknown)}")
-    cfg = _hpc_config_from_dict(raw["hpc"])
+    cfg = config_from_dict(raw["hpc"], source=f"{path}: hpc")
     if cfg.n_sensory is None:
         raise ValueError("T0 needs hpc.n_sensory")
     prm = T0Params(**{k: v for k, v in raw["t0"].items() if not k.startswith("_")})

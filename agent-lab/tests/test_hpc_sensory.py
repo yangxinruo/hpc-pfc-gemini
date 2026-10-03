@@ -4,7 +4,7 @@ import pytest
 import vhash_original as vh
 from hpcpfc_lab.hpc.grid import GridCode
 from hpcpfc_lab.hpc.scaffold import Scaffold
-from hpcpfc_lab.hpc.sensory import SensoryBinding, random_patterns, recall_from_cue, recall_from_grid
+from hpcpfc_lab.hpc.sensory import SensoryBinding, pinv, random_patterns, recall_from_cue, recall_from_grid
 
 RING = GridCode((9, 16, 25), dim=1)
 NP, NS = 400, 3600   # Fig. 3 setting
@@ -84,3 +84,23 @@ def test_recall_from_grid_exact_below_Np(model):
     n = 300
     out = recall_from_grid(sc, bind(sc, sbook, n), RING.encode(np.arange(n)))
     np.testing.assert_array_equal(out["s"], sbook[:, :n])
+
+
+def test_rank_cutoff_gives_the_min_norm_split_for_duplicated_items():
+    """A duplicated item makes S rank-deficient. Here the zero singular value comes out
+    at ~1.06e-15 relative, just above numpy's legacy cutoff (1e-15), so the legacy
+    pseudo-inverse splits the pair unevenly; the matrix_rank tolerance gives 1/2, 1/2."""
+    S = random_patterns(300, 150, np.random.default_rng(0))
+    S[:, 100] = S[:, 3]
+    legacy = pinv(S, "legacy") @ S[:, 3]
+    rank = pinv(S, "rank") @ S[:, 3]
+    assert abs(legacy[3] - 0.5) > 0.1
+    np.testing.assert_allclose(rank[[3, 100]], [0.5, 0.5], atol=1e-10)
+    np.testing.assert_allclose(np.delete(rank, [3, 100]), 0, atol=1e-10)
+
+
+def test_cutoffs_agree_without_duplicates():
+    S = random_patterns(300, 150, np.random.default_rng(0))
+    np.testing.assert_allclose(pinv(S, "rank"), pinv(S, "legacy"), atol=1e-12)
+    with pytest.raises(ValueError):
+        pinv(S, "nope")

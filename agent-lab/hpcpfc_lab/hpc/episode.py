@@ -61,8 +61,13 @@ class EpisodeMemory:
     _route_of_flat: np.ndarray  # (n_pos,), route index of each flat index, -1 if not visited
 
     @classmethod
-    def encode_walk(cls, scaffold: Scaffold, start, vel, items: np.ndarray) -> EpisodeMemory:
-        """Path-integrate from `start` along velocities `vel` and bind items[:, t] at step t."""
+    def encode_walk(cls, scaffold: Scaffold, start, vel, items: np.ndarray,
+                    pinv_cutoff: str = "rank") -> EpisodeMemory:
+        """Path-integrate from `start` along velocities `vel` and bind items[:, t] at step t.
+
+        Items may repeat (aliasing); pinv_cutoff = "rank" (default) then gives the exact
+        minimum-norm binding, see sensory.pinv.
+        """
         grid = scaffold.grid
         route = positions_from_velocities(start, vel)
         n = len(route)
@@ -75,7 +80,7 @@ class EpisodeMemory:
         p_route = scaffold.place(g_route)
         route_of_flat = np.full(grid.n_pos, -1, dtype=np.int64)
         route_of_flat[flat] = np.arange(n)
-        return cls(scaffold, SensoryBinding.fit(items, p_route), route, items,
+        return cls(scaffold, SensoryBinding.fit(items, p_route, pinv_cutoff), route, items,
                    g_route, p_route, flat, route_of_flat)
 
     @property

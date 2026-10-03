@@ -21,32 +21,9 @@ import numpy as np
 
 from hpcpfc_lab.hpc.t0_check import evaluate, load_t0_config, run_t0
 from hpcpfc_lab.paths import new_run_dir, write_run_meta
-
-
-def _jsonable(x):
-    if isinstance(x, np.generic):
-        return x.item()
-    if isinstance(x, np.ndarray):
-        return x.tolist()
-    raise TypeError(f"not JSON serializable: {type(x)}")
-
-
-def _stats(values) -> str:
-    vals = [v for v in values if v is not None]
-    if not vals:
-        return "-"
-    if all(isinstance(v, (bool, np.bool_)) for v in vals):
-        return "/".join("y" if v else "n" for v in vals)
-    if all(isinstance(v, (int, np.integer)) for v in vals):
-        return str(vals[0]) if len(set(vals)) == 1 else "/".join(str(v) for v in vals)
-    a = np.asarray(vals, dtype=float)
-    return f"{a.mean():.4g}" if len(a) == 1 or a.std() == 0 else f"{a.mean():.4g}+-{a.std():.2g}"
-
-
-def _table(header: list[str], rows: list[list[str]]) -> str:
-    widths = [max(len(h), *(len(r[i]) for r in rows)) for i, h in enumerate(header)]
-    line = lambda cells: "  ".join(c.rjust(w) for c, w in zip(cells, widths))
-    return "\n".join([line(header), line(["-" * w for w in widths])] + [line(r) for r in rows])
+from hpcpfc_lab.report import jsonable as _jsonable
+from hpcpfc_lab.report import stats as _stats
+from hpcpfc_lab.report import table as _table
 
 
 def format_report(per_seed: dict, crit_rows: dict, cfg) -> str:
