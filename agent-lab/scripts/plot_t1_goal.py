@@ -185,7 +185,7 @@ def plot_v1(runs: dict, t0_dirs: list[Path], out: Path):
         legend(ax, [Line2D([], [], ls="none", marker="o", ms=5, color=BLUE, label="recall right"),
                     Line2D([], [], ls="none", marker="o", ms=5, color=ORANGE, label="recall wrong")],
                loc="upper left")
-        title(ax, f"({'b' if dim == 1 else 'c'}) {dim}D: CA1 mismatch at the jump (full readback, ≤ 400 shown)")
+        title(ax, f"({'b' if dim == 1 else 'c'}) {dim}D: mismatch at the jump (full; ≤ 400 per group)")
 
     # (d) AUC vs rank; (e) answer accuracy vs rank
     s_any = next(iter(runs.values()))[0]
@@ -216,7 +216,7 @@ def plot_v1(runs: dict, t0_dirs: list[Path], out: Path):
     legend(axes[3], loc="lower right", ncol=2)
     title(axes[3], "(d) detecting a wrong recall from the readback (f with ≥ 5 wrong recalls per seed)")
     labels(axes[4], "readback rank", "answer right")
-    legend(axes[4], loc="center right", ncol=1)
+    legend(axes[4], loc="center", ncol=2)
     title(axes[4], "(e) answer accuracy by readback; dotted = recall right (same f),\n"
                    "     the gap above it = answers right despite a wrong recall")
 
@@ -263,15 +263,15 @@ def plot_v2(runs: dict, out: Path):
     tr = a["v2/exact/example_trace"]
     ex = int(a["v2/exact/example_index"])
     k_ex = int(a["queries/k"][ex])
-    show = [nm for nm in ("r1", "r8", "r32", "r128", "full") if nm in names]
+    show = [nm for nm in ("r1", "r8", "r32", "full") if nm in names]
     for nm in show:
         y = tr[order.index(nm)]
-        t = np.arange(1, len(y) + 1)
-        m = ~np.isnan(y)
-        ax.plot(t[m], y[m], color=rcol[nm], lw=1.6 if nm == "full" else 1.1)
-        stop = a["v2/exact/stop_t"][order.index(nm), ex]
+        stop = int(a["v2/exact/stop_t"][order.index(nm), ex])
+        n_t = stop if stop > 0 else int(np.sum(~np.isnan(y)))           # a readback walks until it stops
+        t = np.arange(1, n_t + 1)
+        ax.plot(t, y[:n_t], color=rcol[nm], lw=1.6 if nm == "full" else 0.9, zorder=3 if nm == "full" else 2)
         if stop > 0:
-            ax.plot([stop], [y[stop - 1]], marker="v", ms=8, color=rcol[nm], mec=SURFACE, mew=1)
+            ax.plot([stop], [y[stop - 1]], marker="v", ms=8, color=rcol[nm], mec=SURFACE, mew=1, zorder=4)
     ax.axhline(theta, color=TEXT_2, lw=1, ls="--")
     ax.text(1, theta + 0.05, f"θ = {theta:g}", fontsize=8, color=TEXT_2)
     ax.axvline(k_ex, color=TEXT_2, lw=1, ls=":")
