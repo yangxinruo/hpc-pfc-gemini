@@ -199,6 +199,16 @@ def test_velocity_errors_stay_local_and_slips_jump(small_run):
     assert slip["frac_local_given_wrong"] < 0.2 < vel["frac_local_given_wrong"]
 
 
+def test_checkpoint_arrays_agree_with_the_summary(small_run):
+    _, prm, summary, arrays = small_run
+    for row in summary["conditions"]:
+        key = f"{row['kind']}/{row['level']:g}"
+        for i, a in enumerate(row["at"]):
+            dist, in_env = arrays[f"{key}/at_dist"][i], arrays[f"{key}/at_in_env"][i]
+            assert np.mean(dist == 0) == pytest.approx(a["frac_correct"])
+            assert np.mean(in_env) == pytest.approx(a["frac_in_env"])
+
+
 def test_run_is_reproducible():
     cfg, prm = SMALL[1]
     a, _ = run_pi_noise(cfg, prm, np.random.default_rng(3))

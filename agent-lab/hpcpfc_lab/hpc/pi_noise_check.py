@@ -170,6 +170,7 @@ def measure(sc: Scaffold, truth: dict, phases: np.ndarray, ctx: dict, prm: PINoi
     curves["wrong_modules"] = np.zeros((T1, n_mod + 1))
     cps = {t: i for i, t in enumerate(prm.checkpoints)}
     at = {k: np.zeros((len(cps), n), dtype=np.int32) for k in ("dist", "wrong_modules", "ideal_dist")}
+    at["in_env"] = np.zeros((len(cps), n), dtype=bool)
     at["signed_error"] = np.zeros((len(cps), n, grid.dim), dtype=np.int32)
     n4 = True
     for t in range(T1):
@@ -201,6 +202,7 @@ def measure(sc: Scaffold, truth: dict, phases: np.ndarray, ctx: dict, prm: PINoi
             i = cps[t]
             at["dist"][i] = dist
             at["wrong_modules"][i] = wrong_mod
+            at["in_env"][i] = in_env
             at["ideal_dist"][i] = ring_distance(grid, ideal_flat, true_flat)
             at["signed_error"][i] = signed_error(grid, flat, true_flat)
     return curves, at, n4
