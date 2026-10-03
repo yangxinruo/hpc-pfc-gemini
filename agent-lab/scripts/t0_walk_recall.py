@@ -76,9 +76,11 @@ def format_report(per_seed: dict, crit_rows: dict, cfg) -> str:
         for j, c in enumerate(env[0]["walk_from_cue"]):
             cs = [e["walk_from_cue"][j] for e in env]
             rows.append([str(env[0]["size"]), str(c["v"]), _stats([x["n_pairs"] for x in cs]),
-                         _stats([x["acc"] for x in cs]), _stats([x["acc_fixed_start"] for x in cs])])
+                         _stats([x["acc"] for x in cs]), _stats([x["acc_fixed_start"] for x in cs]),
+                         _stats([x["nearest_acc"] for x in cs])])
     out.append("== item -> walk v -> item (recall the position of a cue, shift by v, read out)")
-    out.append(_table(["size", "v", "n_pairs", "acc", "acc_fixed_start"], rows) + "\n")
+    out.append(_table(["size", "v", "n_pairs", "exact", "exact_fixed_start", "nearest"], rows))
+    out.append("exact: all bits right; nearest: the closest stored item is the one at the target.\n")
 
     rows = []
     for env in envs:
@@ -96,6 +98,17 @@ def format_report(per_seed: dict, crit_rows: dict, cfg) -> str:
                            "ctrl_same", "ctrl_exact", "ctrl_nearest"], rows))
         out.append("same: output identical to the clean-cue output; exact: identical to the stored item;")
         out.append("nearest: closest stored item is the right one; pos: decoded position correct.\n")
+        rows = []
+        for env in envs:
+            for j, r in enumerate(env[0].get("noisy_cue", [])):
+                rs = [e["noisy_cue"][j] for e in env]
+                rows.append([str(env[0]["size"]), f"{r['flip']:.2f}"] +
+                            [_stats([x[k] for x in rs]) for k in
+                             ("full_n_pos_errors", "full_err_dist_median", "full_err_near_frac", "full_err_in_env")])
+        out.append("== where wrong decodes (noisy cues, full model) land")
+        out.append(_table(["size", "flip", "n_errors", "dist_median", "near_frac", "in_env"], rows))
+        out.append("dist: ring/torus L1 distance to the true position; near: dist <= near_distance; "
+                   "in_env: lands on another position of the environment.\n")
 
     if "ns_control" in S[0]:
         rows = []

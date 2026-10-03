@@ -58,6 +58,15 @@ def test_noisy_cue_rows_and_clean_cue_consistency(small_run):
     assert clean["cue_bit_flips"] == 0
     assert clean["full_same_as_clean"] == 1.0 and clean["ctrl_same_as_clean"] == 1.0
     assert clean["full_pos_acc"] == pytest.approx(env["item2pos_acc"])
+    assert clean["full_n_pos_errors"] == prm.flip_draws * env["item2pos_n_wrong"]
+
+
+def test_walk_from_cue_nearest_item_is_right_below_Np(small_run):
+    cfg, _, summary, _ = small_run
+    for e in summary["envs"]:
+        if e["n_positions"] <= cfg.n_place:
+            for c in e["walk_from_cue"]:
+                assert c["nearest_acc"] >= c["acc"]
 
 
 def test_ns_control_breaks_only_item_to_position(small_run):

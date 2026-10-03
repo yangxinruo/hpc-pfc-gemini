@@ -54,6 +54,7 @@ class T0Params:
     flip_draws:           noisy cues drawn per item and flip fraction
     ns_control:           Ns of the control that only lowers Ns (None: skip)
     ns_control_env_size:  environment size of that control
+    near_distance:        a wrong decode within this ring / torus L1 distance counts as "near"
     """
 
     env_sizes: tuple[int, ...]
@@ -65,6 +66,7 @@ class T0Params:
     flip_draws: int = 20
     ns_control: int | None = None
     ns_control_env_size: int | None = None
+    near_distance: int = 2
 
     def __post_init__(self):
         for name in ("env_sizes", "env_lower", "flip_fracs", "flip_env_sizes"):
@@ -210,14 +212,17 @@ def _run_env(sc: Scaffold, box: Box, sbook: np.ndarray, fixed_all: np.ndarray,
         target = route + np.asarray(v)
         inside = box.contains(target)
         if not inside.any():
-            comp.append({"v": v, "n_pairs": 0, "acc": None, "acc_fixed_start": None, "n_fixed_start": 0})
+            comp.append({"v": v, "n_pairs": 0, "acc": None, "acc_fixed_start": None, "n_fixed_start": 0,
+                         "nearest_acc": None})
             continue
         s = mem.walk_from_recall(r["g"][:, inside], v)
-        ok = _all_cols(s == items[:, mem.route_index(grid.flatten(target[inside]))])
+        target_idx = mem.route_index(grid.flatten(target[inside]))
+        ok = _all_cols(s == items[:, target_idx])
         fs = fixed[inside]
         comp.append({"v": v, "n_pairs": int(inside.sum()), "acc": float(ok.mean()),
                      "acc_fixed_start": float(ok[fs].mean()) if fs.any() else None,
-                     "n_fixed_start": int(fs.sum())})
+                     "n_fixed_start": int(fs.sum()),
+                     "nearest_acc": float(np.mean(mem.nearest_item(s) == target_idx))})
     out["walk_from_cue"] = comp
 
     # noisy cues, with and without the scaffold
@@ -229,10 +234,14 @@ def _run_env(sc: Scaffold, box: Box, sbook: np.ndarray, fixed_all: np.ndarray,
             acc = {k: 0.0 for k in ("full_same_as_clean", "full_item_exact", "full_nearest_acc", "full_pos_acc",
                                     "ctrl_same_as_clean", "ctrl_item_exact", "ctrl_nearest_acc",
                                     "cue_bit_flips")}
+            err_dist, err_in_env = [], []
             for _ in range(prm.flip_draws):
                 cue = items * np.sign(_uniform(rng, items.shape) - f)
                 rf = mem.recall(cue, cfg.n_iter)
                 sc_ = mem.recall_without_scaffold(cue)
+                wrong = rf["route_idx"] != ids
+                err_dist.append(ring_distance(grid, rf["flat"][wrong], flat[wrong]))
+                err_in_env.append(rf["route_idx"][wrong] >= 0)
                 acc["cue_bit_flips"] += np.mean(cue != items)
                 acc["full_same_as_clean"] += np.mean(_all_cols(rf["s"] == s_clean))
                 acc["full_item_exact"] += np.mean(_all_cols(rf["s"] == items))
@@ -241,7 +250,12 @@ def _run_env(sc: Scaffold, box: Box, sbook: np.ndarray, fixed_all: np.ndarray,
                 acc["ctrl_same_as_clean"] += np.mean(_all_cols(sc_ == s_clean_ctrl))
                 acc["ctrl_item_exact"] += np.mean(_all_cols(sc_ == items))
                 acc["ctrl_nearest_acc"] += np.mean(mem.nearest_item(sc_) == ids)
-            rows.append({"flip": f, **{k: float(v / prm.flip_draws) for k, v in acc.items()}})
+            err_dist, err_in_env = np.concatenate(err_dist), np.concatenate(err_in_env)
+            errs = {"full_n_pos_errors": int(len(err_dist)),
+                    "full_err_dist_median": float(np.median(err_dist)) if len(err_dist) else None,
+                    "full_err_near_frac": float(np.mean(err_dist <= prm.near_distance)) if len(err_dist) else None,
+                    "full_err_in_env": float(np.mean(err_in_env)) if len(err_dist) else None}
+            rows.append({"flip": f, **{k: float(v / prm.flip_draws) for k, v in acc.items()}, **errs})
         out["noisy_cue"] = rows
     return out, arrays
 
