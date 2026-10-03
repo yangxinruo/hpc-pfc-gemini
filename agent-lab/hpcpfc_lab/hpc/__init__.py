@@ -9,6 +9,9 @@ Modules:
     routes            environments (track / room) in the grid range, routes, random walks
     episode           one walk with one item per position: path integration + binding + queries
     t0_check          T0-style check without training (sweep, criteria)
+    aliasing_check    one item bound at two positions: where cue recall lands
+    pi_noise          noisy path integration: named noise models on module phases
+    pi_noise_check    how each noise model moves the position estimate; scaffold correction
     vhash_replay      notebook experiments replayed for the regression tests
 
 Weight names follow Vector-HaSH; in docs/PLAN.md notation
