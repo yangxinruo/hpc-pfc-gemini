@@ -231,7 +231,7 @@ def run_t1_handset(cfg: HPCConfig, t1p: T1Params, prm: T1CheckParams, rng: Rng) 
               "cut_velocity/answer": cutv["answers"]["full"],
               "cut_readback/answer": exact["answers"]["cut_readback"]}
     k_max = int(queries.k.max())
-    arrays[f"exact/path_route_idx_k{k_max}"] = mem.route_index(exact["paths"][k_max])
+    arrays[f"exact/path_flat_k{k_max}"] = exact["paths"][k_max]           # columns: the queries with k = k_max
 
     chk = {"H1": exact["path_ok"], "H2": exact["item_dev"] <= prm.item_tol,
            "H3": all(bool(np.all(exact["answers"][nm] == queries.answer)) for nm in names),
@@ -257,7 +257,7 @@ def run_t1_handset(cfg: HPCConfig, t1p: T1Params, prm: T1CheckParams, rng: Rng) 
         key = f"q{q:g}"
         arrays[f"{key}/correct"] = np.stack([res["answers"][nm] == queries.answer for nm in names], axis=1)
         arrays[f"{key}/final_route_idx"] = ri
-        arrays[f"{key}/path_route_idx_k{k_max}"] = mem.route_index(res["paths"][k_max])
+        arrays[f"{key}/path_flat_k{k_max}"] = res["paths"][k_max]
 
     summary = {"n_env": mem.n_items, "env_over_Np": mem.n_items / sc.n_place, "n_queries": len(queries),
                "readbacks": names, "conditions": conditions, "checks": chk, "check_detail": detail,
