@@ -6,7 +6,7 @@
 
 ## 当前阶段
 
-**阶段 1（搭 HPC 底座）已收尾（2026-10-03），下一步进入阶段 2。** Vector-HaSH 已原样跑通并记下基线（Fig. 2–3 的 scaffold 与 cue 回忆、`Grid_place_tuning`、`11Rooms` 的路径积分；见 `agent-lab/handoffs/2026-10-02_*`）。
+**阶段 1（搭 HPC 底座）已收尾（2026-10-03）；阶段 2 已开始。** Vector-HaSH 已原样跑通并记下基线（Fig. 2–3 的 scaffold 与 cue 回忆、`Grid_place_tuning`、`11Rooms` 的路径积分；见 `agent-lab/handoffs/2026-10-02_*`）。
 numpy 重写的最小 Vector-HaSH 已完成（`agent-lab/hpcpfc_lab/hpc/`，1D 环和 2D 同一套代码），用同样的随机数流逐 seed 复现了全部基线数字（`agent-lab/handoffs/2026-10-02_vhash-numpy-rewrite.md`）。
 T0 式的不训练检查（只检查 HPC 底座：路径积分 + cue 回忆接成一个流程，位置 → item、item → 位置）在 1D、2D 上通过（`agent-lab/handoffs/2026-10-02_t0-walk-recall.md`）。
 T0 里"每个接口条件能存能取"的部分等 PFC 接入后再做，那时把 T0 的定义整理进 `shared/`。
@@ -14,7 +14,12 @@ aliasing（同一个 item 绑定到两个位置）的不训练检查已记录（
 路径积分噪声的四个候选已实现并比较（`agent-lab/handoffs/2026-10-02_pi-noise.md`），已定：默认精确，需要时加速度噪声（见 `decisions.md`）。
 CA1 比较层已实现（`agent-lab/hpcpfc_lab/ca1.py`，ŝ 线性），三个不训练的 sanity check 在 1D、2D 上通过（`agent-lab/handoffs/2026-10-03_ca1-check.md`）。
 为了尽快搭出雏形（读完文献后模型还会调整），阶段 1 到此收尾，更细的检查留到阶段 2 再看（见"待定的设计选择"）。
-下一步：阶段 2。具体做哪一步以用户的指令为准。
+
+**阶段 2 第一步：T1 第一种形式（"往方向 d 走 k 步是什么"）的手工 ceiling 在 1D、2D 上通过**（2026-10-03，`agent-lab/handoffs/2026-10-03_t1-handset.md`）。
+手工 PFC 发想象速度 → HPC 平移 grid → CA1 读出 → 低秩读回 → 理想解码器，闭环接通；精确条件下全对（构造使然，检查的是接口）。
+想象速度加噪声时，正确率随 k 下降，和"多走的步净位移为 0"的概率一致；读回的秩不起作用（ŝ 落在已绑定位置时是干净的 item）。
+I-command 的 HPC 一侧在 `agent-lab/hpcpfc_lab/interface.py`，手工 PFC 在 `agent-lab/hpcpfc_lab/pfc/handset.py`，task 在 `agent-lab/hpcpfc_lab/t1_task.py`。
+下一步：T1 第二种形式（"去 landmark X"）的手工 ceiling，两种找目标的方式都做（见 `decisions.md`）；然后用训练的 RNN 替换手工 PFC。
 
 ## 核心问题
 
@@ -33,6 +38,7 @@ PFC 对海马检索的控制是什么形式？三个候选，各对应一个已�
 | MEC | 多周期 grid modules，由速度驱动（真实速度或 PFC 的想象速度）；`g ← CAN(B h)` 纠错（cue 回忆时用；路径积分的每一步不用）。路径积分默认精确，可选速度噪声 | Vector-HaSH；速度噪声是新加的选项 | 已有 |
 | DG / CA3 | `h = ReLU(A g − θ)`；`A` 随机固定，`B` 在建 scaffold 时学好后固定 | Vector-HaSH | 已有 |
 | LEC：内容 | 就是 Vector-HaSH 的 sensory layer `s`；item 用固定的随机 ±1 向量（便于精确控制 aliasing）；`E = H S⁺`、`D = S H⁺` | Vector-HaSH | 已有 |
+| PFC → MEC 想象速度 | PFC 每步给一个速度，驱动 MEC 的路径积分（精确；可选速度噪声） | Vector-HaSH 的路径积分 | 新：速度的来源是 PFC；已接通（手工 PFC，T1 第一种形式） |
 | PFC → LEC 内容线索 | PFC 经低秩投影给出 `s̃`，之后走原有的 cue 回忆路径：`h0 = ReLU(E s̃)` → scaffold 纠错 → 读出 | Vector-HaSH 的通路 | 新：线索的来源是 PFC |
 | CA1 比较层 | 见下 | 借用 Chen et al. 2024 的原理 | **新**；已实现，sanity check 通过 |
 | LEC：时间 context | TCM，见下 | Howard & Kahana 2002；Hasselmo & Eichenbaum 2005 | **新**，只在 I-internal 里用（阶段 3） |
@@ -54,6 +60,8 @@ CA1 输出 = [ŝ, e]               # 同时编码预测和误差（同 Chen 2024
 
 - **编码模式**：`x` 是当前的真实观测，`e` 是新奇信号（熟悉的地方接近 0）。paper 2 用它决定何时写入。
 - **检索模式**：`x` 是 PFC 放在 LEC 里的**目标内容**；`e` 表示"想象走到的位置是不是目标"，到达时接近 0，供 PFC 判断何时停下。（这是本项目的设计，不是 Chen 的原文。）
+  T1 第一种形式（"往 d 走 k 步是什么"）里 PFC 不知道答案，没有目标可放：`x = 0`，`e = −ŝ`，PFC 只读 ŝ（2026-10-03 决定）。
+  这时想象速度不准、偏到环境里的邻居，ŝ 是一个干净但错的 item，PFC 从读回里看不出自己走错了。
 - 模式由 PFC 给出（读 / 写模式信号）。
 - CA1 在 paper 1 里**不学习**：`D` 已经由伪逆写好，相当于 Chen 模型里的 CA3→CA1 权重；不使用 Chen 的 Hebbian 规则。CA1 的维度等于 `N_s`。
 - 写论文时要说明：因为 CA3 是一次性绑定，这个模型不复现 Chen 的"CA3 学得慢、CA1 反应快"。
@@ -88,6 +96,7 @@ c_t = ρ c_{t−1} + β M x_t     # ρ 取值使 ‖c_t‖ = 1；M 是固定的�
 ## PFC
 
 rate RNN（GRU 或 vanilla），不用 DNC。先用监督训练。
+手工 PFC（不训练）作为 ceiling：`agent-lab/hpcpfc_lab/pfc/handset.py`。训练的 RNN 接同一个接口（`agent-lab/hpcpfc_lab/interface.py`）。
 
 ## 接口条件（自变量）
 
@@ -129,12 +138,14 @@ rate RNN（GRU 或 vanilla），不用 DNC。先用监督训练。
   还没做：部分相同的 item（共享一部分 bit）、一个 item 绑定到三个以上位置、用路径积分或 context 消除歧义。
 - 路径积分的噪声模型：**已定**（2026-10-03，见 `decisions.md`）。默认精确；需要时用速度噪声 `velocity`。四个候选的比较见 `agent-lab/handoffs/2026-10-02_pi-noise.md`。
 - CA1 检索模式下，留到阶段 2 再看的三件事（2026-10-03 决定不在阶段 1 单独做，见 `agent-lab/handoffs/2026-10-03_ca1-check.md`）：
-  - 部分匹配：环境外、和目标共享 grid 模块的位置，`e` 偏低（1 个 seed 的探查：共享 2 个模块时最低 0.78），目标模糊时可能被误判为"到了"。2D 的周期 (3, 4, 5) 小，更容易出现。
-  - aliasing 的目标：同一个 item 绑在两个位置时，两处的 `e` 都是 0。
-  - 想象速度不准（`velocity` 噪声）时，想象的路径错过目标。
+  - 部分匹配：环境外、和目标共享 grid 模块的位置，`e` 偏低（1 个 seed 的探查：共享 2 个模块时最低 0.78），目标模糊时可能被误判为"到了"。2D 的周期 (3, 4, 5) 小，更容易出现。留到 T1 第二种形式。
+  - aliasing 的目标：同一个 item 绑在两个位置时，两处的 `e` 都是 0。留到 T1 第二种形式。
+  - 想象速度不准（`velocity` 噪声）时，想象的路径错过目标。T1 第一种形式里已测（正确率 = 净位移为 0 的概率，偏离是局部的，见 `agent-lab/handoffs/2026-10-03_t1-handset.md`）；第二种形式里还没做。
+- CA1 的比较是否只在回忆时起作用：用户 2026-10-03 的意见是"CA1 的 predictive coding 的作用可能在回忆时才起效"。编码模式的新奇信号要不要保留，待讨论。
+- 训练的 RNN 怎样发指令：用户倾向每个通道用线性读出（低秩），速度通道是对几种单位步的 softmax 选择。待讨论：要不要 MLP、HPC 是否需要可微、答案的类别（固定的 item 词表）。
 - PFC 训练：先监督还是直接 RL（倾向先监督）。
 - 绑定的实现：沿用 Vector-HaSH 的 pseudo-inverse / Hebbian，还是其他。
 - 什么时候从 1D 上 2D（T1 的 shortcut 需要 2D）。
 - `W_pg` 的稀疏 mask：目前原样复现 Vector-HaSH（有放回地剪枝，实际连接概率约 `exp(−(1−c))`，不是 c）；是否改成严格按概率 c 连接，之后再定。改了以后基线数字不再适用。
-- 接口秩的扫描范围。
+- 接口秩的扫描范围。手工 ceiling 里读回的秩不起作用（ŝ 落在已绑定位置时是干净的 item）；秩要在 ŝ 不干净（未绑定的位置、L > Np、带噪的线索）或 PFC 训练之后才有意义。
 - T2a 怎样把回溯性编码和前瞻性编码分开。
