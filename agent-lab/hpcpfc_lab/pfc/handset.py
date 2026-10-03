@@ -66,11 +66,19 @@ class HandsetT1:
         return np.argmin(d2, axis=0)
 
 
-def mismatch_estimate(readback: Readback, ca1_out: np.ndarray, x: np.ndarray) -> np.ndarray:
-    """PFC's estimate of ||e||^2 / Ns for each column, from the readback and the known LEC content x."""
-    ns = x.shape[0]
-    d = readback(ca1_out) - readback(np.concatenate([x, np.zeros_like(x)], axis=0))
-    return np.einsum("ij,ij->j", d, d) / (readback.gain * 2 * ns)
+def match_reference(readback: Readback, x: np.ndarray) -> np.ndarray:
+    """The readback expected at a perfect match with LEC content x: r* = V^T [x; 0]."""
+    return readback(np.concatenate([x, np.zeros_like(x)], axis=0))
+
+
+def mismatch_estimate(readback: Readback, ca1_out: np.ndarray, x: np.ndarray | None = None,
+                      ref: np.ndarray | None = None) -> np.ndarray:
+    """PFC's estimate of ||e||^2 / Ns for each column, from the readback and the known LEC content x.
+    ref = match_reference(readback, x) can be passed instead of x (PFC holds it while x is unchanged)."""
+    if ref is None:
+        ref = match_reference(readback, x)
+    d = readback(ca1_out) - ref
+    return np.einsum("ij,ij->j", d, d) / (readback.gain * ca1_out.shape[0])
 
 
 @dataclass
@@ -113,8 +121,14 @@ class HandsetT1Seek:
     def command(self, direction: np.ndarray, target: np.ndarray) -> Command:
         return Command(velocity=direction, lec=target, complete=False)
 
-    def mismatch(self, ca1_out: np.ndarray, target: np.ndarray) -> np.ndarray:
-        return mismatch_estimate(self.readback, ca1_out, target)
+    def reference(self, target: np.ndarray) -> np.ndarray:
+        """r* for the target, computed once per walk (the target stays in LEC)."""
+        return match_reference(self.readback, target)
 
-    def arrived(self, ca1_out: np.ndarray, target: np.ndarray) -> np.ndarray:
-        return self.mismatch(ca1_out, target) <= self.theta
+    def mismatch(self, ca1_out: np.ndarray, target: np.ndarray | None = None,
+                 ref: np.ndarray | None = None) -> np.ndarray:
+        return mismatch_estimate(self.readback, ca1_out, target, ref)
+
+    def arrived(self, ca1_out: np.ndarray, target: np.ndarray | None = None,
+                ref: np.ndarray | None = None) -> np.ndarray:
+        return self.mismatch(ca1_out, target, ref) <= self.theta

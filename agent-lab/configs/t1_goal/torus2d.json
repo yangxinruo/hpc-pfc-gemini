@@ -1,0 +1,28 @@
+{
+  "_doc": "T1 second form with hand-set PFCs, no training (hpcpfc_lab/t1_goal_check.py), on the 2D torus. Same scaffold, items, environment and query sampling as configs/t1/torus2d.json (same seeds -> same W_pg, W_gp, items; a 14 x 14 room, L / Np = 0.49, encoded once with exact path integration, snake route). Variant 1 'jump by content': 'from where X is, go k steps in d; what is there?' (X = the item at the query's start; pattern completion from X in LEC, then k steps with LEC cleared); sweep cue noise f; control: no pattern completion. Variant 2 'walk until it matches': 'from here, going in d, after how many steps is X?' (X = the item at start + k d, held in LEC as CA1's target, no pattern completion; stop at the first mismatch estimate <= theta, at most env_size steps); sweep readback rank, target noise f, imagined-velocity noise q; control: a never-stored target (docs/decisions.md, 2026-10-03, T1 second form).",
+  "hpc": {
+    "periods": [3, 4, 5],
+    "dim": 2,
+    "n_place": 400,
+    "conn_prob": 0.6,
+    "theta": 0.5,
+    "n_iter": 1,
+    "n_sensory": 3600,
+    "mask": "vhash"
+  },
+  "t1": {
+    "env_size": 14,
+    "env_lower": [0],
+    "k_values": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13],
+    "n_per_k": 200
+  },
+  "check": {
+    "ranks": [1, 2, 4, 8, 16, 32, 64, 128],
+    "flip_fracs": [0.1, 0.2, 0.3, 0.4],
+    "velocity_q": [0.005, 0.01, 0.02, 0.05],
+    "theta": 1.0,
+    "max_steps": null,
+    "tol": 1e-9
+  },
+  "seeds": [0, 1, 2]
+}
