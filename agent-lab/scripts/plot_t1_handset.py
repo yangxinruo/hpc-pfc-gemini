@@ -54,7 +54,7 @@ def title(ax, text):
     ax.set_title(text, loc="left", fontsize=9.5, color=TEXT)
 
 
-def label(ax, text, size=8.5):
+def axis_labels(ax, size=8.5):
     ax.set_xlabel(ax.get_xlabel(), color=TEXT_2, fontsize=size)
     ax.set_ylabel(ax.get_ylabel(), color=TEXT_2, fontsize=size)
 
@@ -98,15 +98,18 @@ def plot_example(runs: dict, out: Path):
         ov = a["exact/example_overlap"]                              # (k_max + 1, L)
         ax = axes[0]
         ax.grid(False)
-        im = ax.imshow(ov, aspect="auto", origin="lower", cmap=SEQ, vmin=-0.1, vmax=1, interpolation="nearest")
+        im = ax.imshow(ov, aspect="auto", origin="lower", cmap=SEQ, vmin=0, vmax=1, interpolation="nearest")
         s_idx, d_idx = int(a["queries/start_idx"][first]), int(a["queries/answer"][first])
         ax.plot([s_idx], [0], "o", ms=7, mfc=ORANGE, mec=SURFACE, mew=1.5)
         ax.plot([d_idx], [k_max], "s", ms=7, mfc=ORANGE, mec=SURFACE, mew=1.5)
-        ax.annotate("start", (s_idx, 0), xytext=(6, 6), textcoords="offset points", fontsize=8, color=TEXT)
-        ax.annotate("answer", (d_idx, k_max), xytext=(6, -12), textcoords="offset points", fontsize=8, color=TEXT)
+        L = ov.shape[1]
+        for name, (xi, yi), dy in (("start", (s_idx, 0), 8), ("answer", (d_idx, k_max), -14)):
+            right = xi > L / 2
+            ax.annotate(name, (xi, yi), xytext=(-8 if right else 8, dy), textcoords="offset points", fontsize=8,
+                        color=TEXT, ha="right" if right else "left")
         ax.set_xlabel("stored item (route index along the track)")
         ax.set_ylabel("imagined step t")
-        label(ax)
+        axis_labels(ax)
         cb = fig.colorbar(im, ax=ax, fraction=0.05, pad=0.02)
         cb.set_label("overlap  s_hat · item / Ns", fontsize=8, color=TEXT_2)
         cb.ax.tick_params(labelsize=7, colors=TEXT_2)
@@ -121,14 +124,16 @@ def plot_example(runs: dict, out: Path):
         ax = axes[1]
         t = np.arange(k_max + 1)
         right = err[-1] == 0
-        for j in range(err.shape[1]):
-            ax.plot(t, err[:, j], color=BLUE if right[j] else ORANGE, lw=0.8, alpha=0.35)
+        n_show = min(40, err.shape[1])
+        for j in range(n_show):
+            ax.plot(t, err[:, j], color=BLUE if right[j] else ORANGE, lw=1.0, alpha=0.6)
         ax.axhline(0, color=TEXT_2, lw=1)
         ax.set_xlabel("imagined step t")
         ax.set_ylabel("imagined − intended position")
-        label(ax)
-        ax.text(0.02, 0.97, f"q = {q:g}, {err.shape[1]} queries\nblue: ends at the right place ({right.mean():.0%})\n"
-                f"orange: ends elsewhere", transform=ax.transAxes, va="top", fontsize=8, color=TEXT)
+        axis_labels(ax)
+        ax.text(0.02, 0.97, f"q = {q:g}, {n_show} of {err.shape[1]} queries shown\n"
+                f"blue: ends at the right place ({right.mean():.0%} of all)\norange: ends elsewhere",
+                transform=ax.transAxes, va="top", fontsize=8, color=TEXT)
         title(ax, "(b) 1D, imagined velocity noise: the walk drifts locally")
 
     if 2 in runs:
@@ -165,11 +170,11 @@ def plot_example(runs: dict, out: Path):
         ax.set_ylim(lo[1] - 3, lo[1] + size + 2)
         ax.set_xlabel("x")
         ax.set_ylabel("y")
-        label(ax)
+        axis_labels(ax)
         ax.legend(fontsize=7.5, loc="upper right", frameon=False)
         ax.text(0.02, 0.02, "circle: start, square: intended end\norange x: noisy walk ends elsewhere",
                 transform=ax.transAxes, fontsize=7.5, color=TEXT_2)
-        title(ax, f"(c) 2D room: 6 imagined walks (k = {k_max}), exact vs noisy")
+        title(ax, f"(c) 2D room: 6 walks, k = {k_max}, exact vs noisy")
 
     fig.tight_layout()
     fig.savefig(out / "t1_example.png", dpi=150, facecolor="white")
@@ -178,13 +183,13 @@ def plot_example(runs: dict, out: Path):
 
 # --- figure 2 -------------------------------------------------------------------------------------
 
-def _line(ax, rows, key, color, ls="-", lw=2, marker="o", text=None, extract=None):
+def _line(ax, rows, key, color, ls="-", lw=2, marker="o", text=None, extract=None, dy=0):
     ks = [rs[0]["k"] for rs in rows]
     vals = np.array([[extract(r) if extract else r["acc"][key] for r in rs] for rs in rows])
     ax.errorbar(ks, vals.mean(axis=1), yerr=vals.std(axis=1), color=color, ls=ls, lw=lw, marker=marker, ms=4,
                 capsize=2)
     if text:
-        ax.annotate(text, (ks[-1], vals.mean(axis=1)[-1]), xytext=(5, 0), textcoords="offset points",
+        ax.annotate(text, (ks[-1], vals.mean(axis=1)[-1]), xytext=(5, dy), textcoords="offset points",
                     fontsize=7.5, color=TEXT, va="center")
 
 
@@ -205,8 +210,8 @@ def plot_accuracy(runs: dict, out: Path):
             ks = [rs[0]["k"] for rs in rows]
             ax.plot(ks, [rs[0]["p_zero"] for rs in rows], color=colors[q], ls=":", lw=1.5)
         _line(ax, cond_rows(summary, "exact"), "full", TEXT, text="exact")
-        _line(ax, cond_rows(summary, "cut_velocity"), "full", ORANGE, text="cut velocity")
-        _line(ax, cond_rows(summary, "cut_readback"), "full", AQUA, text="cut readback")
+        _line(ax, cond_rows(summary, "cut_velocity"), "full", ORANGE, text="cut velocity", dy=-6)
+        _line(ax, cond_rows(summary, "cut_readback"), "full", AQUA, text="cut readback", dy=6)
         rows = cond_rows(summary, "cut_readback")
         ax.plot([rs[0]["k"] for rs in rows], [np.mean([r["best_constant"] for r in rs]) for rs in rows],
                 color=MUTED, ls="--", lw=1.2)
@@ -219,7 +224,7 @@ def plot_accuracy(runs: dict, out: Path):
         ax.set_ylim(-0.04, 1.06)
         ax.set_xlabel("steps k")
         ax.set_ylabel("accuracy (full readback)")
-        label(ax)
+        axis_labels(ax)
         env = summary["config"]["t1"]["env_size"]
         where = f"track of {env}" if dim == 1 else f"{env} x {env} room"
         title(ax, f"({'ab'[col]}) {dim}D, {where}: accuracy vs k  (dotted: predicted)")
@@ -244,7 +249,7 @@ def plot_accuracy(runs: dict, out: Path):
     ax.set_ylim(-0.04, 1.06)
     ax.set_xlabel("readback V^T [s_hat; e]")
     ax.set_ylabel("accuracy at the largest k")
-    label(ax)
+    axis_labels(ax)
     ax.text(0.02, 0.03, "black: exact; blue: q (darker = larger)\nsolid 1D (k = 128), dashed 2D (k = 13)",
             transform=ax.transAxes, fontsize=7.5, color=TEXT_2)
     title(ax, "(c) readback rank does not change the answer")
