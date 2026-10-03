@@ -1,0 +1,86 @@
+{
+  "_doc": "T1 first form ('from where you are, go k steps in direction d; what is there?') with a trained PFC (hpcpfc_lab/t1_rnn.py), on the 2D torus. Scaffold settings as configs/t1/torus2d.json. Item vocabulary of K = 256 random +-1 patterns; each environment places 196 distinct items at random in the 14 x 14 room (snake route, L / Np = 0.49); a fresh placement for every training trial, separate placements for validation and test. k = 1..13, horizon 13 steps (d for k steps, then stay). PFC: GRU, H = 128, full readback (pfc.readback_rank null) unless overridden; cue = one-hot d and k / k_scale. Supervised, teacher forcing; evaluation closed loop (docs/decisions.md, 2026-10-03).",
+  "hpc": {
+    "periods": [
+      3,
+      4,
+      5
+    ],
+    "dim": 2,
+    "n_place": 400,
+    "conn_prob": 0.6,
+    "theta": 0.5,
+    "n_iter": 1,
+    "n_sensory": 3600,
+    "mask": "vhash"
+  },
+  "t1": {
+    "_doc": "room and test queries: n_per_k test queries per k",
+    "env_size": 14,
+    "env_lower": [
+      0
+    ],
+    "k_values": [
+      1,
+      2,
+      3,
+      4,
+      5,
+      6,
+      7,
+      8,
+      9,
+      10,
+      11,
+      12,
+      13
+    ],
+    "n_per_k": 200
+  },
+  "task": {
+    "n_items": 256,
+    "k_scale": null,
+    "horizon": null
+  },
+  "pfc": {
+    "cell": "gru",
+    "hidden": 128,
+    "readback_rank": null,
+    "readback_v": "learned"
+  },
+  "split": {
+    "train_k": null,
+    "n_train_envs": null,
+    "n_val_envs": 50,
+    "n_test_envs": 200
+  },
+  "train": {
+    "n_steps": 5000,
+    "n_per_k": 20,
+    "lr": 0.001,
+    "grad_clip": 1.0,
+    "answer_weight": 1.0,
+    "eval_every": 250,
+    "checkpoint_every": 500,
+    "n_val_per_k": 32,
+    "torch_threads": 4
+  },
+  "eval": {
+    "velocity_q": [
+      0.005,
+      0.01,
+      0.02,
+      0.05
+    ]
+  },
+  "check": {
+    "n_envs": 20,
+    "tol": 1e-09,
+    "noise_q": 0.05
+  },
+  "seeds": [
+    0,
+    1,
+    2
+  ]
+}

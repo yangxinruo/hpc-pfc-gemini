@@ -112,3 +112,15 @@ def sample_queries(box: Box, k_values, n_per_k: int, rng: Rng) -> T1Queries:
     start, direction, k = (np.concatenate(a) for a in (start, direction, ks))
     dest = start + k[:, None] * direction
     return T1Queries(start, direction, k, dest, route_index(box, dest), route_index(box, start))
+
+
+# --- item vocabulary placements (trained PFC; docs/decisions.md, 2026-10-03) ---------------------
+
+def sample_placements(n_envs: int, n_positions: int, n_items: int, rng: Rng) -> np.ndarray:
+    """Environments built from a fixed item vocabulary of n_items kinds: each environment places
+    n_positions distinct kinds, drawn uniformly without replacement, at its route positions in
+    random order. Returns (n_envs, n_positions) vocabulary ids; row e, column i is the kind bound at
+    route position i of environment e. One rng.random((n_envs, n_items)) call."""
+    if n_positions > n_items:
+        raise ValueError(f"need n_items >= n_positions for distinct items, got {n_items} < {n_positions}")
+    return np.argsort(rng.random((n_envs, n_items)), axis=1)[:, :n_positions]

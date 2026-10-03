@@ -8,11 +8,12 @@ version = "0.0.0"
 description = "Agent-developed models for hpc-pfc (see docs/PLAN.md)."
 requires-python = ">=3.11"
 # Loose bounds here; exact versions are pinned in requirements.lock.
-# torch is added when the PFC code starts (phase 2).
+# torch: the trained PFC (phase 2); the HPC stays numpy.
 dependencies = [
     "numpy>=2",
     "scipy",
     "matplotlib",
+    "torch",
 ]
 
 [project.optional-dependencies]
