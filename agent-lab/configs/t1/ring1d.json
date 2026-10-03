@@ -1,0 +1,25 @@
+{
+  "_doc": "T1 first form ('from where you are, go k steps in direction d; what is there?') with the hand-set PFC, no training (hpcpfc_lab/t1_handset_check.py), on the 1D ring. T0's scaffold and items (configs/t0/ring1d.json, same seeds -> same W_pg, W_gp and the same random +-1 item at every grid position). Environment: a 200-position track (L / Np = 0.5, as ca1, aliasing, pi_noise), encoded once with exact path integration. Queries: start inside the track, d = +-1, destination inside the track; n_per_k queries per k. Readbacks: full and random V of each rank. Imagined velocity: exact, plus the velocity noise model at each q (docs/decisions.md, 2026-10-03).",
+  "hpc": {
+    "periods": [9, 16, 25],
+    "dim": 1,
+    "n_place": 400,
+    "conn_prob": 0.6,
+    "theta": 0.5,
+    "n_iter": 1,
+    "n_sensory": 3600,
+    "mask": "vhash"
+  },
+  "t1": {
+    "env_size": 200,
+    "env_lower": [0],
+    "k_values": [1, 2, 4, 8, 16, 32, 64, 128],
+    "n_per_k": 200
+  },
+  "check": {
+    "ranks": [1, 2, 4, 8, 16],
+    "velocity_q": [0.005, 0.01, 0.02, 0.05],
+    "item_tol": 1e-10
+  },
+  "seeds": [0, 1, 2]
+}
