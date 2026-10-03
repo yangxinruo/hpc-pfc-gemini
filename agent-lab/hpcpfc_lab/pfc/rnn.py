@@ -15,7 +15,8 @@ The velocity readout is full rank (at most 5 actions); the first form has nothin
 
 Initialisation: V ~ N(0, 1 / (2 Ns)) as interface.Readback.random, so each component of V^T z has
 unit variance for a +-1 pattern; the cell's input weights ~ N(0, 1 / n_inputs), so the input drive
-starts at unit variance in every condition (full included). Everything else: torch defaults.
+starts at unit variance in every condition (full included); readback_init_gain scales the weights on
+the readback part. Everything else: torch defaults.
 """
 
 from __future__ import annotations
@@ -32,12 +33,14 @@ READBACK_V = ("learned", "random")
 @dataclass(frozen=True)
 class PFCParams:
     """cell: "gru" or "vanilla"; hidden: H; readback_rank: r, or None for the full readback;
-    readback_v: "learned" (V trained with the rest) or "random" (V fixed at its random init)."""
+    readback_v: "learned" (V trained with the rest) or "random" (V fixed at its random init);
+    readback_init_gain: scales the initial input weights on the readback (1: unit-variance drive)."""
 
     cell: str = "gru"
     hidden: int = 128
     readback_rank: int | None = None
     readback_v: str = "learned"
+    readback_init_gain: float = 1.0
 
     def __post_init__(self):
         if self.cell not in CELLS:
@@ -75,6 +78,7 @@ class PFCRNN(nn.Module):
         self.cell = nn.GRUCell(n_in, H) if prm.cell == "gru" else nn.RNNCell(n_in, H, nonlinearity="tanh")
         with torch.no_grad():
             self.cell.weight_ih.normal_(0.0, n_in**-0.5)
+            self.cell.weight_ih[:, n_cue:] *= prm.readback_init_gain
         self.velocity_head = nn.Linear(H, n_actions)
         self.answer_head = nn.Linear(H, n_answers)
 

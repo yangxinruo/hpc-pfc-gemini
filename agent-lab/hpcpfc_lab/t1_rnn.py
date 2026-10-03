@@ -497,8 +497,8 @@ def train(world: World, run_dir: Path, log=print) -> PFCRNN:
         torch.nn.utils.clip_grad_norm_(model.parameters(), tp.grad_clip)
         opt.step()
         m = trial_metrics(world, batch, res)
-        run["velocity"] += float(ls["velocity"])
-        run["answer"] += float(ls["answer"])
+        run["velocity"] += ls["velocity"].item()
+        run["answer"] += ls["answer"].item()
         run["step_acc"] += float(m["step_acc"].mean())
         run["acc"] += float(m["correct"].mean())
         run["n"] += 1
