@@ -1,0 +1,22 @@
+{
+  "_doc": "Aliasing check on the 1D ring: T0's scaffold and items (configs/t0/ring1d.json, same seeds), a 200-position track (L / Np = 0.5), and disjoint pairs of positions sharing one item. In a 200 track d = 1 pairs exist only at distance 144 (= 9 * 16).",
+  "hpc": {
+    "periods": [9, 16, 25],
+    "dim": 1,
+    "n_place": 400,
+    "conn_prob": 0.6,
+    "theta": 0.5,
+    "n_iter": 1,
+    "n_sensory": 3600,
+    "mask": "vhash"
+  },
+  "aliasing": {
+    "env_size": 200,
+    "env_lower": [0],
+    "d_values": [1, 2, 3],
+    "max_pairs_per_d": 2000,
+    "distance_edges": [1, 2, 10, 50, 200],
+    "n_iter_values": [1, 3]
+  },
+  "seeds": [0, 1, 2]
+}
