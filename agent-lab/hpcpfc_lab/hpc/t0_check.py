@@ -234,7 +234,7 @@ def _run_env(sc: Scaffold, box: Box, sbook: np.ndarray, fixed_all: np.ndarray,
             acc = {k: 0.0 for k in ("full_same_as_clean", "full_item_exact", "full_nearest_acc", "full_pos_acc",
                                     "ctrl_same_as_clean", "ctrl_item_exact", "ctrl_nearest_acc",
                                     "cue_bit_flips")}
-            err_dist, err_in_env = [], []
+            err_dist, err_in_env, err_modules = [], [], []
             for _ in range(prm.flip_draws):
                 cue = items * np.sign(_uniform(rng, items.shape) - f)
                 rf = mem.recall(cue, cfg.n_iter)
@@ -242,6 +242,8 @@ def _run_env(sc: Scaffold, box: Box, sbook: np.ndarray, fixed_all: np.ndarray,
                 wrong = rf["route_idx"] != ids
                 err_dist.append(ring_distance(grid, rf["flat"][wrong], flat[wrong]))
                 err_in_env.append(rf["route_idx"][wrong] >= 0)
+                err_modules.append(np.sum(grid.phases(grid.unflatten(rf["flat"][wrong]))
+                                          != grid.phases(grid.unflatten(flat[wrong])), axis=0))
                 acc["cue_bit_flips"] += np.mean(cue != items)
                 acc["full_same_as_clean"] += np.mean(_all_cols(rf["s"] == s_clean))
                 acc["full_item_exact"] += np.mean(_all_cols(rf["s"] == items))
@@ -251,10 +253,13 @@ def _run_env(sc: Scaffold, box: Box, sbook: np.ndarray, fixed_all: np.ndarray,
                 acc["ctrl_item_exact"] += np.mean(_all_cols(sc_ == items))
                 acc["ctrl_nearest_acc"] += np.mean(mem.nearest_item(sc_) == ids)
             err_dist, err_in_env = np.concatenate(err_dist), np.concatenate(err_in_env)
+            err_modules = np.concatenate(err_modules)
             errs = {"full_n_pos_errors": int(len(err_dist)),
                     "full_err_dist_median": float(np.median(err_dist)) if len(err_dist) else None,
                     "full_err_near_frac": float(np.mean(err_dist <= prm.near_distance)) if len(err_dist) else None,
-                    "full_err_in_env": float(np.mean(err_in_env)) if len(err_dist) else None}
+                    "full_err_in_env": float(np.mean(err_in_env)) if len(err_dist) else None,
+                    "full_err_one_module_frac": float(np.mean(err_modules == 1)) if len(err_dist) else None,
+                    "full_err_modules_mean": float(np.mean(err_modules)) if len(err_dist) else None}
             rows.append({"flip": f, **{k: float(v / prm.flip_draws) for k, v in acc.items()}, **errs})
         out["noisy_cue"] = rows
     return out, arrays

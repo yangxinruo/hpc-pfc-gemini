@@ -104,11 +104,14 @@ def format_report(per_seed: dict, crit_rows: dict, cfg) -> str:
                 rs = [e["noisy_cue"][j] for e in env]
                 rows.append([str(env[0]["size"]), f"{r['flip']:.2f}"] +
                             [_stats([x[k] for x in rs]) for k in
-                             ("full_n_pos_errors", "full_err_dist_median", "full_err_near_frac", "full_err_in_env")])
+                             ("full_n_pos_errors", "full_err_dist_median", "full_err_near_frac", "full_err_in_env",
+                              "full_err_modules_mean", "full_err_one_module_frac")])
         out.append("== where wrong decodes (noisy cues, full model) land")
-        out.append(_table(["size", "flip", "n_errors", "dist_median", "near_frac", "in_env"], rows))
+        out.append(_table(["size", "flip", "n_errors", "dist_median", "near_frac", "in_env",
+                           "modules_wrong", "one_module"], rows))
         out.append("dist: ring/torus L1 distance to the true position; near: dist <= near_distance; "
-                   "in_env: lands on another position of the environment.\n")
+                   "in_env: lands on another position of the environment;")
+        out.append("modules_wrong: mean number of grid modules whose phase is wrong; one_module: fraction with exactly one.\n")
 
     if "ns_control" in S[0]:
         rows = []

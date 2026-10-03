@@ -59,6 +59,9 @@ def test_noisy_cue_rows_and_clean_cue_consistency(small_run):
     assert clean["full_same_as_clean"] == 1.0 and clean["ctrl_same_as_clean"] == 1.0
     assert clean["full_pos_acc"] == pytest.approx(env["item2pos_acc"])
     assert clean["full_n_pos_errors"] == prm.flip_draws * env["item2pos_n_wrong"]
+    noisy = env["noisy_cue"][-1]
+    if noisy["full_n_pos_errors"]:
+        assert 1 <= noisy["full_err_modules_mean"] <= 3
 
 
 def test_walk_from_cue_nearest_item_is_right_below_Np(small_run):
