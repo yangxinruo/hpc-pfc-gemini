@@ -2,6 +2,13 @@
 
 每条：日期 + 决定 + 理由。只记已经由用户确认的决定。新的写在最上面。
 
+## 2026-10-02 伪逆绑定的截断（详见 `agent-lab/handoffs/2026-10-02_aliasing.md`）
+
+- **新代码（`EpisodeMemory`）用伪逆绑定时，截断小奇异值用数值秩容差 `max(M, N)·eps`**（`np.linalg.matrix_rank` 的容差）；
+  Vector-HaSH 的回归保留 numpy 的旧默认（`rcond = 1e-15`）。实现在 `hpcpfc_lab/hpc/sensory.py` 的 `pinv(A, cutoff)`。
+  理由：同一个 item 绑定到多个位置时 item 矩阵秩亏，理论上为 0 的奇异值数值上约为 1e-15，有时会留在旧默认的截断之上，
+  伪逆就会在两个位置之间给出不确定的分配（例：0.67 / 0.33，而不是 0.5 / 0.5）。没有重复 item 时两种截断结果相同（T0 逐项核对过）。
+
 ## 2026-10-02 T0 式的不训练检查（详见 `agent-lab/handoffs/2026-10-02_t0-walk-recall.md`）
 
 - **T0 沿用 Fig. 2–3 的 scaffold**：1D 周期 (9, 16, 25)，2D 周期 (3, 4, 5)（两者的 grid 状态集合相同）；Np = 400，Ns = 3600，c = 0.6，θ = 0.5。

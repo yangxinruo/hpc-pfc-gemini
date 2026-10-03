@@ -10,7 +10,8 @@
 numpy 重写的最小 Vector-HaSH 已完成（`agent-lab/hpcpfc_lab/hpc/`，1D 环和 2D 同一套代码），用同样的随机数流逐 seed 复现了全部基线数字（`agent-lab/handoffs/2026-10-02_vhash-numpy-rewrite.md`）。
 T0 式的不训练检查（只检查 HPC 底座：路径积分 + cue 回忆接成一个流程，位置 → item、item → 位置）在 1D、2D 上通过（`agent-lab/handoffs/2026-10-02_t0-walk-recall.md`）。
 T0 里"每个接口条件能存能取"的部分等 PFC 接入后再做，那时把 T0 的定义整理进 `shared/`。
-下一步：aliasing 的记录（同一个 item 绑定到多个位置），或者先定路径积分的噪声模型、再做 CA1 比较层。具体做哪一步以用户的指令为准。
+aliasing（同一个 item 绑定到两个位置）的不训练检查已记录（`agent-lab/handoffs/2026-10-02_aliasing.md`）。
+下一步：先定路径积分的噪声模型，再做 CA1 比较层。具体做哪一步以用户的指令为准。
 
 ## 核心问题
 
@@ -118,7 +119,8 @@ rate RNN（GRU 或 vanilla），不用 DNC。先用监督训练。
 
 - context 入口：三种都会实现，哪一种作为主结果，等用户读完相关文献（Ito 2015 等）后再讨论。
 - Ito 2015 有没有 CA3 的数据（决定入口之间的不同预测能否用数据检验）。
-- aliasing 时内容 cue 指向多个地址，scaffold 纠错实际会怎样（阶段 1 的 sanity check 里记录，不预先假设；T0 之后的下一个小任务）。
+- aliasing 时内容 cue 指向多个地址，scaffold 纠错实际会怎样：**完全相同的 item 绑定到两个位置的情况已记录**（`agent-lab/handoffs/2026-10-02_aliasing.md`；结论由用户判断）。
+  还没做：部分相同的 item（共享一部分 bit）、一个 item 绑定到三个以上位置、用路径积分或 context 消除歧义。
 - 路径积分的噪声模型（CA1 sanity check 需要）：Vector-HaSH 的路径积分是置换，没有误差来源。用户暂定**在 grid 状态上加连续噪声、再经模块内 argmax 纠错**，读文献后再定；**实现前和用户确认**。
 - PFC 训练：先监督还是直接 RL（倾向先监督）。
 - 绑定的实现：沿用 Vector-HaSH 的 pseudo-inverse / Hebbian，还是其他。
