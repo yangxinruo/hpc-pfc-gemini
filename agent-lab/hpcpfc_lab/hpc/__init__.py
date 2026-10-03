@@ -6,6 +6,10 @@ Modules:
     path_integration  velocity-driven shifts of the grid state (permutation within modules)
     scaffold          grid <-> place scaffold (W_pg random, W_gp Hebbian)
     sensory           sensory binding (W_ps, W_sp by pseudo-inverse) and recall
+    routes            environments (track / room) in the grid range, routes, random walks
+    episode           one walk with one item per position: path integration + binding + queries
+    t0_check          T0-style check without training (sweep, criteria)
+    vhash_replay      notebook experiments replayed for the regression tests
 
 Weight names follow Vector-HaSH; in docs/PLAN.md notation
 W_pg = A, W_gp = B, W_ps = E, W_sp = D.

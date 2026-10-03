@@ -1,0 +1,29 @@
+{
+  "_doc": "T0 check without training on the 2D torus with periods (3, 4, 5): the same grid states as the 1D ring (9, 16, 25), so with the same seed the scaffold (W_pg, W_gp, fixed points) is identical and only the geometry of path integration changes. Rooms are snake-walked like Vector-HaSH's 11Rooms. No baseline bands: 2D results are compared with the 1D run instead.",
+  "hpc": {
+    "periods": [3, 4, 5],
+    "dim": 2,
+    "n_place": 400,
+    "conn_prob": 0.6,
+    "theta": 0.5,
+    "n_iter": 1,
+    "n_sensory": 3600,
+    "mask": "vhash"
+  },
+  "t0": {
+    "_doc": "env_sizes are room sides; L = 100, 196, 400, 576, 1024, 3600 (60 x 60 = the whole torus)",
+    "env_sizes": [10, 14, 20, 24, 32, 60],
+    "env_lower": [0, 0],
+    "walk_velocities": [[1, 0], [0, 1], [3, -2]],
+    "random_walk_factor": 2,
+    "flip_fracs": [0.0, 0.1, 0.2, 0.3, 0.4],
+    "flip_env_sizes": [14, 24],
+    "flip_draws": 20,
+    "ns_control": 200,
+    "ns_control_env_size": 20
+  },
+  "criteria": {
+    "nonfixed_max": 10
+  },
+  "seeds": [0, 1, 2]
+}

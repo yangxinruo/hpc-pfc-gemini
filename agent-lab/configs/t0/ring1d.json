@@ -1,0 +1,32 @@
+{
+  "_doc": "T0 check without training on the 1D ring. Scaffold = Fig. 2-3 setting (gen_gbook([9, 16, 25]) is this ring). A track of L positions from x = 0 is exactly Fig. 3's first L patterns, so the B bands are Vector-HaSH baseline numbers (handoffs/2026-10-02_vhash-baseline.md, 2026-10-02_vhash-numpy-rewrite.md).",
+  "hpc": {
+    "periods": [9, 16, 25],
+    "dim": 1,
+    "n_place": 400,
+    "conn_prob": 0.6,
+    "theta": 0.5,
+    "n_iter": 1,
+    "n_sensory": 3600,
+    "mask": "vhash"
+  },
+  "t0": {
+    "_doc": "env_sizes are track lengths; L / Np = 0.25, 0.5, 1, 1.5, 2.5, 9 (3600 = the whole ring)",
+    "env_sizes": [100, 200, 400, 600, 1000, 3600],
+    "env_lower": [0],
+    "walk_velocities": [1, 10, -10],
+    "random_walk_factor": 2,
+    "flip_fracs": [0.0, 0.1, 0.2, 0.3, 0.4],
+    "flip_env_sizes": [200, 600],
+    "flip_draws": 20,
+    "ns_control": 200,
+    "ns_control_env_size": 400
+  },
+  "criteria": {
+    "_doc": "B1: Fig. 3 bit error 0.080 at 601, 0.208 at 1001 (bands as in tests/test_hpc_sensory.py). B2: Fig. 2 basin at zero noise, Np = 400: 1-5 non-fixed of 3600. B3: cue basin at Npatts = 600 over 16 seeds (numpy-rewrite handoff).",
+    "bit_error_bands": {"600": [0.05, 0.11], "1000": [0.17, 0.25]},
+    "nonfixed_max": 10,
+    "same_as_clean_bands": {"600": {"0.2": [0.91, 0.97], "0.3": [0.61, 0.72]}}
+  },
+  "seeds": [0, 1, 2]
+}
