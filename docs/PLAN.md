@@ -6,13 +6,15 @@
 
 ## 当前阶段
 
-**阶段 1（搭 HPC 底座）进行中。** Vector-HaSH 已原样跑通并记下基线（Fig. 2–3 的 scaffold 与 cue 回忆、`Grid_place_tuning`、`11Rooms` 的路径积分；见 `agent-lab/handoffs/2026-10-02_*`）。
+**阶段 1（搭 HPC 底座）已收尾（2026-10-03），下一步进入阶段 2。** Vector-HaSH 已原样跑通并记下基线（Fig. 2–3 的 scaffold 与 cue 回忆、`Grid_place_tuning`、`11Rooms` 的路径积分；见 `agent-lab/handoffs/2026-10-02_*`）。
 numpy 重写的最小 Vector-HaSH 已完成（`agent-lab/hpcpfc_lab/hpc/`，1D 环和 2D 同一套代码），用同样的随机数流逐 seed 复现了全部基线数字（`agent-lab/handoffs/2026-10-02_vhash-numpy-rewrite.md`）。
 T0 式的不训练检查（只检查 HPC 底座：路径积分 + cue 回忆接成一个流程，位置 → item、item → 位置）在 1D、2D 上通过（`agent-lab/handoffs/2026-10-02_t0-walk-recall.md`）。
 T0 里"每个接口条件能存能取"的部分等 PFC 接入后再做，那时把 T0 的定义整理进 `shared/`。
 aliasing（同一个 item 绑定到两个位置）的不训练检查已记录（`agent-lab/handoffs/2026-10-02_aliasing.md`）。
 路径积分噪声的四个候选已实现并比较（`agent-lab/handoffs/2026-10-02_pi-noise.md`），已定：默认精确，需要时加速度噪声（见 `decisions.md`）。
-下一步：CA1 比较层。具体做哪一步以用户的指令为准。
+CA1 比较层已实现（`agent-lab/hpcpfc_lab/ca1.py`，ŝ 线性），三个不训练的 sanity check 在 1D、2D 上通过（`agent-lab/handoffs/2026-10-03_ca1-check.md`）。
+为了尽快搭出雏形（读完文献后模型还会调整），阶段 1 到此收尾，更细的检查留到阶段 2 再看（见"待定的设计选择"）。
+下一步：阶段 2。具体做哪一步以用户的指令为准。
 
 ## 核心问题
 
@@ -32,7 +34,7 @@ PFC 对海马检索的控制是什么形式？三个候选，各对应一个已�
 | DG / CA3 | `h = ReLU(A g − θ)`；`A` 随机固定，`B` 在建 scaffold 时学好后固定 | Vector-HaSH | 已有 |
 | LEC：内容 | 就是 Vector-HaSH 的 sensory layer `s`；item 用固定的随机 ±1 向量（便于精确控制 aliasing）；`E = H S⁺`、`D = S H⁺` | Vector-HaSH | 已有 |
 | PFC → LEC 内容线索 | PFC 经低秩投影给出 `s̃`，之后走原有的 cue 回忆路径：`h0 = ReLU(E s̃)` → scaffold 纠错 → 读出 | Vector-HaSH 的通路 | 新：线索的来源是 PFC |
-| CA1 比较层 | 见下 | 借用 Chen et al. 2024 的原理 | **新** |
+| CA1 比较层 | 见下 | 借用 Chen et al. 2024 的原理 | **新**；已实现，sanity check 通过 |
 | LEC：时间 context | TCM，见下 | Howard & Kahana 2002；Hasselmo & Eichenbaum 2005 | **新**，只在 I-internal 里用（阶段 3） |
 | context 入口 | 见下 | — | **新**（阶段 3） |
 
@@ -44,7 +46,7 @@ PFC 对海马检索的控制是什么形式？三个候选，各对应一个已�
 ```text
 g_{t+1} = PI(g_t, v_t)          # 按速度更新 grid 地址
 h_{t+1} = ReLU(A g_{t+1} − θ)   # CA3：这个地址的索引
-ŝ_{t+1} = D h_{t+1}             # CA3 → CA1：记忆中这里应该是什么
+ŝ_{t+1} = D h_{t+1}             # CA3 → CA1：记忆中这里应该是什么（线性，不取 sign）
 e_{t+1} = x_{t+1} − ŝ_{t+1}     # x：经 EC3 直接到达 CA1 的输入
 CA1 输出 = [ŝ, e]               # 同时编码预测和误差（同 Chen 2024）
 → PFC：低秩读出 U Vᵀ [ŝ; e]，秩 r 要扫
@@ -57,6 +59,8 @@ CA1 输出 = [ŝ, e]               # 同时编码预测和误差（同 Chen 2024
 - 写论文时要说明：因为 CA3 是一次性绑定，这个模型不复现 Chen 的"CA3 学得慢、CA1 反应快"。
 - **sanity check**（不训练）：熟悉位置与新位置的误差分布能分开；path integration 加速度噪声后，`e ≠ 0` 的比例随时间（漂移的概率）增大；检索模式下到达目标时误差接近 0。
   item 是随机 ±1、没有空间平滑，所以 `e` 只表示位置偏没偏，不表示偏多远（构造使然）。
+  **已通过**（2026-10-03，1D、2D，见 `agent-lab/handoffs/2026-10-03_ca1-check.md`）。"新位置"指环境外、没绑定过的位置。
+  测得：只看 `e` 分不开"位置偏到环境内的邻居"和"新位置"（两者 `e` 都约为 2）；只看 `ŝ` 看不出位置偏了（`ŝ` 是邻居的干净 item）；`[ŝ, e]` 合起来能分开。
 - **对照**：去掉 CA1，让 PFC 直接拿到 `ŝ` 自己比较。
 
 ### 时间 context（TCM，只在 I-internal 里用）
@@ -124,6 +128,10 @@ rate RNN（GRU 或 vanilla），不用 DNC。先用监督训练。
 - aliasing 时内容 cue 指向多个地址，scaffold 纠错实际会怎样：**完全相同的 item 绑定到两个位置的情况已记录**（`agent-lab/handoffs/2026-10-02_aliasing.md`；结论由用户判断）。
   还没做：部分相同的 item（共享一部分 bit）、一个 item 绑定到三个以上位置、用路径积分或 context 消除歧义。
 - 路径积分的噪声模型：**已定**（2026-10-03，见 `decisions.md`）。默认精确；需要时用速度噪声 `velocity`。四个候选的比较见 `agent-lab/handoffs/2026-10-02_pi-noise.md`。
+- CA1 检索模式下，留到阶段 2 再看的三件事（2026-10-03 决定不在阶段 1 单独做，见 `agent-lab/handoffs/2026-10-03_ca1-check.md`）：
+  - 部分匹配：环境外、和目标共享 grid 模块的位置，`e` 偏低（1 个 seed 的探查：共享 2 个模块时最低 0.78），目标模糊时可能被误判为"到了"。2D 的周期 (3, 4, 5) 小，更容易出现。
+  - aliasing 的目标：同一个 item 绑在两个位置时，两处的 `e` 都是 0。
+  - 想象速度不准（`velocity` 噪声）时，想象的路径错过目标。
 - PFC 训练：先监督还是直接 RL（倾向先监督）。
 - 绑定的实现：沿用 Vector-HaSH 的 pseudo-inverse / Hebbian，还是其他。
 - 什么时候从 1D 上 2D（T1 的 shortcut 需要 2D）。
