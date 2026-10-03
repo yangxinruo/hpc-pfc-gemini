@@ -1,0 +1,27 @@
+{
+  "_doc": "CA1 comparison layer check without training on the 1D ring (hpcpfc_lab/ca1_check.py). T0's scaffold and items (configs/t0/ring1d.json, same seeds -> same W_pg, W_gp and the same random +-1 item at every grid position). Main environment: a 200-position track (L / Np = 0.5, as aliasing and pi_noise), encoded once with exact path integration. Check 1 sweeps the track length (L / Np = 0.25-2.5); check 2 uses the velocity noise model (docs/decisions.md, 2026-10-03); check 3 flips a fraction f of the goal item's bits.",
+  "hpc": {
+    "periods": [9, 16, 25],
+    "dim": 1,
+    "n_place": 400,
+    "conn_prob": 0.6,
+    "theta": 0.5,
+    "n_iter": 1,
+    "n_sensory": 3600,
+    "mask": "vhash"
+  },
+  "ca1": {
+    "env_size": 200,
+    "env_lower": [0],
+    "sweep_env_sizes": [100, 200, 400, 600, 1000],
+    "n_trials": 500,
+    "n_steps": 400,
+    "drift_q": [0.005, 0.01, 0.02, 0.05],
+    "checkpoints": [1, 10, 50, 100, 200, 400],
+    "n_goal_trials": 500,
+    "n_overshoot": 10,
+    "flip_fracs": [0.0, 0.1, 0.2, 0.3, 0.4, 0.45],
+    "e_zero_tol": 1e-10
+  },
+  "seeds": [0, 1, 2]
+}
