@@ -123,6 +123,9 @@ def test_outcome_fractions(small_run):
         assert sum(row[f"frac_{o}"] for o in OUTCOMES) == pytest.approx(1.0)
         assert row["independent_chimera_ref"] == pytest.approx(1 - 2.0 ** (1 - row["d"]))
         assert sum(b["n_pairs"] for b in row["by_distance"]) == row["n_pairs"]
+        assert sum(g["n_pairs"] for g in row["by_norm_diff"]) == row["n_pairs"]
+        lo = [g["norm_diff_lo"] for g in row["by_norm_diff"]]
+        assert lo == sorted(lo)
         d = row["d"]
         ok = arrays[f"d{d}/item_correct"]
         outcome = arrays[f"d{d}/outcome_iter{prm.n_iter_values[0]}"]

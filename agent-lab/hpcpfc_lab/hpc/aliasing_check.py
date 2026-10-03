@@ -50,6 +50,7 @@ class AliasingParams:
     max_pairs_per_d: pairs sampled per d, uniformly over all pairs with that d (all if fewer)
     distance_edges:  bin edges of the A-B ring / torus L1 distance, for the summary only
     n_iter_values:   scaffold iterations to compare; the first one is the reference
+    norm_groups:     equal-count groups of |(|p_A| - |p_B|)| for the summary by norm difference
     """
 
     env_size: int
@@ -58,6 +59,7 @@ class AliasingParams:
     max_pairs_per_d: int = 2000
     distance_edges: tuple[int, ...] = (1, 2, 10, 50, 200)
     n_iter_values: tuple[int, ...] = (1, 3)
+    norm_groups: int = 5
 
     def __post_init__(self):
         for name in ("env_lower", "d_values", "distance_edges", "n_iter_values"):
@@ -221,6 +223,15 @@ def run_aliasing(cfg: HPCConfig, prm: AliasingParams, rng: Rng) -> tuple[dict, d
                          **{f"frac_{o}": float(np.mean(ref[m] == k)) if m.any() else None
                             for k, o in enumerate(OUTCOMES)}})
         row["by_distance"] = bins
+        # Equal-count groups of the place-state norm difference, smallest first.
+        groups = []
+        if len(pairs) >= prm.norm_groups:
+            absdiff = np.abs(norm_a - norm_b)
+            for g in np.array_split(np.argsort(absdiff, kind="stable"), prm.norm_groups):
+                groups.append({"norm_diff_lo": float(absdiff[g].min()), "norm_diff_hi": float(absdiff[g].max()),
+                               "n_pairs": int(len(g)),
+                               **{f"frac_{o}": float(np.mean(ref[g] == k)) for k, o in enumerate(OUTCOMES)}})
+        row["by_norm_diff"] = groups
         summary["by_d"].append(row)
         arrays.update({f"d{d}/pairs": pairs, f"d{d}/distance": dist, f"d{d}/item_correct": item_ok,
                        f"d{d}/norm_a": norm_a, f"d{d}/norm_b": norm_b,

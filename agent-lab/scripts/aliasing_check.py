@@ -62,6 +62,16 @@ def format_report(per_seed: dict, checks: dict, cfg, prm) -> str:
     out.append("== by A-B distance")
     out.append(table(["d", "distance", "pairs"] + list(OUTCOMES), rows) + "\n")
 
+    rows = []
+    for rs in rows_d:
+        for j, g in enumerate(rs[0]["by_norm_diff"]):
+            gs = [r["by_norm_diff"][j] for r in rs]
+            rows.append([str(rs[0]["d"]), str(j + 1), stats([x["n_pairs"] for x in gs]),
+                         f"{np.mean([x['norm_diff_lo'] for x in gs]):.3g}-{np.mean([x['norm_diff_hi'] for x in gs]):.3g}"] +
+                        [stats([x[f"frac_{o}"] for x in gs]) for o in OUTCOMES])
+    out.append("== by place-state norm difference | |p_A| - |p_B| | (equal-count groups, 1 = most similar norms)")
+    out.append(table(["d", "group", "pairs", "norm diff"] + list(OUTCOMES), rows) + "\n")
+
     out.append("== construction checks")
     first = checks[seeds[0]]
     rows = []
