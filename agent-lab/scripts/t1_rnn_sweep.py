@@ -1,5 +1,8 @@
-"""Readback-rank sweep for T1's trained PFC: runs scripts/t1_rnn_train.py for every (readback, seed) in
-parallel subprocesses, each in its own run directory inside one sweep directory.
+"""Rank sweep for T1's trained PFC: runs a training script (--train-module: scripts.t1_rnn_train for the first
+form, scripts.t1_seek_train for variant 2) for every (rank, seed) in parallel subprocesses, each in its own run
+directory inside one sweep directory. --axis readback (default) sweeps the readback rank (--ranks, --readback-v);
+--axis content sweeps the content channel's rank (--content-ranks; variant 2 only), the rest from the config
+and --set.
 
 Run from agent-lab/ (long: start with nohup; the sweep can be resumed with --sweep-dir):
     nohup .venv/bin/python -m scripts.t1_rnn_sweep --config configs/t1_rnn/ring1d.json \\
@@ -7,11 +10,15 @@ Run from agent-lab/ (long: start with nohup; the sweep can be resumed with --swe
         > /dev/null 2>&1 &
     .venv/bin/python -m scripts.t1_rnn_sweep --sweep-dir <sweep dir>        # resume: skip finished runs,
                                                                            # continue unfinished ones
+    nohup .venv/bin/python -m scripts.t1_rnn_sweep --train-module scripts.t1_seek_train \
+        --config configs/t1_seek/ring1d.json --axis content --content-ranks 0 1 4 16 32 64 full \
+        --set pfc.readback_rank=8 --jobs 6 --threads 2 > /dev/null 2>&1 &
 
-Writes $HPC_PFC_RUNS/lab/<stamp>_t1_rnn_sweep_<config stem>/ with run_meta.json, sweep.json (the runs and
-their arguments), sweep.log, logs/<run>.log, and one run directory per (readback, seed):
-<readback>_s<seed>/ (readback: full, r<rank>_learned, r<rank>_random). "full" has no V, so it runs once
-per seed whatever --readback-v is. Figures: scripts/plot_t1_rnn.py --run-dirs <sweep dir>/*_s*/.
+Writes $HPC_PFC_RUNS/lab/<stamp>_<task>_sweep_<config stem>/ (task: t1_rnn or t1_seek) with run_meta.json,
+sweep.json (the runs and their arguments), sweep.log, logs/<run>.log, and one run directory per (rank, seed):
+<readback>_s<seed>/ (readback: full, r<rank>_learned, r<rank>_random; "full" has no V, so it runs once per seed
+whatever --readback-v is), or with --axis content <content>_s<seed>/ (content: c<rank>, cfull; c0 = no content
+channel). Figures: scripts/plot_t1_rnn.py / scripts/plot_t1_seek.py --run-dirs <sweep dir>/*_s*/.
 """
 
 from __future__ import annotations
@@ -29,6 +36,14 @@ from hpcpfc_lab.paths import new_run_dir, write_run_meta
 
 def plan_runs(args) -> list[dict]:
     runs = []
+    if args.axis == "content":
+        for c in args.content_ranks:
+            name = "cfull" if c == "full" else f"c{int(c)}"
+            for s in args.seeds:
+                sets = [f"pfc.content_rank={'null' if c == 'full' else int(c)}",
+                        f"train.torch_threads={args.threads}"] + list(args.set)
+                runs.append({"name": f"{name}_s{s}", "seed": s, "set": sets})
+        return runs
     for r in args.ranks:
         kinds = ["learned"] if r == "full" else args.readback_v
         for v in kinds:
@@ -40,12 +55,12 @@ def plan_runs(args) -> list[dict]:
     return runs
 
 
-def launch(sweep_dir: Path, run: dict, config: str, threads: int) -> subprocess.Popen:
+def launch(sweep_dir: Path, run: dict, config: str, threads: int, module: str) -> subprocess.Popen:
     rd = sweep_dir / run["name"]
     if rd.exists():
-        cmd = [sys.executable, "-m", "scripts.t1_rnn_train", "--resume", str(rd)]
+        cmd = [sys.executable, "-m", module, "--resume", str(rd)]
     else:
-        cmd = [sys.executable, "-m", "scripts.t1_rnn_train", "--config", config, "--seed", str(run["seed"]),
+        cmd = [sys.executable, "-m", module, "--config", config, "--seed", str(run["seed"]),
                "--run-dir", str(rd)]
         for s in run["set"]:
             cmd += ["--set", s]
@@ -59,6 +74,10 @@ def main():
     ap.add_argument("--config")
     ap.add_argument("--ranks", nargs="+", default=["1", "2", "4", "8", "16", "32", "64", "full"])
     ap.add_argument("--readback-v", nargs="+", default=["learned", "random"], choices=["learned", "random"])
+    ap.add_argument("--train-module", default="scripts.t1_rnn_train",
+                    choices=["scripts.t1_rnn_train", "scripts.t1_seek_train"])
+    ap.add_argument("--axis", default="readback", choices=["readback", "content"])
+    ap.add_argument("--content-ranks", nargs="+", default=["0", "1", "4", "16", "32", "64", "full"])
     ap.add_argument("--seeds", type=int, nargs="+", default=[0, 1, 2])
     ap.add_argument("--set", action="append", default=[], help="extra config overrides for every run")
     ap.add_argument("--jobs", type=int, default=6)
@@ -73,9 +92,10 @@ def main():
     else:
         if not args.config:
             ap.error("--config is required unless --sweep-dir is given")
-        sweep_dir = new_run_dir(args.tag or f"t1_rnn_sweep_{Path(args.config).stem}")
+        task = args.train_module.rsplit(".", 1)[-1].removesuffix("_train")
+        sweep_dir = new_run_dir(args.tag or f"{task}_sweep_{Path(args.config).stem}")
         spec = {"config": args.config, "jobs": args.jobs, "threads": args.threads, "runs": plan_runs(args),
-                "args": vars(args)}
+                "train_module": args.train_module, "args": vars(args)}
         (sweep_dir / "sweep.json").write_text(json.dumps(spec, indent=1))
         (sweep_dir / "logs").mkdir()
         write_run_meta(sweep_dir, config=spec, seed=args.seeds)
@@ -93,7 +113,8 @@ def main():
     while todo or running:
         while todo and len(running) < spec["jobs"]:
             run = todo.pop(0)
-            running[run["name"]] = launch(sweep_dir, run, spec["config"], spec["threads"])
+            running[run["name"]] = launch(sweep_dir, run, spec["config"], spec["threads"],
+                                          spec.get("train_module", "scripts.t1_rnn_train"))
             say(f"start {run['name']}")
         time.sleep(5)
         for name, p in list(running.items()):
