@@ -13,8 +13,9 @@ from hpcpfc_lab.hpc.pi_noise import NoiseModel
 from hpcpfc_lab.interface import Command, HPCLoop
 from hpcpfc_lab.pfc.bridge import HPCBatch, action_moves, ca1_tensor, move_index, stay_action
 from hpcpfc_lab.pfc.rnn import PFCParams, PFCRNN, SplitCell
-from hpcpfc_lab.t1_rnn import (ScriptedT1, apply_overrides, build_world, config_from_raw, eval_batch, evaluate,
-                               load_t1_rnn_config, make_batch, make_model, rollout, train, trial_metrics)
+from hpcpfc_lab.t1_rnn import (ScriptedT1, TrainParams, apply_overrides, build_world, config_from_raw, eval_batch,
+                               evaluate, load_t1_rnn_config, make_batch, make_model, readback_lr, rollout, train,
+                               trial_metrics)
 from hpcpfc_lab.t1_rnn_check import bridge_check, evaluate_checks
 from hpcpfc_lab.t1_task import sample_placements
 
@@ -254,6 +255,22 @@ def test_shipped_configs_load():
         conf, _ = load_t1_rnn_config(path)
         assert conf.horizon == max(conf.test_k)
         assert conf.task.n_items >= conf.t1.box(conf.hpc.dim).n_positions
+        assert conf.lr_readback == pytest.approx(1e-4)          # the tested value, from the fan-in rule
+
+
+def test_readback_lr_rule():
+    assert readback_lr(TrainParams(lr=1e-3), 7200) == 1e-3
+    assert readback_lr(TrainParams(lr=1e-3, lr_readback_fan_in=720), 7200) == pytest.approx(1e-4)
+    assert readback_lr(TrainParams(lr=1e-3, lr_readback_fan_in=720), 3600) == pytest.approx(2e-4)
+    assert readback_lr(TrainParams(lr=1e-3, lr_readback=5e-5, lr_readback_fan_in=720), 7200) == 5e-5
+
+
+def test_optimizer_uses_readback_lr(tmp_path):
+    w = build_world(config_from_raw(_raw(1, pfc={"readback_rank": 3}, train={"n_steps": 1, "lr_readback_fan_in": 60})), 0)
+    train(w, tmp_path, log=lambda s: None)
+    opt = torch.load(tmp_path / "checkpoint.pt", weights_only=False)["opt"]
+    lrs = sorted(g["lr"] for g in opt["param_groups"])
+    assert lrs == pytest.approx([1e-3 * 60 / 600, 1e-3])          # fan-in 2 Ns = 600
 
 
 def test_overrides_and_validation():

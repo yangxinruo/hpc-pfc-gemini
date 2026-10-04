@@ -196,7 +196,7 @@ def _family(s: dict) -> str:
     if rank != math.inf and v == "random":
         return "random V"
     tr = s["config"]["train"]
-    lr_rb = tr.get("lr_readback") or tr.get("lr_readback_v")
+    lr_rb = s["config"].get("resolved", {}).get("lr_readback") or tr.get("lr_readback") or tr.get("lr_readback_v")
     return "learned V" if not lr_rb or lr_rb == tr["lr"] else f"learned V, readback lr {lr_rb:g}"
 
 

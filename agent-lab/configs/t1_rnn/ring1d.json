@@ -1,5 +1,5 @@
 {
-  "_doc": "T1 first form ('from where you are, go k steps in direction d; what is there?') with a trained PFC (hpcpfc_lab/t1_rnn.py), on the 1D ring. Scaffold settings as configs/t1/ring1d.json. Item vocabulary of K = 256 random +-1 patterns; each environment places 200 distinct items at random on the 200-position track (L / Np = 0.5); a fresh placement for every training trial, separate placements for validation and test. k = 1..16, horizon 16 steps (d for k steps, then stay). PFC: GRU, H = 128, full readback (pfc.readback_rank null) unless overridden; cue = one-hot d and k / k_scale. Supervised, teacher forcing; evaluation closed loop (docs/decisions.md, 2026-10-03).",
+  "_doc": "T1 first form ('from where you are, go k steps in direction d; what is there?') with a trained PFC (hpcpfc_lab/t1_rnn.py), on the 1D ring. Scaffold settings as configs/t1/ring1d.json. Item vocabulary of K = 256 random +-1 patterns; each environment places 200 distinct items at random on the 200-position track (L / Np = 0.5); a fresh placement for every training trial, separate placements for validation and test. k = 1..16, horizon 16 steps (d for k steps, then stay). PFC: GRU, H = 128, full readback (pfc.readback_rank null) unless overridden; cue = one-hot d and k / k_scale. Supervised, teacher forcing; the weights on the CA1 output (fan-in 2 Ns = 7200) learn at lr * 720 / 7200 = 1e-4, the rest at 1e-3; evaluation closed loop (docs/decisions.md, 2026-10-03).",
   "hpc": {
     "periods": [9, 16, 25],
     "dim": 1,
@@ -38,6 +38,8 @@
     "n_steps": 5000,
     "n_per_k": 16,
     "lr": 0.001,
+    "lr_readback": null,
+    "lr_readback_fan_in": 720,
     "grad_clip": 1.0,
     "answer_weight": 1.0,
     "eval_every": 250,

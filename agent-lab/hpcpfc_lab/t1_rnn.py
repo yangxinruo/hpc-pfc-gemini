@@ -83,15 +83,24 @@ class SplitParams:
 
 @dataclass(frozen=True)
 class TrainParams:
-    """n_per_k: training trials per k in a batch; lr_readback: learning rate of the weights acting on the
-    CA1 output directly (PFCRNN.readback_params: a learned V, or the cell's input weights on z with the
-    full readback; None: lr); eval_every / checkpoint_every: in optimizer steps; n_val_per_k: validation
-    trials per k; torch_threads: torch.set_num_threads."""
+    """n_per_k: training trials per k in a batch; eval_every / checkpoint_every: in optimizer steps;
+    n_val_per_k: validation trials per k; torch_threads: torch.set_num_threads.
+
+    Learning rate of the weights acting on the CA1 output directly (PFCRNN.readback_params: a learned V,
+    or the cell's input weights on z with the full readback; their fan-in is 2 Ns), see readback_lr:
+        lr_readback          an explicit value; overrides the rule
+        lr_readback_fan_in   the rule lr * lr_readback_fan_in / fan_in (docs/decisions.md, 2026-10-03):
+                             with Adam every weight moves by about lr per step, so a step changes the
+                             input drive by about lr * fan_in; the rule makes these weights move like
+                             weights of fan-in lr_readback_fan_in
+        both None            lr, like every other weight
+    """
 
     n_steps: int = 5000
     n_per_k: int = 16
     lr: float = 1e-3
     lr_readback: float | None = None
+    lr_readback_fan_in: float | None = None
     grad_clip: float = 1.0
     answer_weight: float = 1.0
     eval_every: int = 250
@@ -142,11 +151,25 @@ class T1RNNConfig:
         return float(self.task.k_scale or max(self.train_k))
 
     @property
+    def lr_readback(self) -> float:
+        """Learning rate of the weights acting on the CA1 output (fan-in 2 Ns), see TrainParams."""
+        return readback_lr(self.train, 2 * self.hpc.n_sensory)
+
+    @property
     def horizon(self) -> int:
         h = self.task.horizon or max(self.train_k + self.test_k)
         if h < max(self.train_k + self.test_k):
             raise ValueError(f"horizon {h} is shorter than the largest k")
         return int(h)
+
+
+def readback_lr(tp: TrainParams, fan_in: int) -> float:
+    """lr_readback if given, else lr * lr_readback_fan_in / fan_in if given, else lr."""
+    if tp.lr_readback is not None:
+        return float(tp.lr_readback)
+    if tp.lr_readback_fan_in is not None:
+        return tp.lr * tp.lr_readback_fan_in / fan_in
+    return tp.lr
 
 
 SECTIONS = {"hpc": None, "t1": T1Params, "task": TaskParams, "pfc": PFCParams, "split": SplitParams,
@@ -473,7 +496,7 @@ def train(world: World, run_dir: Path, log=print) -> PFCRNN:
     model = make_model(world, conf.pfc)
     rb = model.readback_params()
     rest = [p for p in model.parameters() if p.requires_grad and all(p is not q for q in rb)]
-    groups = [{"params": rest}] + ([{"params": rb, "lr": tp.lr_readback or tp.lr}] if rb else [])
+    groups = [{"params": rest}] + ([{"params": rb, "lr": readback_lr(tp, model.n_ca1)}] if rb else [])
     opt = torch.optim.Adam(groups, lr=tp.lr)
     rng = world.rng("train")
     pool = None
@@ -565,5 +588,5 @@ def config_dict(conf: T1RNNConfig) -> dict:
     d = {sec: asdict(getattr(conf, sec)) for sec in SECTIONS}
     d["seeds"] = list(conf.seeds)
     d["resolved"] = {"train_k": list(conf.train_k), "test_k": list(conf.test_k), "k_scale": conf.k_scale,
-                     "horizon": conf.horizon}
+                     "horizon": conf.horizon, "lr_readback": conf.lr_readback}
     return d
