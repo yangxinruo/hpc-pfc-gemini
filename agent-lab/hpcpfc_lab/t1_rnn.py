@@ -50,7 +50,9 @@ from hpcpfc_lab.pfc.rnn import PFCParams, PFCRNN
 from hpcpfc_lab.t1_handset_check import p_zero_displacement
 from hpcpfc_lab.t1_task import T1Params, T1Queries, sample_placements, sample_queries
 
-STREAMS = ("train", "val", "test", "noise", "torch")
+# "check": draws of no-training checks (t1_seek_check); adding it left the other streams unchanged
+# (SeedSequence.spawn gives child i the same seed whatever the number of children).
+STREAMS = ("train", "val", "test", "noise", "torch", "check")
 
 
 # --- configuration -------------------------------------------------------------------------------
@@ -180,13 +182,13 @@ def _strip(d: dict) -> dict:
     return {k: v for k, v in d.items() if not k.startswith("_")}
 
 
-def apply_overrides(raw: dict, overrides: list[str]) -> dict:
+def apply_overrides(raw: dict, overrides: list[str], sections: dict = SECTIONS) -> dict:
     """Apply "section.key=value" overrides (value parsed as JSON, else a string) to a raw config."""
     raw = json.loads(json.dumps(raw))
     for item in overrides or []:
         key, _, value = item.partition("=")
         sec, _, name = key.partition(".")
-        if not name or sec not in SECTIONS:
+        if not name or sec not in sections:
             raise ValueError(f"override must be section.key=value with a known section, got {item!r}")
         try:
             val = json.loads(value)
@@ -196,15 +198,19 @@ def apply_overrides(raw: dict, overrides: list[str]) -> dict:
     return raw
 
 
-def config_from_raw(raw: dict, source: str = "config") -> T1RNNConfig:
-    unknown = {k for k in raw if not k.startswith("_")} - set(SECTIONS) - {"seeds"}
+def config_from_raw(raw: dict, source: str = "config", sections: dict = SECTIONS,
+                    config_cls: type = None) -> T1RNNConfig:
+    """Build the config from raw JSON data; sections / config_cls: those of another task built on this one
+    (t1_seek)."""
+    config_cls = config_cls or T1RNNConfig
+    unknown = {k for k in raw if not k.startswith("_")} - set(sections) - {"seeds"}
     if unknown:
         raise ValueError(f"unknown top-level keys in {source}: {sorted(unknown)}")
     cfg = config_from_dict(raw["hpc"], source=f"{source}: hpc")
     if cfg.n_sensory is None:
         raise ValueError(f"{source}: hpc.n_sensory is required")
     parts = {}
-    for sec, cls in SECTIONS.items():
+    for sec, cls in sections.items():
         if cls is None or sec not in raw:
             continue
         d = _strip(raw[sec])
@@ -212,7 +218,7 @@ def config_from_raw(raw: dict, source: str = "config") -> T1RNNConfig:
         if bad:
             raise ValueError(f"unknown keys in {source}: {sec}: {sorted(bad)}")
         parts[sec] = cls(**d)
-    conf = T1RNNConfig(hpc=cfg, seeds=tuple(int(s) for s in raw.get("seeds", [0])), **parts)
+    conf = config_cls(hpc=cfg, seeds=tuple(int(s) for s in raw.get("seeds", [0])), **parts)
     if conf.task.n_items < conf.t1.box(cfg.dim).n_positions:
         raise ValueError("the vocabulary must have at least as many items as the room has positions")
     conf.horizon  # validates
@@ -583,9 +589,9 @@ def evaluate(policy, world: World, record_k: int | None = None) -> tuple[dict, d
     return summary, arrays
 
 
-def config_dict(conf: T1RNNConfig) -> dict:
+def config_dict(conf: T1RNNConfig, sections: dict = SECTIONS) -> dict:
     """The resolved configuration (defaults filled in) as plain JSON data."""
-    d = {sec: asdict(getattr(conf, sec)) for sec in SECTIONS}
+    d = {sec: asdict(getattr(conf, sec)) for sec in sections}
     d["seeds"] = list(conf.seeds)
     d["resolved"] = {"train_k": list(conf.train_k), "test_k": list(conf.test_k), "k_scale": conf.k_scale,
                      "horizon": conf.horizon, "lr_readback": conf.lr_readback}

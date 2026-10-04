@@ -1,0 +1,122 @@
+{
+  "_doc": "T1 second form, variant 2 ('from here, going in d, after how many steps is X?') with a trained PFC (hpcpfc_lab/t1_seek.py), on the 2D torus. World as configs/t1_rnn/torus2d.json (same seeds -> same scaffold and vocabulary): K = 256 items, each environment places distinct items on a 14 x 14 room (snake route, L / Np = 0.49); a fresh placement for every training trial, separate placements for validation and test. k = 1..13, horizon k_max + seek.extra_steps = 17. Cue: one-hot d and one-hot X over the vocabulary; variant 2A (pfc.content_source 'state': X goes into the cell, the content channel reads the RNN state); variant 2B: pfc.content_source 'goal'. Content channel s~ (pfc.content_rank; null = full, 0 = none) placed in LEC as CA1's target with every walk command; supervised with X's pattern, detached in the readback (seek.content_detach). Stop = the 'stay' action; answer = moves before the first stay. Absent goals (vocabulary items not in the environment) in training and test, n_per_k of them; correct = never stop. Training as the first form: GRU H = 128, teacher forcing, Adam lr 1e-3, weights on the CA1 output at lr * 720 / fan_in (docs/decisions.md, 2026-10-03, 2026-10-04).",
+  "hpc": {
+    "periods": [
+      3,
+      4,
+      5
+    ],
+    "dim": 2,
+    "n_place": 400,
+    "conn_prob": 0.6,
+    "theta": 0.5,
+    "n_iter": 1,
+    "n_sensory": 3600,
+    "mask": "vhash"
+  },
+  "t1": {
+    "_doc": "room and test queries: n_per_k present-goal test queries per k (plus n_per_k absent-goal ones)",
+    "env_size": 14,
+    "env_lower": [
+      0
+    ],
+    "k_values": [
+      1,
+      2,
+      3,
+      4,
+      5,
+      6,
+      7,
+      8,
+      9,
+      10,
+      11,
+      12,
+      13
+    ],
+    "n_per_k": 200
+  },
+  "task": {
+    "n_items": 256,
+    "horizon": null
+  },
+  "seek": {
+    "extra_steps": 4,
+    "absent": true,
+    "content_weight": 1.0,
+    "content_detach": true
+  },
+  "pfc": {
+    "cell": "gru",
+    "hidden": 128,
+    "readback_rank": null,
+    "readback_v": "learned",
+    "content_rank": null,
+    "content_source": "state"
+  },
+  "split": {
+    "train_k": null,
+    "n_train_envs": null,
+    "n_val_envs": 50,
+    "n_test_envs": 200
+  },
+  "train": {
+    "n_steps": 5000,
+    "n_per_k": 20,
+    "lr": 0.001,
+    "lr_readback": null,
+    "lr_readback_fan_in": 720,
+    "grad_clip": 1.0,
+    "answer_weight": 1.0,
+    "eval_every": 250,
+    "checkpoint_every": 500,
+    "n_val_per_k": 32,
+    "torch_threads": 4
+  },
+  "eval": {
+    "velocity_q": [
+      0.005,
+      0.01,
+      0.02,
+      0.05
+    ]
+  },
+  "check": {
+    "_doc": "no-training check (t1_seek_check): scripted HandsetT1Seek rule through the training rollout",
+    "n_envs": 20,
+    "tol": 1e-09,
+    "tol32": 0.0001,
+    "theta": 1.0,
+    "ranks": [
+      1,
+      2,
+      4,
+      8,
+      16,
+      32,
+      64,
+      128
+    ],
+    "content_ranks": [
+      1,
+      4,
+      16,
+      32,
+      64,
+      128,
+      256
+    ],
+    "velocity_q": [
+      0.005,
+      0.01,
+      0.02,
+      0.05
+    ]
+  },
+  "seeds": [
+    0,
+    1,
+    2
+  ]
+}

@@ -12,8 +12,13 @@ matrix of place states P, (Np, L)) with its own placement of vocabulary items S_
     s_hat(g) = W_sp ReLU(W_pg g - theta) = S_env c(g),    c(g) = P^+ ReLU(W_pg g - theta)   (L,)
 so P^+ is computed once per room and an environment is only its (L,) vocabulary ids. This is the
 arithmetic of interface.HPCLoop on EpisodeMemory.encode_walk, not an approximation (the tests compare
-the two). Only the CA1 prediction path is implemented; LEC -> CA3 pattern completion
-(interface.Command.complete, which needs W_ps = P S_env^+) is not, yet.
+the two).
+
+LEC content as CA1's comparison target (T1 second form, variant 2): x reaches CA1 and e = x - s_hat.
+HPCBatch.ca1_output(lec) does it in numpy; ca1_z does the same subtraction in torch, for content x placed
+by a torch PFC (so that x can carry gradients; CA1's comparison is linear and does not move MEC, so
+nothing else of HPC has to be differentiable). LEC -> CA3 pattern completion (interface.Command.complete,
+which needs W_ps = P S_env^+) is not implemented here yet.
 
 Actions: index a < n_moves is unit_moves(dim)[a] (1D: +1, -1; 2D: +x, -x, +y, -y); the last index
 is "stay" (v = 0).
@@ -59,6 +64,16 @@ def move_index(direction, dim: int) -> np.ndarray:
 def ca1_tensor(out: np.ndarray, device: torch.device | str = "cpu") -> torch.Tensor:
     """CA1 output (2 Ns, n) -> the PFC's input tensor (n, 2 Ns), float32."""
     return torch.from_numpy(np.ascontiguousarray(out.T, dtype=np.float32)).to(device)
+
+
+def ca1_z(s_hat: np.ndarray, lec: torch.Tensor | None = None) -> torch.Tensor:
+    """CA1 output [s_hat; x - s_hat] as the PFC's input (n, 2 Ns), float32. s_hat (Ns, n) from
+    HPCBatch; lec (n, Ns) the content x placed in LEC by PFC (None: x = 0, e = -s_hat). Equals
+    ca1_tensor(HPCBatch.ca1_output(lec)) up to float32 rounding; gradients flow into lec."""
+    s = torch.from_numpy(np.ascontiguousarray(s_hat.T, dtype=np.float32))
+    if lec is not None:
+        s = s.to(lec.device)
+    return torch.cat([s, -s if lec is None else lec - s], dim=1)
 
 
 @dataclass
