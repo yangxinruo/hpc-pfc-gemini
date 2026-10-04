@@ -12,12 +12,12 @@ With one run directory (figures go to <run dir>/figures/):
                           closed-loop accuracy vs k next to P(net extra moves = 0) (dashed, the hand-set
                           prediction); (d) closed-loop walks: displacement along d vs step for a few trials per k
 With several run directories (a sweep; figures go to --out, default <first run dir>/../figures/):
-    t1_rnn_rank.png       by readback rank (x; "full" at the right), mean over seeds (bars = sd), learned V
-                          (solid) vs fixed random V (dashed), one colour per room (1D / 2D): (a) closed-loop
-                          accuracy; (b) accuracy when the walk ended at the destination (reading the item);
-                          (c) share of walks that ended at the destination (counting)
-    t1_rnn_curves.png     validation closed-loop accuracy vs step, mean over seeds, one line per rank
-                          (light to dark = low to high rank, full in orange); learned V | random V
+    t1_rnn_rank.png       by readback rank (x; "full" at the right), mean over seeds (bars = sd), one row per
+                          room: closed-loop accuracy; accuracy when the walk ended at the destination (reading
+                          the item); share of walks that ended at the destination (counting). Series: learned V,
+                          learned V with its own readback learning rate (train.lr_readback), fixed random V
+    t1_rnn_curves.png     validation closed-loop accuracy vs step, mean over seeds, one line per rank (light to
+                          dark = low to high rank, full in orange); rows: rooms, columns: the series above
 """
 
 from __future__ import annotations
@@ -50,8 +50,9 @@ def cond(summary: dict, name: str) -> dict:
 
 
 def legend(ax, **kw):
-    leg = ax.legend(frameon=False, fontsize=7.5, labelcolor=TEXT, **kw)
-    return leg
+    if not ax.get_legend_handles_labels()[0]:
+        return None
+    return ax.legend(frameon=False, fontsize=7.5, labelcolor=TEXT, **kw)
 
 
 # --- one run -------------------------------------------------------------------------------------
@@ -189,66 +190,86 @@ def _rank_of(s: dict) -> tuple[float, str]:
     return (math.inf if r is None else r), s["config"]["pfc"]["readback_v"]
 
 
+def _family(s: dict) -> str:
+    """Series of a run: "random V", or "learned V" with the readback learning rate when it differs from lr."""
+    rank, v = _rank_of(s)
+    if rank != math.inf and v == "random":
+        return "random V"
+    tr = s["config"]["train"]
+    lr_rb = tr.get("lr_readback") or tr.get("lr_readback_v")
+    return "learned V" if not lr_rb or lr_rb == tr["lr"] else f"learned V, readback lr {lr_rb:g}"
+
+
+FAMILY_STYLE = {"learned V": (BLUE, "-"), "random V": (AQUA, "--")}
+
+
+def _family_style(fam: str):
+    return FAMILY_STYLE.get(fam, (ORANGE, "-"))
+
+
 def plot_rank(runs: list[dict], out: Path):
-    groups = defaultdict(list)                          # (dim, vkind, rank) -> summaries
+    """Rows: rooms (1D, 2D); columns: closed-loop accuracy, accuracy | walk ended at destination, walk ended
+    at destination. Series: learned V (lr), learned V (readback lr), random V; full readback as a square."""
+    groups = defaultdict(list)                          # (dim, family, rank) -> summaries
     for run in runs:
         s = run["summary"]
-        rank, vkind = _rank_of(s)
-        groups[(s["config"]["hpc"]["dim"], "learned" if rank == math.inf else vkind, rank)].append(s)
+        groups[(s["config"]["hpc"]["dim"], _family(s), _rank_of(s)[0])].append(s)
+    dims = sorted({k[0] for k in groups})
+    fams = sorted({k[1] for k in groups}, key=lambda f: (f != "learned V", f == "random V", f))
     finite = sorted({k[2] for k in groups if k[2] != math.inf})
     xpos = {r: i for i, r in enumerate(finite)}
     xpos[math.inf] = len(finite) + 0.5
-    dim_color = {1: BLUE, 2: ORANGE}
-    metrics = [("acc", "(a) closed-loop accuracy"), ("acc_given_addr_ok", "(b) accuracy | walk ended at destination"),
-               ("addr_ok", "(c) walk ended at destination")]
-    fig, axes = plt.subplots(1, 3, figsize=(15, 3.9))
-    for ax, (key, ttl) in zip(axes, metrics):
-        style(ax)
-        for dim in sorted({k[0] for k in groups}):
-            for vkind, ls in (("learned", "-"), ("random", "--")):
-                ranks = sorted(r for (d, v, r) in groups if d == dim and v == vkind)
+    metrics = [("acc", "closed-loop accuracy"), ("acc_given_addr_ok", "accuracy | walk ended at destination"),
+               ("addr_ok", "walk ended at destination")]
+    fig, axes = plt.subplots(len(dims), 3, figsize=(15, 3.9 * len(dims)), squeeze=False)
+    for row, dim in zip(axes, dims):
+        for j, (ax, (key, ttl)) in enumerate(zip(row, metrics)):
+            style(ax)
+            for f_i, fam in enumerate(fams):
+                color, ls = _family_style(fam)
+                ranks = sorted(r for (d, f, r) in groups if d == dim and f == fam)
                 if not ranks:
                     continue
-                vals = [[cond(s, "closed")["overall"][key] or 0.0 for s in groups[(dim, vkind, r)]] for r in ranks]
+                vals = [[cond(s, "closed")["overall"][key] or 0.0 for s in groups[(dim, fam, r)]] for r in ranks]
                 m, sd = np.array([np.mean(v) for v in vals]), np.array([np.std(v) for v in vals])
-                x = [xpos[r] for r in ranks]
+                dx = 0.08 * (f_i - (len(fams) - 1) / 2)
                 fin = [i for i, r in enumerate(ranks) if r != math.inf]
-                ax.errorbar([x[i] for i in fin], m[fin], yerr=sd[fin], color=dim_color[dim], ls=ls, lw=2, marker="o",
-                            ms=4, capsize=2, label=f"{dim}D, {vkind} V")
+                ax.errorbar([xpos[ranks[i]] + dx for i in fin], m[fin], yerr=sd[fin], color=color, ls=ls, lw=2,
+                            marker="o", ms=4, capsize=2, label=fam)
                 if math.inf in ranks:
                     i = ranks.index(math.inf)
-                    ax.errorbar([x[i]], [m[i]], yerr=[sd[i]], color=dim_color[dim], marker="s", ms=6, capsize=2,
-                                ls="none")
-        ax.set_xticks(list(xpos.values()), [str(r) for r in finite] + ["full"])
-        ax.set_ylim(-0.03, 1.05)
-        ax.set_xlabel("readback rank r")
-        ax.set_ylabel(key.replace("_", " "))
-        axis_labels(ax)
-        title(ax, ttl)
-    legend(axes[0], loc="lower right")
+                    ax.errorbar([xpos[math.inf] + dx], [m[i]], yerr=[sd[i]], color=color, marker="s", ms=6,
+                                capsize=2, ls="none")
+            ax.set_xticks(list(xpos.values()), [str(r) for r in finite] + ["full"])
+            ax.set_ylim(-0.03, 1.05)
+            ax.set_xlabel("readback rank r")
+            ax.set_ylabel(key.replace("_", " "))
+            axis_labels(ax)
+            title(ax, f"({'abcdef'[3 * dims.index(dim) + j]}) {dim}D: {ttl}")
+        legend(row[0], loc="lower right")
     fig.tight_layout()
     fig.savefig(out / "t1_rnn_rank.png", dpi=150, facecolor="white")
     plt.close(fig)
 
 
 def plot_curves(runs: list[dict], out: Path):
-    """Validation closed-loop accuracy vs step, mean over seeds; one row per room, learned V | random V."""
+    """Validation closed-loop accuracy vs step, mean over seeds; rows: rooms, columns: series (as plot_rank)."""
     dims = sorted({r["summary"]["config"]["hpc"]["dim"] for r in runs})
-    fig, axes = plt.subplots(len(dims), 2, figsize=(12, 3.8 * len(dims)), squeeze=False)
+    fams = sorted({_family(r["summary"]) for r in runs}, key=lambda f: (f != "learned V", f == "random V", f))
+    fig, axes = plt.subplots(len(dims), len(fams), figsize=(6 * len(fams), 3.8 * len(dims)), squeeze=False)
     ranks = sorted({_rank_of(r["summary"])[0] for r in runs} - {math.inf})
     ramp = np.linspace(0, len(BLUE_RAMP) - 1, len(ranks)).round().astype(int)
     color = {r: BLUE_RAMP[i] for r, i in zip(ranks, ramp)}
     color[math.inf] = ORANGE
     for row, dim in zip(axes, dims):
-        for ax, vkind in zip(row, ("learned", "random")):
+        for ax, fam in zip(row, fams):
             style(ax)
             curves = defaultdict(list)
             for run in runs:
                 s = run["summary"]
-                rank, v = _rank_of(s)
-                if s["config"]["hpc"]["dim"] != dim or (rank != math.inf and v != vkind):
+                if s["config"]["hpc"]["dim"] != dim or _family(s) != fam:
                     continue
-                curves[rank].append(([e["step"] for e in run["log"]], [e["val"]["closed"]["acc"] for e in run["log"]]))
+                curves[_rank_of(s)[0]].append(([e["step"] for e in run["log"]], [e["val"]["closed"]["acc"] for e in run["log"]]))
             for rank in sorted(curves):
                 steps = curves[rank][0][0]
                 m = np.mean([c[1] for c in curves[rank]], axis=0)
@@ -258,7 +279,7 @@ def plot_curves(runs: list[dict], out: Path):
             ax.set_ylabel("validation accuracy, closed loop")
             axis_labels(ax)
             legend(ax, loc="lower right", ncol=2)
-            title(ax, f"{dim}D, {vkind} V (mean over seeds); full readback in orange")
+            title(ax, f"{dim}D, {fam} (mean over seeds)")
     fig.tight_layout()
     fig.savefig(out / "t1_rnn_curves.png", dpi=150, facecolor="white")
     plt.close(fig)
