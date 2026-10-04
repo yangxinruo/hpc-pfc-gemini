@@ -12,7 +12,7 @@ import torch
 from hpcpfc_lab.hpc.pi_noise import NoiseModel
 from hpcpfc_lab.interface import Command, HPCLoop
 from hpcpfc_lab.pfc.bridge import HPCBatch, action_moves, ca1_tensor, move_index, stay_action
-from hpcpfc_lab.pfc.rnn import PFCParams, PFCRNN
+from hpcpfc_lab.pfc.rnn import PFCParams, PFCRNN, SplitCell
 from hpcpfc_lab.t1_rnn import (ScriptedT1, apply_overrides, build_world, config_from_raw, eval_batch, evaluate,
                                load_t1_rnn_config, make_batch, make_model, rollout, train, trial_metrics)
 from hpcpfc_lab.t1_rnn_check import bridge_check, evaluate_checks
@@ -161,8 +161,44 @@ def test_readback_init_gain_scales_only_readback_columns():
     a = PFCRNN(PFCParams("gru", 8, None, "learned", 1.0), n_cue=3, n_ca1=20, n_actions=3, n_answers=7)
     torch.manual_seed(0)
     b = PFCRNN(PFCParams("gru", 8, None, "learned", 0.1), n_cue=3, n_ca1=20, n_actions=3, n_answers=7)
-    assert torch.equal(a.cell.weight_ih[:, :3], b.cell.weight_ih[:, :3])
-    assert torch.allclose(0.1 * a.cell.weight_ih[:, 3:], b.cell.weight_ih[:, 3:])
+    assert torch.equal(a.cell.w_cue, b.cell.w_cue)
+    assert torch.allclose(0.1 * a.cell.w_rb, b.cell.w_rb)
+
+
+@pytest.mark.parametrize("kind", ["gru", "vanilla"])
+def test_split_cell_equals_torch_cell(kind):
+    torch.manual_seed(1)
+    ref = torch.nn.GRUCell(9, 6) if kind == "gru" else torch.nn.RNNCell(9, 6, nonlinearity="tanh")
+    cell = SplitCell(kind, 3, 6, 6)
+    cell.load_torch_cell(ref.weight_ih, ref.weight_hh, ref.bias_ih, ref.bias_hh)
+    cue, rb, h = torch.randn(5, 3), torch.randn(5, 6), torch.randn(5, 6)
+    assert torch.allclose(cell(cue, rb, h), ref(torch.cat([cue, rb], dim=1), h), atol=1e-6)
+
+
+@pytest.mark.parametrize("rank,vkind,n_rb_params", [(None, "learned", 1), (3, "learned", 1), (3, "random", 0)])
+def test_readback_params_and_lr_group(rank, vkind, n_rb_params):
+    torch.manual_seed(0)
+    m = PFCRNN(PFCParams("gru", 8, rank, vkind), n_cue=3, n_ca1=20, n_actions=3, n_answers=7)
+    rb = m.readback_params()
+    assert len(rb) == n_rb_params
+    if rank is None:
+        assert rb[0] is m.cell.w_rb and rb[0].shape == (24, 20)
+    elif vkind == "learned":
+        assert rb[0] is m.V
+
+
+def test_old_checkpoint_layout_loads():
+    """A state dict of the earlier layout (torch cell: cell.weight_ih, ...) loads into the split cell."""
+    torch.manual_seed(0)
+    m = PFCRNN(PFCParams("gru", 8, 3, "learned"), n_cue=3, n_ca1=20, n_actions=3, n_answers=7)
+    sd = m.state_dict()
+    old = {k: v for k, v in sd.items() if not k.startswith("cell.")}
+    old["cell.weight_ih"] = torch.cat([sd["cell.w_cue"], sd["cell.w_rb"]], dim=1)
+    old.update({"cell.weight_hh": sd["cell.w_hh"], "cell.bias_ih": sd["cell.b_ih"], "cell.bias_hh": sd["cell.b_hh"]})
+    m2 = PFCRNN(PFCParams("gru", 8, 3, "learned"), n_cue=3, n_ca1=20, n_actions=3, n_answers=7)
+    m2.load_state_dict(old)
+    for k, v in sd.items():
+        assert torch.equal(m2.state_dict()[k], v), k
 
 
 def test_rollout_modes(world):

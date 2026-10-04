@@ -17,6 +17,10 @@ Initialisation: V ~ N(0, 1 / (2 Ns)) as interface.Readback.random, so each compo
 unit variance for a +-1 pattern; the cell's input weights ~ N(0, 1 / n_inputs), so the input drive
 starts at unit variance in every condition (full included); readback_init_gain scales the weights on
 the readback part. Everything else: torch defaults.
+
+The cell's input weights are two parameters, on the cue (w_cue) and on the readback (w_rb), so that
+the weights acting on the 2 Ns-dimensional CA1 output directly (readback_params: V when learned, or
+w_rb with the full readback) can get their own learning rate (t1_rnn.TrainParams.lr_readback).
 """
 
 from __future__ import annotations
@@ -24,6 +28,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 import torch
+import torch.nn.functional as F
 from torch import nn
 
 CELLS = ("gru", "vanilla")
@@ -55,6 +60,52 @@ class PFCParams:
         return "full" if self.readback_rank is None else f"r{self.readback_rank}_{self.readback_v}"
 
 
+class SplitCell(nn.Module):
+    """GRU or vanilla (tanh) cell whose input weights are split into the cue part and the readback part.
+    The equations are those of torch's nn.GRUCell / nn.RNNCell (tests compare them):
+        GRU      r = sig(W_ir x + b_ir + W_hr h + b_hr),  z = sig(W_iz x + b_iz + W_hz h + b_hz),
+                 n = tanh(W_in x + b_in + r * (W_hn h + b_hn)),  h' = (1 - z) n + z h
+        vanilla  h' = tanh(W_i x + b_i + W_h h + b_h)
+    with W_i x = w_cue cue + w_rb readback. Initialised from a torch cell of the same size (the same
+    random draws), then input weights ~ N(0, 1 / n_inputs), the readback part scaled by rb_gain."""
+
+    def __init__(self, kind: str, n_cue: int, n_rb: int, hidden: int, rb_gain: float = 1.0):
+        super().__init__()
+        self.kind = kind
+        n_in = n_cue + n_rb
+        ref = nn.GRUCell(n_in, hidden) if kind == "gru" else nn.RNNCell(n_in, hidden, nonlinearity="tanh")
+        with torch.no_grad():
+            ref.weight_ih.normal_(0.0, n_in**-0.5)
+            ref.weight_ih[:, n_cue:] *= rb_gain
+        self.w_cue = nn.Parameter(ref.weight_ih[:, :n_cue].detach().clone())
+        self.w_rb = nn.Parameter(ref.weight_ih[:, n_cue:].detach().clone())
+        self.w_hh = nn.Parameter(ref.weight_hh.detach().clone())
+        self.b_ih = nn.Parameter(ref.bias_ih.detach().clone())
+        self.b_hh = nn.Parameter(ref.bias_hh.detach().clone())
+
+    def forward(self, cue: torch.Tensor, rb: torch.Tensor, h: torch.Tensor) -> torch.Tensor:
+        gi = F.linear(cue, self.w_cue, self.b_ih) + F.linear(rb, self.w_rb)
+        gh = F.linear(h, self.w_hh, self.b_hh)
+        if self.kind == "vanilla":
+            return torch.tanh(gi + gh)
+        i_r, i_z, i_n = gi.chunk(3, dim=1)
+        h_r, h_z, h_n = gh.chunk(3, dim=1)
+        r = torch.sigmoid(i_r + h_r)
+        z = torch.sigmoid(i_z + h_z)
+        n = torch.tanh(i_n + r * h_n)
+        return (1 - z) * n + z * h
+
+    def load_torch_cell(self, weight_ih, weight_hh, bias_ih, bias_hh) -> None:
+        """Copy the weights of a torch GRUCell / RNNCell (weight_ih = [w_cue | w_rb])."""
+        n_cue = self.w_cue.shape[1]
+        with torch.no_grad():
+            self.w_cue.copy_(weight_ih[:, :n_cue])
+            self.w_rb.copy_(weight_ih[:, n_cue:])
+            self.w_hh.copy_(weight_hh)
+            self.b_ih.copy_(bias_ih)
+            self.b_hh.copy_(bias_hh)
+
+
 class PFCRNN(nn.Module):
     """The interface used by the rollout (t1_rnn.rollout): init_state, step, velocity_logits, answer_logits."""
 
@@ -73,12 +124,8 @@ class PFCRNN(nn.Module):
             else:
                 self.register_buffer("V", V)
             n_rb = r
-        n_in = n_cue + n_rb
         H = prm.hidden
-        self.cell = nn.GRUCell(n_in, H) if prm.cell == "gru" else nn.RNNCell(n_in, H, nonlinearity="tanh")
-        with torch.no_grad():
-            self.cell.weight_ih.normal_(0.0, n_in**-0.5)
-            self.cell.weight_ih[:, n_cue:] *= prm.readback_init_gain
+        self.cell = SplitCell(prm.cell, n_cue, n_rb, H, prm.readback_init_gain)
         self.velocity_head = nn.Linear(H, n_actions)
         self.answer_head = nn.Linear(H, n_answers)
 
@@ -90,7 +137,27 @@ class PFCRNN(nn.Module):
         return z if self.V is None else z @ self.V
 
     def step(self, h: torch.Tensor, cue: torch.Tensor, z: torch.Tensor) -> torch.Tensor:
-        return self.cell(torch.cat([cue, self.readback(z)], dim=1), h)
+        return self.cell(cue, self.readback(z), h)
+
+    def readback_params(self) -> list[nn.Parameter]:
+        """Trainable weights acting on the CA1 output directly: V when learned, the cell's w_rb with the
+        full readback; none with a fixed random V (its U, the cell's w_rb, acts on r dimensions)."""
+        if isinstance(self.V, nn.Parameter):
+            return [self.V]
+        return [self.cell.w_rb] if self.V is None else []
+
+    def _load_from_state_dict(self, state_dict, prefix, *args, **kwargs):
+        """Accept checkpoints of the earlier layout (a torch cell: cell.weight_ih, ...; commits before the
+        split cell) by splitting cell.weight_ih into cell.w_cue and cell.w_rb."""
+        old = prefix + "cell.weight_ih"
+        if old in state_dict:
+            w = state_dict.pop(old)
+            n_cue = self.cell.w_cue.shape[1]
+            state_dict[prefix + "cell.w_cue"] = w[:, :n_cue]
+            state_dict[prefix + "cell.w_rb"] = w[:, n_cue:]
+            for a, b in (("weight_hh", "w_hh"), ("bias_ih", "b_ih"), ("bias_hh", "b_hh")):
+                state_dict[prefix + "cell." + b] = state_dict.pop(prefix + "cell." + a)
+        super()._load_from_state_dict(state_dict, prefix, *args, **kwargs)
 
     def velocity_logits(self, h: torch.Tensor) -> torch.Tensor:
         return self.velocity_head(h)
@@ -99,10 +166,12 @@ class PFCRNN(nn.Module):
         return self.answer_head(h)
 
     def n_params(self) -> dict[str, int]:
-        """Trainable parameters per part (the readback's V counts only when learned)."""
+        """Trainable parameters per part (the readback's V counts only when learned; cell_readback_in, the
+        cell's input weights on the readback, is part of cell)."""
         count = lambda ps: int(sum(p.numel() for p in ps if p.requires_grad))
-        out = {"cell": count(self.cell.parameters()), "velocity_head": count(self.velocity_head.parameters()),
+        out = {"cell": count(self.cell.parameters()), "cell_readback_in": int(self.cell.w_rb.numel()),
+               "velocity_head": count(self.velocity_head.parameters()),
                "answer_head": count(self.answer_head.parameters()),
                "readback_V": int(self.V.numel()) if isinstance(self.V, nn.Parameter) else 0}
-        out["total"] = sum(out.values())
+        out["total"] = sum(v for k, v in out.items() if k != "cell_readback_in")
         return out
