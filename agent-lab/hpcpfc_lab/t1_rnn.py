@@ -83,12 +83,14 @@ class SplitParams:
 
 @dataclass(frozen=True)
 class TrainParams:
-    """n_per_k: training trials per k in a batch; eval_every / checkpoint_every: in optimizer steps;
-    n_val_per_k: validation trials per k; torch_threads: torch.set_num_threads."""
+    """n_per_k: training trials per k in a batch; lr_readback_v: learning rate of a learned readback V
+    (None: lr); eval_every / checkpoint_every: in optimizer steps; n_val_per_k: validation trials per k;
+    torch_threads: torch.set_num_threads."""
 
     n_steps: int = 5000
     n_per_k: int = 16
     lr: float = 1e-3
+    lr_readback_v: float | None = None
     grad_clip: float = 1.0
     answer_weight: float = 1.0
     eval_every: int = 250
@@ -468,7 +470,10 @@ def train(world: World, run_dir: Path, log=print) -> PFCRNN:
     conf, tp = world.conf, world.conf.train
     torch.set_num_threads(tp.torch_threads)
     model = make_model(world, conf.pfc)
-    opt = torch.optim.Adam([p for p in model.parameters() if p.requires_grad], lr=tp.lr)
+    v = model.V if isinstance(model.V, torch.nn.Parameter) else None
+    rest = [p for p in model.parameters() if p.requires_grad and p is not v]
+    groups = [{"params": rest}] + ([{"params": [v], "lr": tp.lr_readback_v or tp.lr}] if v is not None else [])
+    opt = torch.optim.Adam(groups, lr=tp.lr)
     rng = world.rng("train")
     pool = None
     if conf.split.n_train_envs is not None:

@@ -16,7 +16,8 @@ With several run directories (a sweep; figures go to --out, default <first run d
                           (solid) vs fixed random V (dashed), one colour per room (1D / 2D): (a) closed-loop
                           accuracy; (b) accuracy when the walk ended at the destination (reading the item);
                           (c) share of walks that ended at the destination (counting)
-    t1_rnn_curves.png     validation closed-loop accuracy vs step, one line per run (colour = readback)
+    t1_rnn_curves.png     validation closed-loop accuracy vs step, mean over seeds, one line per rank
+                          (light to dark = low to high rank, full in orange); learned V | random V
 """
 
 from __future__ import annotations
@@ -231,29 +232,33 @@ def plot_rank(runs: list[dict], out: Path):
 
 
 def plot_curves(runs: list[dict], out: Path):
+    """Validation closed-loop accuracy vs step, mean over seeds; one row per room, learned V | random V."""
     dims = sorted({r["summary"]["config"]["hpc"]["dim"] for r in runs})
-    fig, axes = plt.subplots(1, len(dims), figsize=(6.5 * len(dims), 3.8), squeeze=False)
-    names = sorted({r["summary"]["readback"] for r in runs}, key=lambda n: (_sort_key(n)))
-    ramp = np.linspace(0, len(BLUE_RAMP) - 1, len(names)).round().astype(int)
-    color = {n: BLUE_RAMP[i] for n, i in zip(names, ramp)}
-    for ax, dim in zip(axes[0], dims):
-        style(ax)
-        seen = set()
-        for run in runs:
-            s = run["summary"]
-            if s["config"]["hpc"]["dim"] != dim:
-                continue
-            n = s["readback"]
-            ls = "--" if n.endswith("random") else "-"
-            ax.plot([e["step"] for e in run["log"]], [e["val"]["closed"]["acc"] for e in run["log"]], color=color[n],
-                    ls=ls, lw=1.3, label=None if n in seen else n)
-            seen.add(n)
-        ax.set_ylim(-0.03, 1.05)
-        ax.set_xlabel("optimizer step")
-        ax.set_ylabel("validation accuracy, closed loop")
-        axis_labels(ax)
-        legend(ax, loc="lower right", ncol=2)
-        title(ax, f"{dim}D: learning curves by readback")
+    fig, axes = plt.subplots(len(dims), 2, figsize=(12, 3.8 * len(dims)), squeeze=False)
+    ranks = sorted({_rank_of(r["summary"])[0] for r in runs} - {math.inf})
+    ramp = np.linspace(0, len(BLUE_RAMP) - 1, len(ranks)).round().astype(int)
+    color = {r: BLUE_RAMP[i] for r, i in zip(ranks, ramp)}
+    color[math.inf] = ORANGE
+    for row, dim in zip(axes, dims):
+        for ax, vkind in zip(row, ("learned", "random")):
+            style(ax)
+            curves = defaultdict(list)
+            for run in runs:
+                s = run["summary"]
+                rank, v = _rank_of(s)
+                if s["config"]["hpc"]["dim"] != dim or (rank != math.inf and v != vkind):
+                    continue
+                curves[rank].append(([e["step"] for e in run["log"]], [e["val"]["closed"]["acc"] for e in run["log"]]))
+            for rank in sorted(curves):
+                steps = curves[rank][0][0]
+                m = np.mean([c[1] for c in curves[rank]], axis=0)
+                ax.plot(steps, m, color=color[rank], lw=2, label="full" if rank == math.inf else f"r = {rank}")
+            ax.set_ylim(-0.03, 1.05)
+            ax.set_xlabel("optimizer step")
+            ax.set_ylabel("validation accuracy, closed loop")
+            axis_labels(ax)
+            legend(ax, loc="lower right", ncol=2)
+            title(ax, f"{dim}D, {vkind} V (mean over seeds); full readback in orange")
     fig.tight_layout()
     fig.savefig(out / "t1_rnn_curves.png", dpi=150, facecolor="white")
     plt.close(fig)
