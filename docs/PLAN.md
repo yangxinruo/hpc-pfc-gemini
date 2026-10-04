@@ -26,7 +26,14 @@ PFC 每步用一个开关决定 LEC 内容是否驱动 CA3 的模式补全（`in
 - 变体 2"沿着走，走到为止"（"从这里往 d 走，几步到 X"）：full 读回每次都恰好停在目标；想象速度不准时从不停在错的位置（错误只是步数错或没找到）；
   低秩读回会提前误停，**读回的秩第一次起作用**（随机 V 需要秩 32–128），误停率可以定量预测。目标噪声 f ≥ θ/4 时固定阈值找不到目标（构造使然）。
 
-下一步：用训练的 RNN 替换手工 PFC（设定见 `decisions.md`）。
+**阶段 2 第三步：训练的 RNN 替换手工 PFC，T1 第一种形式在 1D、2D 上达到手工 ceiling**（2026-10-03，`agent-lab/handoffs/2026-10-03_t1-rnn.md`；设定见 `decisions.md`）。
+GRU（H = 128）经低秩读回接 HPC（numpy，固定），监督训练（teacher forcing），在没见过的环境（item 摆放）上闭环测试：读回秩 ≥ 4 时闭环正确率 ≥ 0.98（多数 ≥ 0.99）；
+切断读回 → chance，切断速度 → 起点的 item；想象速度带噪时正确率和手工 PFC 的预测一致。
+- 读 item 只需要秩 4（随机 V 也一样）：已绑定位置的 ŝ 是干净的 item（构造使然），第一种形式里读回的秩不是瓶颈。
+- 唯一的困难是数步，只在直接读 CA1 输出的可训练权重很多时出现（学出来的高秩 V、full），是 Adam 的步长问题；这些权重的学习率按 fan-in 缩放后解决（full 在 5000 步内还没到 ceiling）。
+HPC 一侧的 bridge 在 `agent-lab/hpcpfc_lab/pfc/bridge.py`，训练的 PFC 在 `agent-lab/hpcpfc_lab/pfc/rnn.py`，任务、训练和评估在 `agent-lab/hpcpfc_lab/t1_rnn.py`。
+
+下一步：变体 2（"从这里往 d 走，几步到 X"）用训练的 RNN，第一次用到内容通道 s̃ 和停止判断。动手前要定：X 怎么告诉 PFC、s̃ 是否直接用 X 的模式监督、"停 / 作答"怎么表达。
 
 ## 核心问题
 
@@ -107,6 +114,8 @@ rate RNN（GRU 或 vanilla），不用 DNC。先用监督训练。
 手工 PFC（不训练）作为 ceiling：`agent-lab/hpcpfc_lab/pfc/handset.py`。训练的 RNN 接同一个接口（`agent-lab/hpcpfc_lab/interface.py`）。
 每个 PFC → HPC 通道用低秩线性读出 `U Vᵀ`（秩要扫，不用 MLP）；速度是对几种单位步的 softmax；监督训练时 HPC 是固定的环境，不需要可微（PFC 用 torch，HPC 保持 numpy）；
 答案的类别用固定的 item 词表（2026-10-03，见 `decisions.md`）。
+训练的 PFC（T1 第一种形式，2026-10-03）：GRU，H = 128（vanilla 作为变体）；cell 的输入 = 线索 + 读回 `Vᵀ[ŝ; e]`（V 学出来；full = 没有瓶颈）；速度、答案都是线性读出 + softmax；
+teacher forcing 训练、闭环测试；item 词表 K = 256，按环境（摆放）划分训练 / 测试；直接作用在 CA1 输出上的权重的学习率按 fan-in 缩放（见 `decisions.md`）。
 
 ## 接口条件（自变量）
 
@@ -157,9 +166,13 @@ rate RNN（GRU 或 vanilla），不用 DNC。先用监督训练。
 - CA1 的比较是否只在回忆时起作用：用户 2026-10-03 的意见是"CA1 的 predictive coding 的作用可能在回忆时才起效"。编码模式的新奇信号：**已定保留**（2026-10-03，见 `decisions.md`）。
 - 目标带噪时的停止判据、回忆错了要不要重试：**暂用最简单的形式**（固定 θ = 1、不重试），备选记在 `decisions.md`，不够用时再换（2026-10-03）。
 - PFC 训练：**已定先监督**（2026-10-03，见 `decisions.md`）；需要行为自然涌现时（T2 / T3）再考虑 RL。
+  T1 第一种形式里 teacher forcing 训练、闭环测试够用（闭环和 teacher forcing 只差在数步，2026-10-03）。
+- T1 训练的 PFC 还没做的：vanilla RNN 变体；OOD（留出的 k、训练环境的数量即"背地图 vs 用 HPC"的对照、aliasing、新房间），config 里留了位置；full 读回训练更久确认能到 ceiling。
 - 绑定的实现：沿用 Vector-HaSH 的 pseudo-inverse / Hebbian，还是其他。
 - 什么时候从 1D 上 2D（T1 的 shortcut 需要 2D）。
 - `W_pg` 的稀疏 mask：目前原样复现 Vector-HaSH（有放回地剪枝，实际连接概率约 `exp(−(1−c))`，不是 c）；是否改成严格按概率 c 连接，之后再定。改了以后基线数字不再适用。
 - 接口秩的扫描范围。T1 第一种形式里读回的秩不起作用（ŝ 落在已绑定位置时是干净的 item）；秩要在 ŝ 不干净（未绑定的位置、L > Np、带噪的线索）或 PFC 训练之后才有意义。
   T1 第二种形式里秩开始起作用：变体 1 用 e 检测回忆错误、变体 2 用 e 判断到达，随机 V 需要秩 32–128。学出来的 V 是否需要更少（例如张成 item 词表时秩 ≈ 词表大小）留到训练 PFC 时看。
+  训练的 PFC（第一种形式）读 item 需要秩 ≥ 4，学出来的 V 和随机 V 一样（ŝ 干净，构造使然）；秩要到变体 2 这类 ŝ 不干净的条件才会起作用（2026-10-03）。
+  训练方法会影响秩的比较：读回的可训练参数多时，学习率不合适会让数步失败（已用按 fan-in 缩放的学习率解决，见 `decisions.md`）。
 - T2a 怎样把回溯性编码和前瞻性编码分开。
