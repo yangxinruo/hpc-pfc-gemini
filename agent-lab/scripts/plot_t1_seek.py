@@ -294,9 +294,9 @@ def _axis(runs: list[dict]) -> str:
 def _family(s: dict, axis: str) -> str:
     p = s["config"]["pfc"]
     fam = "variant 2B" if p.get("content_source") == "goal" else "variant 2A"
-    if axis == "readback" and p["readback_rank"] is not None:
-        fam += f", {p['readback_v']} V"
-    return fam
+    if axis == "readback":
+        fam += ", random V" if p["readback_rank"] is not None and p["readback_v"] == "random" else ", learned V"
+    return fam                  # the full readback (no V, a square at "full") joins the learned-V series
 
 
 FAMILY_STYLE = {"variant 2A, learned V": (BLUE, "-"), "variant 2A, random V": (AQUA, "--"),
