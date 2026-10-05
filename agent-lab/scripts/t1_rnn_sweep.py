@@ -1,8 +1,8 @@
 """Rank sweep for T1's trained PFC: runs a training script (--train-module: scripts.t1_rnn_train for the first
-form, scripts.t1_seek_train for variant 2) for every (rank, seed) in parallel subprocesses, each in its own run
-directory inside one sweep directory. --axis readback (default) sweeps the readback rank (--ranks, --readback-v);
---axis content sweeps the content channel's rank (--content-ranks; variant 2 only), the rest from the config
-and --set.
+form, scripts.t1_seek_train for variant 2, scripts.t1_cue_train for variant 1) for every (rank, seed) in parallel
+subprocesses, each in its own run directory inside one sweep directory. --axis readback (default) sweeps the readback
+rank (--ranks, --readback-v); --axis content sweeps the content channel's rank (--content-ranks; variants 1 and 2),
+the rest from the config and --set.
 
 Run from agent-lab/ (long: start with nohup; the sweep can be resumed with --sweep-dir):
     nohup .venv/bin/python -m scripts.t1_rnn_sweep --config configs/t1_rnn/ring1d.json \\
@@ -14,11 +14,12 @@ Run from agent-lab/ (long: start with nohup; the sweep can be resumed with --swe
         --config configs/t1_seek/ring1d.json --axis content --content-ranks 0 1 4 16 32 64 full \
         --set pfc.readback_rank=8 --jobs 6 --threads 2 > /dev/null 2>&1 &
 
-Writes $HPC_PFC_RUNS/lab/<stamp>_<task>_sweep_<config stem>/ (task: t1_rnn or t1_seek) with run_meta.json,
+Writes $HPC_PFC_RUNS/lab/<stamp>_<task>_sweep_<config stem>/ (task: t1_rnn, t1_seek or t1_cue) with run_meta.json,
 sweep.json (the runs and their arguments), sweep.log, logs/<run>.log, and one run directory per (rank, seed):
 <readback>_s<seed>/ (readback: full, r<rank>_learned, r<rank>_random; "full" has no V, so it runs once per seed
 whatever --readback-v is), or with --axis content <content>_s<seed>/ (content: c<rank>, cfull; c0 = no content
-channel). Figures: scripts/plot_t1_rnn.py / scripts/plot_t1_seek.py --run-dirs <sweep dir>/*_s*/.
+channel). Figures: scripts/plot_t1_rnn.py / scripts/plot_t1_seek.py / scripts/plot_t1_cue.py
+--run-dirs <sweep dir>/*_s*/.
 """
 
 from __future__ import annotations
@@ -75,7 +76,7 @@ def main():
     ap.add_argument("--ranks", nargs="+", default=["1", "2", "4", "8", "16", "32", "64", "full"])
     ap.add_argument("--readback-v", nargs="+", default=["learned", "random"], choices=["learned", "random"])
     ap.add_argument("--train-module", default="scripts.t1_rnn_train",
-                    choices=["scripts.t1_rnn_train", "scripts.t1_seek_train"])
+                    choices=["scripts.t1_rnn_train", "scripts.t1_seek_train", "scripts.t1_cue_train"])
     ap.add_argument("--axis", default="readback", choices=["readback", "content"])
     ap.add_argument("--content-ranks", nargs="+", default=["0", "1", "4", "16", "32", "64", "full"])
     ap.add_argument("--seeds", type=int, nargs="+", default=[0, 1, 2])
