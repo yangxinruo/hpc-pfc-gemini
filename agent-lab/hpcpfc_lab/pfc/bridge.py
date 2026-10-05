@@ -17,8 +17,13 @@ the two).
 LEC content as CA1's comparison target (T1 second form, variant 2): x reaches CA1 and e = x - s_hat.
 HPCBatch.ca1_output(lec) does it in numpy; ca1_z does the same subtraction in torch, for content x placed
 by a torch PFC (so that x can carry gradients; CA1's comparison is linear and does not move MEC, so
-nothing else of HPC has to be differentiable). LEC -> CA3 pattern completion (interface.Command.complete,
-which needs W_ps = P S_env^+) is not implemented here yet.
+nothing else of HPC has to be differentiable).
+
+LEC -> CA3 pattern completion (interface.Command.complete; T1 second form, variant 1): HPCBatch.complete sets
+MEC to the address recalled from the LEC content through the scaffold, with each trial's own binding
+W_ps = P S_env^+. With distinct items S_env has full column rank, so S_env^+ x = G_env^-1 S_env^T x with
+G_env = S_env^T S_env, a principal submatrix of the vocabulary's Gram matrix: one L x L solve per trial and no
+pseudo-inverse per placement (the tests compare it with EpisodeMemory.recall). Numpy only, not differentiated.
 
 Actions: index a < n_moves is unit_moves(dim)[a] (1D: +1, -1; 2D: +x, -x, +y, -y); the last index
 is "stay" (v = 0).
@@ -34,9 +39,10 @@ import torch
 from hpcpfc_lab.hpc.episode import EpisodeMemory
 from hpcpfc_lab.hpc.grid import GridCode
 from hpcpfc_lab.hpc.path_integration import integrate
-from hpcpfc_lab.hpc.pi_noise import NoiseModel, axis_phases, decode_phases, encode_phases, noise_step, shift_phases
+from hpcpfc_lab.hpc.pi_noise import (NoiseModel, axis_phases, decode_phases, encode_phases, noise_step,
+                                     phases_of_state, shift_phases)
 from hpcpfc_lab.hpc.routes import Box, unit_moves, velocities
-from hpcpfc_lab.hpc.scaffold import Rng, Scaffold
+from hpcpfc_lab.hpc.scaffold import Rng, Scaffold, relu_threshold
 from hpcpfc_lab.hpc.sensory import pinv
 from hpcpfc_lab.t1_task import env_route, route_index
 
@@ -129,10 +135,13 @@ class HPCBatch:
     exact path integration. It acts on the steps whose commanded velocity is not 0 (a held position
     does not drift; this keeps the error comparable to the hand-set PFC, whose walk has exactly k
     moving steps); noise_on_stay=True applies it on every step, as interface.HPCLoop does.
+    n_iter: scaffold iterations of a pattern completion (complete); gram: the vocabulary's Gram matrix
+    vocab^T vocab (K, K), computed on the first completion when not given.
     """
 
     def __init__(self, room: Room, vocab: np.ndarray, env_items: np.ndarray, noise: NoiseModel | None = None,
-                 rng: Rng | None = None, noise_on_stay: bool = False):
+                 rng: Rng | None = None, noise_on_stay: bool = False, n_iter: int = 1,
+                 gram: np.ndarray | None = None):
         if noise is not None and noise.kind != "velocity":
             raise ValueError(f"only the 'velocity' noise model is used here, got {noise.kind!r}")
         if noise is not None and rng is None:
@@ -146,6 +155,8 @@ class HPCBatch:
         self.noise = noise
         self.rng = rng
         self.noise_on_stay = noise_on_stay
+        self.n_iter = n_iter
+        self.gram = gram
         self.moves = action_moves(room.grid.dim)
         self.ph: np.ndarray | None = None
 
@@ -184,8 +195,8 @@ class HPCBatch:
         e = -s_hat if lec is None else lec - s_hat
         return {"s_hat": s_hat, "e": e, "out": np.concatenate([s_hat, e], axis=0)}
 
-    def step_velocity(self, v, lec: np.ndarray | None = None) -> dict[str, np.ndarray]:
-        """Move every trial by its integer velocity v (n, dim), plus the noise; CA1 at the new address."""
+    def move_velocity(self, v) -> None:
+        """Move every trial by its integer velocity v (n, dim), plus the noise (no CA1 output)."""
         if self.ph is None:
             raise RuntimeError("call reset first")
         v = np.asarray(v, dtype=np.int64).reshape(self.n, self.grid.dim).T     # (dim, n)
@@ -194,12 +205,53 @@ class HPCBatch:
             noisy, _ = noise_step(self.room.scaffold, ph, self.noise, self.rng)    # drawn for every trial
             ph = noisy if self.noise_on_stay else np.where(np.any(v != 0, axis=0)[None, None, :], noisy, ph)
         self.ph = ph
+
+    def move(self, actions) -> None:
+        """Move by action indices (n,) (see action_moves), no CA1 output."""
+        a = np.asarray(actions, dtype=np.int64).reshape(self.n)
+        self.move_velocity(self.moves[a])
+
+    def step_velocity(self, v, lec: np.ndarray | None = None) -> dict[str, np.ndarray]:
+        """Move every trial by its integer velocity v (n, dim), plus the noise; CA1 at the new address."""
+        self.move_velocity(v)
         return self.ca1_output(lec)
 
     def step(self, actions, lec: np.ndarray | None = None) -> dict[str, np.ndarray]:
         """Move by action indices (n,) (see action_moves)."""
-        a = np.asarray(actions, dtype=np.int64).reshape(self.n)
-        return self.step_velocity(self.moves[a], lec)
+        self.move(actions)
+        return self.ca1_output(lec)
+
+    def place_from_lec(self, lec: np.ndarray, which=None) -> np.ndarray:
+        """p_in = ReLU(W_ps x) with each trial's own W_ps = P S_env^+ for the content lec (Ns, n), for the trials
+        in which (bool (n,), default all): (Np, number selected). Needs distinct items in each environment."""
+        sel = np.ones(self.n, dtype=bool) if which is None else np.asarray(which, dtype=bool)
+        ids = self.env_items[sel]                                           # (m, L)
+        if np.any(np.diff(np.sort(ids, axis=1), axis=1) == 0):
+            raise NotImplementedError("pattern completion with repeated items (aliasing) is not implemented")
+        if self.gram is None:
+            self.gram = self.vocab.T @ self.vocab
+        b = (self.vocab.T @ lec[:, sel]).T                                  # (m, K) S^T x over the vocabulary
+        rows = np.arange(len(ids))[:, None]
+        G_env = self.gram[ids[:, :, None], ids[:, None, :]]                 # (m, L, L)
+        coef = np.linalg.solve(G_env, b[rows, ids][..., None])[..., 0]      # (m, L) S_env^+ x
+        return relu_threshold(self.room.P @ coef.T, 0.0)
+
+    def complete(self, lec: np.ndarray, which=None) -> np.ndarray:
+        """LEC -> CA3 pattern completion (interface.Command.complete) for the trials in which (bool (n,), default
+        all): MEC is set to the address recalled from the content lec (Ns, n) through the scaffold,
+            p_in = ReLU(W_ps x),  (p, g) = scaffold.iterate(p_in, n_iter)
+        (Vector-HaSH's cue recall, as EpisodeMemory.recall); the other trials keep their address. Returns the
+        recalled flat addresses of the selected trials. CA1's output: ca1_output afterwards."""
+        sel = np.ones(self.n, dtype=bool) if which is None else np.asarray(which, dtype=bool)
+        if self.ph is None:
+            raise RuntimeError("call reset first")
+        if not sel.any():
+            return np.empty(0, dtype=np.int64)
+        _, g = self.room.scaffold.iterate(self.place_from_lec(lec, sel), self.n_iter)
+        ph = phases_of_state(self.grid, g)
+        self.ph = self.ph.copy()
+        self.ph[..., sel] = ph
+        return decode_phases(self.grid, ph)
 
     def address(self) -> np.ndarray:
         """Flat position index of each trial's grid state. For evaluation only, PFC does not see it."""
