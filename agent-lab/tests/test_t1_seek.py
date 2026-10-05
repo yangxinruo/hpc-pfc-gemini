@@ -180,7 +180,9 @@ def test_rollout_cuts_and_detach(world):
     rt = rollout(model, world, b, "teacher", record=True)
     assert np.array_equal(rt["sent"], b.targets) and len(rt["content"]) == conf.horizon
     rc = rollout(model, world, b, "closed", cut_content=True, record=True)
-    assert np.all(np.isnan(rc["content_err"]))
+    assert np.all(np.isfinite(rc["content_err"]))                     # s~ is still produced, only not placed
+    rn = rollout(model, world, b, "closed", content_to_lec=False, record=True)
+    assert np.array_equal(rn["actions"], rc["actions"]) and np.allclose(rn["e_mse"], rc["e_mse"])
     rv = rollout(model, world, b, "closed", cut_velocity=True)
     assert np.all(rv["sent"] == stay_action(world.dim)) and np.all(rv["path_flat"] == rv["path_flat"][0])
     # detached: the velocity loss does not reach the content weights; not detached: it does
@@ -218,6 +220,19 @@ def test_trial_metrics_outcomes(world):
 
 
 # --- training, evaluation, check -----------------------------------------------------------------
+
+def test_content_not_in_lec_control_trains_content_only_by_supervision(tmp_path):
+    """seek.content_to_lec = False: the content channel still learns from its supervision, CA1 never gets s~."""
+    w = build_world(seek_config_from_raw(_raw(1, seek={"content_to_lec": False},
+                                              train={"n_steps": 6, "eval_every": 3, "lr": 0.01})), 0)
+    train(w, tmp_path, log=lambda s: None)
+    log = [json.loads(l) for l in (tmp_path / "train_log.jsonl").read_text().splitlines()]
+    assert log[-1]["train"]["content"] < log[0]["train"]["content"]
+    summary, arrays = evaluate(make_model(w), w)
+    cond = {c["name"]: c for c in summary["conditions"]}
+    assert np.array_equal(arrays["closed/answer"], arrays["cut_content/answer"])   # nothing is ever placed
+    assert cond["closed"]["overall"]["acc"] == cond["cut_content"]["overall"]["acc"]
+
 
 def test_training_resume_is_exact(tmp_path):
     (tmp_path / "a").mkdir()

@@ -27,7 +27,9 @@ Training (supervised, teacher forcing): loss = mean velocity cross-entropy over 
 + seek.content_weight * mean over steps of ||s~_t - X||^2 / Ns. With seek.content_detach the readback is
 built from s~ detached, so the content channel learns only from its own supervision and the task loss does
 not reach it through CA1 (otherwise PFC -> LEC -> CA1 -> PFC could become an extra memory loop and s~ would
-no longer be "what X looks like"). Batches: n_per_k present-goal trials per k, plus n_per_k absent-goal
+no longer be "what X looks like"). Control seek.content_to_lec = False: s~ is produced and supervised as above but
+never placed in LEC (x = 0 in training and test), which separates the effect of the content supervision on the
+RNN from the effect of CA1's comparison. Batches: n_per_k present-goal trials per k, plus n_per_k absent-goal
 trials (seek.absent).
 
 Evaluation conditions (test set; each one change from "closed"):
@@ -76,12 +78,14 @@ SEEK_OUTCOMES = ("right", "target_wrong_count", "false_in_env", "false_out_env",
 class SeekParams:
     """extra_steps: horizon = largest k + extra_steps (task.horizon overrides it); absent: add n_per_k
     absent-goal trials to every training batch and to the validation / test sets; content_weight: weight of
-    the content loss; content_detach: the readback is built from s~ detached (see the module docstring)."""
+    the content loss; content_detach: the readback is built from s~ detached (see the module docstring);
+    content_to_lec: s~ is placed in LEC (False: produced and supervised, never placed; a control)."""
 
     extra_steps: int = 4
     absent: bool = True
     content_weight: float = 1.0
     content_detach: bool = True
+    content_to_lec: bool = True
 
 
 @dataclass(frozen=True)
@@ -315,14 +319,16 @@ class ScriptedSeek:
 
 def rollout(policy, world: World, batch: SeekBatch, mode: str = "teacher", noise: NoiseModel | None = None,
             rng: np.random.Generator | None = None, cut_readback: bool = False, cut_content: bool = False,
-            cut_velocity: bool = False, detach_content: bool = True, record: bool = False) -> dict:
+            cut_velocity: bool = False, detach_content: bool = True, content_to_lec: bool = True,
+            record: bool = False) -> dict:
     """Run every trial of the batch through PFC -> HPC -> PFC (see the module docstring).
 
     Returns velocity_logits (T, n, n_actions) and content (a list of T tensors (n, Ns), with gradients when
     the policy has them; None without a content channel), and numpy arrays: actions (T, n) PFC's argmax
     choices (in teacher mode not sent to HPC), sent (T, n) what HPC received, path_flat (T + 1, n) the address
     after each step; with record also e_mse (T + 1, n) = ||e||^2 / Ns of CA1 and content_err (T, n) =
-    ||s~ - X||^2 / Ns of the content placed (nan without content, or with cut_content).
+    ||s~ - X||^2 / Ns of the content PFC produced, placed in LEC or not (nan without a content channel).
+    content_to_lec False: s~ is produced but never placed in LEC (x = 0), as cut_content.
     """
     if mode not in ("teacher", "closed"):
         raise ValueError(f"mode must be 'teacher' or 'closed', got {mode!r}")
@@ -350,14 +356,14 @@ def rollout(policy, world: World, batch: SeekBatch, mode: str = "teacher", noise
         a = batch.targets[t] if mode == "teacher" else actions[t]
         sent[t] = np.full(n, stay) if cut_velocity else a
         out = hpc.step(sent[t])
-        lec = None if (sx is None or cut_content) else (sx.detach() if detach_content else sx)
+        lec = None if (sx is None or cut_content or not content_to_lec) else (sx.detach() if detach_content else sx)
         z = ca1_z(out["s_hat"], lec)
         h = policy.step(h, batch.cue, rb(z))
         path.append(hpc.address())
         if record:
             e_mse.append((z[:, ns:].detach() ** 2).mean(dim=1).numpy())
-            c_err.append(np.full(n, np.nan) if lec is None
-                         else ((lec.detach() - batch.goal_pattern) ** 2).mean(dim=1).numpy())
+            c_err.append(np.full(n, np.nan) if sx is None
+                         else ((sx.detach() - batch.goal_pattern) ** 2).mean(dim=1).numpy())
     res = {"velocity_logits": torch.stack(v_logits), "content": None if contents[0] is None else contents,
            "actions": actions, "sent": sent, "path_flat": np.stack(path)}
     if record:
@@ -457,7 +463,8 @@ def quick_eval(model, world: World, batch: SeekBatch) -> dict:
     conf = world.conf
     out = {}
     for mode in ("teacher", "closed"):
-        res = rollout(model, world, batch, mode, detach_content=conf.seek.content_detach)
+        res = rollout(model, world, batch, mode, detach_content=conf.seek.content_detach,
+                      content_to_lec=conf.seek.content_to_lec)
         m = trial_metrics(world, batch, res)
         out[mode] = {"step_acc": float(m["step_acc"].mean()), "seq_ok": float(m["seq_ok"].mean())}
         if mode == "teacher":
@@ -501,7 +508,8 @@ def train(world: World, run_dir: Path, log=print) -> PFCRNN:
     t0 = time.time()
     for step in range(start, tp.n_steps):
         batch = train_batch(world, rng, pool)
-        res = rollout(model, world, batch, "teacher", detach_content=conf.seek.content_detach)
+        res = rollout(model, world, batch, "teacher", detach_content=conf.seek.content_detach,
+                      content_to_lec=conf.seek.content_to_lec)
         ls = losses(res, batch, conf.seek.content_weight)
         opt.zero_grad()
         ls["total"].backward()
@@ -553,7 +561,8 @@ def evaluate(policy, world: World) -> tuple[dict, dict]:
     summary = {"n_test": len(test), "n_present": int(test.present.sum()), "n_absent": int((~test.present).sum()),
                "horizon": conf.horizon, "conditions": []}
     for name, kw in conds:
-        res = rollout(policy, world, test, record=True, detach_content=conf.seek.content_detach, **kw)
+        res = rollout(policy, world, test, record=True, detach_content=conf.seek.content_detach,
+                      content_to_lec=conf.seek.content_to_lec, **kw)
         m = trial_metrics(world, test, res)
         qn = kw["noise"].level if "noise" in kw else None
         summary["conditions"].append({"name": name, "q": qn, **summarize(world, test, m, qn)})

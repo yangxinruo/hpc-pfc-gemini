@@ -26,6 +26,9 @@ with random V is drawn for comparison):
                           goals, for absent goals, and with the content cut. Color: learned / random V; solid
                           circles: variant 2A, dashed triangles: variant 2B
     t1_seek_curves.png    validation closed-loop accuracy vs step, mean over seeds, one line per rank
+Groups of runs to compare (--group LABEL DIR [DIR ...], repeated; figures go to --out):
+    t1_seek_compare.png   one row per room, mean over seeds (band = sd): (a) validation closed-loop accuracy;
+                          (b) training velocity loss; (c) training content loss, vs optimizer step
 """
 
 from __future__ import annotations
@@ -402,13 +405,54 @@ def plot_curves(runs: list[dict], out: Path):
     plt.close(fig)
 
 
+def plot_compare(groups: list[tuple[str, list[dict]]], out: Path):
+    dims = sorted({r["summary"]["config"]["hpc"]["dim"] for _, runs in groups for r in runs})
+    colors = [BLUE, ORANGE, AQUA, MUTED]
+    panels = [(lambda e: e["val"]["closed"]["acc"], "validation accuracy, closed loop", False),
+              (lambda e: e["train"]["velocity"], "training velocity loss", True),
+              (lambda e: e["train"]["content"], "training content loss", False)]
+    fig, axes = plt.subplots(len(dims), 3, figsize=(15, 3.7 * len(dims)), squeeze=False)
+    for row, dim in zip(axes, dims):
+        for j, (ax, (fn, ylab, logy)) in enumerate(zip(row, panels)):
+            style(ax)
+            for (label, runs), color in zip(groups, colors):
+                logs = [r["log"] for r in runs if r["summary"]["config"]["hpc"]["dim"] == dim]
+                if not logs:
+                    continue
+                steps = [e["step"] for e in logs[0]]
+                v = np.array([[fn(e) for e in log] for log in logs])
+                m, sd = v.mean(0), v.std(0)
+                ax.fill_between(steps, m - sd, m + sd, color=color, alpha=0.18, lw=0)
+                ax.plot(steps, m, color=color, lw=2, label=f"{label} (n = {len(logs)})")
+            if logy:
+                ax.set_yscale("log")
+            elif j == 0:
+                ax.set_ylim(-0.03, 1.05)
+            ax.set_xlabel("optimizer step")
+            ax.set_ylabel(ylab)
+            axis_labels(ax)
+            title(ax, f"({'abcdef'[3 * dims.index(dim) + j]}) {dim}D: {ylab}")
+        legend(row[0], loc="lower right")
+    fig.tight_layout()
+    fig.savefig(out / "t1_seek_compare.png", dpi=150, facecolor="white")
+    plt.close(fig)
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--check-dirs", nargs="+", default=None)
     ap.add_argument("--run-dirs", nargs="+", default=None)
+    ap.add_argument("--group", nargs="+", action="append", default=None, metavar=("LABEL", "DIR"),
+                    help="a labelled group of run directories to compare (repeat for each group)")
     ap.add_argument("--out", default=None)
     args = ap.parse_args()
-    if args.check_dirs and not args.run_dirs:
+    if args.group:
+        if not args.out:
+            ap.error("--group needs --out")
+        out = Path(args.out)
+        out.mkdir(parents=True, exist_ok=True)
+        plot_compare([(g[0], [load_run(Path(d)) for d in g[1:]]) for g in args.group], out)
+    elif args.check_dirs and not args.run_dirs:
         dirs = [Path(d) for d in args.check_dirs]
         out = Path(args.out) if args.out else dirs[0] / "figures"
         out.mkdir(parents=True, exist_ok=True)
