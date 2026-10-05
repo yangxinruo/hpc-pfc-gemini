@@ -19,10 +19,12 @@ One run (figures go to <run dir>/figures/):
                           absent goals at the right; (b) closed-loop outcomes of present goals by k (stacked);
                           (c) velocity noise: accuracy vs k next to p_first_hit_at_k (dashed); (d) teacher-forced
                           ||e||^2 / Ns at the target vs before it (histograms)
-A sweep (figures go to --out, default <first run dir>/../figures/):
+A sweep (figures go to --out, default <first run dir>/../figures/; with --check-dirs the hand-set threshold rule
+with random V is drawn for comparison):
     t1_seek_rank.png      by readback rank or content rank (whichever differs between the runs; "full" at the
                           right), mean over seeds (bars = sd), one row per room: closed-loop accuracy for present
-                          goals, for absent goals, and with the content cut. Series: learned V, random V, variant
+                          goals, for absent goals, and with the content cut. Color: learned / random V; solid
+                          circles: variant 2A, dashed triangles: variant 2B
     t1_seek_curves.png    validation closed-loop accuracy vs step, mean over seeds, one line per rank
 """
 
@@ -286,9 +288,10 @@ def _rank(r):
 
 
 def _axis(runs: list[dict]) -> str:
-    """The rank that differs between the runs: "content" or "readback"."""
-    cs = {_rank(r["summary"]["config"]["pfc"]["content_rank"]) for r in runs}
-    return "content" if len(cs) > 1 else "readback"
+    """The rank on the x axis: "readback" when the readback rank differs between the runs (the content rank may
+    then differ between variants), else "content"."""
+    rs = {_rank(r["summary"]["config"]["pfc"]["readback_rank"]) for r in runs}
+    return "readback" if len(rs) > 1 else "content"
 
 
 def _family(s: dict, axis: str) -> str:
@@ -299,11 +302,22 @@ def _family(s: dict, axis: str) -> str:
     return fam                  # the full readback (no V, a square at "full") joins the learned-V series
 
 
-FAMILY_STYLE = {"variant 2A, learned V": (BLUE, "-"), "variant 2A, random V": (AQUA, "--"),
-                "variant 2A": (BLUE, "-"), "variant 2B, learned V": (ORANGE, "-"), "variant 2B": (ORANGE, "-")}
+def _family_style(fam: str) -> tuple[str, str, str]:
+    """(color, line style, marker): color = the readback's V (learned blue, random aqua; on the content axis 2A
+    blue, 2B orange), line and marker = the variant (2A solid circles, 2B dashed triangles)."""
+    b = "variant 2B" in fam
+    if "random V" in fam:
+        color = AQUA
+    elif "learned V" in fam:
+        color = BLUE
+    else:
+        color = ORANGE if b else BLUE
+    return color, ("--" if b else "-"), ("^" if b else "o")
 
 
-def plot_rank(runs: list[dict], out: Path):
+def plot_rank(runs: list[dict], out: Path, checks: list[dict] | None = None):
+    """checks: summaries of t1_seek_check runs; on the readback axis their hand-set threshold rule with random V
+    is drawn in the first two columns (present goals: stop right; absent goals: never stop)."""
     axis = _axis(runs)
     key = "content_rank" if axis == "content" else "readback_rank"
     groups = defaultdict(list)
@@ -322,7 +336,7 @@ def plot_rank(runs: list[dict], out: Path):
         for j, (ax, ((cname, part), ttl)) in enumerate(zip(row, metrics)):
             style(ax)
             for f_i, fam in enumerate(fams):
-                color, ls = FAMILY_STYLE.get(fam, (MUTED, "-"))
+                color, ls, mk = _family_style(fam)
                 ranks = sorted(r for (d, f, r) in groups if d == dim and f == fam)
                 if not ranks:
                     continue
@@ -331,11 +345,19 @@ def plot_rank(runs: list[dict], out: Path):
                 dx = 0.08 * (f_i - (len(fams) - 1) / 2)
                 fin = [i for i, r in enumerate(ranks) if r != math.inf]
                 ax.errorbar([xpos[ranks[i]] + dx for i in fin], m[fin], yerr=sd[fin], color=color, ls=ls, lw=2,
-                            marker="o", ms=4, capsize=2, label=fam)
+                            marker=mk, ms=4.5, capsize=2, label=fam)
                 if math.inf in ranks:
                     i = ranks.index(math.inf)
                     ax.errorbar([xpos[math.inf] + dx], [m[i]], yerr=[sd[i]], color=color, marker="s", ms=6,
                                 capsize=2, ls="none")
+            chk = [c for c in (checks or []) if c["config"]["hpc"]["dim"] == dim]
+            if axis == "readback" and chk and j < 2:
+                per = [chk[0]["per_seed"][str(x)] for x in chk[0]["seeds"]]
+                names = [n for n in per[0]["readbacks"] if n != "full" and per[0]["by_readback"][n]["rank"] in xpos]
+                part_c, key_c = ("present", "right") if j == 0 else ("absent", "not_found")
+                hv = [np.mean([p["by_readback"][n][part_c][key_c] for p in per]) for n in names]
+                ax.plot([xpos[per[0]["by_readback"][n]["rank"]] for n in names], hv, color=MUTED, lw=1.5, ls=":",
+                        marker="x", ms=4, label="hand-set threshold rule, random V")
             ax.set_xticks(list(xpos.values()), [str(r) for r in finite] + ["full"])
             ax.set_ylim(-0.03, 1.05)
             ax.set_xlabel(f"{'content' if axis == 'content' else 'readback'} rank")
@@ -386,7 +408,7 @@ def main():
     ap.add_argument("--run-dirs", nargs="+", default=None)
     ap.add_argument("--out", default=None)
     args = ap.parse_args()
-    if args.check_dirs:
+    if args.check_dirs and not args.run_dirs:
         dirs = [Path(d) for d in args.check_dirs]
         out = Path(args.out) if args.out else dirs[0] / "figures"
         out.mkdir(parents=True, exist_ok=True)
@@ -401,7 +423,8 @@ def main():
         else:
             out = Path(args.out) if args.out else runs[0]["dir"].parent / "figures"
             out.mkdir(parents=True, exist_ok=True)
-            plot_rank(runs, out)
+            checks = [json.loads((Path(d) / "summary.json").read_text()) for d in args.check_dirs or []]
+            plot_rank(runs, out, checks)
             plot_curves(runs, out)
     else:
         ap.error("give --check-dirs or --run-dirs")
