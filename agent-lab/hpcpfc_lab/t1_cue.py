@@ -30,10 +30,14 @@ variant 2): loss = mean action cross-entropy over the T steps + answer_weight * 
 + cue.content_weight * mean over the steps whose correct action is the jump of ||s~ - X||^2 / Ns. With
 cue.content_detach the s~ placed in LEC is detached, so the content channel learns only from its own supervision
 (the pattern completion is numpy and not differentiable anyway; the detach keeps the task loss from reaching s~
-through CA1's comparison at the jump).
+through CA1's comparison at the jump). Control cue.content_teacher: in teacher mode LEC gets X itself at the jump
+(the content is teacher-forced too), so the RNN trains on right recalls whatever its own s~; the content channel is
+still supervised the same way, and the closed loop uses PFC's own s~. It separates "a poor cue recalls the wrong
+place" from "training on recalls that went wrong" (with PFC's own s~ in training, the answer label is out of reach
+whenever the recall is wrong).
 
 Evaluation conditions (test set; each one change from "closed"):
-    teacher        HPC driven by the correct actions
+    teacher        HPC driven by the correct actions (with cue.content_teacher also X in LEC at the jump)
     closed         HPC driven by PFC's own actions (argmax), exact path integration
     cut_readback   closed, PFC receives zeros instead of the CA1 output
     cut_content    closed, LEC empty at the jump: nothing to complete from, MEC stays (at P)
@@ -75,10 +79,12 @@ def jump_action(dim: int) -> int:
 @dataclass(frozen=True)
 class CueParams:
     """content_weight: weight of the content loss; content_detach: the s~ placed in LEC is detached (see the module
+    docstring); content_teacher: in teacher mode LEC gets X at the jump instead of PFC's s~ (a control, see the module
     docstring); eval_flip: cue-noise levels f of the evaluation."""
 
     content_weight: float = 1.0
     content_detach: bool = True
+    content_teacher: bool = False
     eval_flip: tuple[float, ...] = (0.1, 0.2, 0.3, 0.4)
 
     def __post_init__(self):
@@ -269,7 +275,8 @@ class ScriptedCue:
 def rollout(policy, world: World, batch: CueBatch, mode: str = "teacher", noise: NoiseModel | None = None,
             rng: np.random.Generator | None = None, flip: float = 0.0, flip_rng: np.random.Generator | None = None,
             cut_readback: bool = False, cut_content: bool = False, cut_complete: bool = False,
-            cut_velocity: bool = False, detach_content: bool = True, record: bool = False) -> dict:
+            cut_velocity: bool = False, detach_content: bool = True, teacher_content: bool = False,
+            record: bool = False) -> dict:
     """Run every trial of the batch through PFC -> HPC -> PFC (see the module docstring).
 
     Returns action_logits (T, n, n_actions), answer_logits (n, K) and content (a list of T tensors (n, Ns), with
@@ -278,7 +285,8 @@ def rollout(policy, world: World, batch: CueBatch, mode: str = "teacher", noise:
     content, path_flat (T + 1, n) the address after each step; with record also e_mse (T + 1, n) = ||e||^2 / Ns of
     CA1 and content_err (T, n) = ||s~ - X||^2 / Ns of the content PFC produced (before cue noise; nan without a
     content channel).
-    flip: cue noise (flip_rng draws one mask (n, Ns) per step on which some trial jumps).
+    flip: cue noise (flip_rng draws one mask (n, Ns) per step on which some trial jumps). teacher_content: in teacher
+    mode LEC gets X's pattern at the jump instead of PFC's s~ (cue.content_teacher).
     """
     if mode not in ("teacher", "closed"):
         raise ValueError(f"mode must be 'teacher' or 'closed', got {mode!r}")
@@ -314,7 +322,10 @@ def rollout(policy, world: World, batch: CueBatch, mode: str = "teacher", noise:
         lec = None
         placed[t] = is_jump & (sx is not None) & (not cut_content)
         if placed[t].any():
-            x = sx.detach() if detach_content else sx
+            if teacher_content and mode == "teacher":
+                x = batch.goal_pattern
+            else:
+                x = sx.detach() if detach_content else sx
             if flip > 0:
                 mask = torch.from_numpy(flip_rng.random((n, ns)) < flip)
                 x = torch.where(mask, -x, x)
@@ -462,7 +473,8 @@ def quick_eval(model, world: World, batch: CueBatch) -> dict:
     """Teacher-forced and closed-loop performance on a batch (exact path integration)."""
     out = {}
     for mode in ("teacher", "closed"):
-        res = rollout(model, world, batch, mode, detach_content=world.conf.cue.content_detach)
+        res = rollout(model, world, batch, mode, detach_content=world.conf.cue.content_detach,
+                      teacher_content=world.conf.cue.content_teacher)
         m = trial_metrics(world, batch, res)
         out[mode] = {"acc": float(m["correct"].mean()), "seq_ok": float(m["seq_ok"].mean()),
                      "recall_ok": float(m["recall_ok"].mean()), "addr_ok": float(m["addr_ok"].mean())}
@@ -503,7 +515,8 @@ def train(world: World, run_dir: Path, log=print) -> PFCRNN:
     t0 = time.time()
     for step in range(start, tp.n_steps):
         batch = make_batch(world, conf.train_k, tp.n_per_k, rng, pool)
-        res = rollout(model, world, batch, "teacher", detach_content=conf.cue.content_detach)
+        res = rollout(model, world, batch, "teacher", detach_content=conf.cue.content_detach,
+                      teacher_content=conf.cue.content_teacher)
         ls = _losses(world, res, batch)
         opt.zero_grad()
         ls["total"].backward()
@@ -560,7 +573,8 @@ def evaluate(policy, world: World) -> tuple[dict, dict]:
               "test/goal_item": test.goal_item, "test/answer_item": test.answer_item}
     summary = {"n_test": len(test), "chance": 1.0 / world.room.n_positions, "horizon": conf.horizon, "conditions": []}
     for name, kw in conds:
-        res = rollout(policy, world, test, record=True, detach_content=conf.cue.content_detach, **kw)
+        res = rollout(policy, world, test, record=True, detach_content=conf.cue.content_detach,
+                      teacher_content=conf.cue.content_teacher, **kw)
         m = trial_metrics(world, test, res)
         qn = kw["noise"].level if "noise" in kw else None
         summary["conditions"].append({"name": name, "q": qn, "f": kw.get("flip"), **summarize(world, test, m, qn)})

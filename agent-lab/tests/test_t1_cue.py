@@ -178,6 +178,21 @@ def test_losses_and_detach(world):
         assert (g is not None and bool(g.abs().sum() > 0)) == reaches
 
 
+def test_content_teacher_places_x_only_in_teacher_mode(world):
+    conf = world.conf
+    b = make_batch(world, conf.train_k, 3, np.random.default_rng(0))
+    model = make_model(world)                                               # s~ = 0 at the start of training
+    rt = rollout(model, world, b, "teacher", teacher_content=True)
+    mt = trial_metrics(world, b, rt)
+    fixed = scaffold_fixed_points(world.room.scaffold, world.room.grid.flatten(b.queries.start))
+    assert np.array_equal(mt["recall_ok"], fixed)                           # X itself was the cue
+    rc = rollout(model, world, b, "closed", teacher_content=True)
+    rc0 = rollout(model, world, b, "closed")
+    assert np.array_equal(rc["path_flat"], rc0["path_flat"])                # closed loop: PFC's own s~
+    w = build_world(cue_config_from_raw(_raw(world.dim, cue={"content_teacher": True})), 0)
+    assert w.conf.cue.content_teacher
+
+
 # --- training, evaluation, check -----------------------------------------------------------------
 
 def test_training_resume_is_exact(tmp_path):
