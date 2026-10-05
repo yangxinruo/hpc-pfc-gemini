@@ -21,10 +21,11 @@ A sweep (figures go to --out, default <first run dir>/../figures/; with --check-
 drawn for comparison):
     t1_cue_rank.png       by readback rank or content rank (whichever differs between the runs; "full" at the right),
                           mean over seeds (bars = sd), one row per room: (a) closed-loop answer accuracy; (b) recall
-                          right; (c) answer accuracy with cue noise f = 0.3. Color: learned / random V (on the content
-                          axis: the content source); solid circles: s~ read from X's one-hot, dashed triangles: from
-                          the RNN state. Dotted gray: the scripted policy (content axis: s~ = B B^T X of that rank;
-                          readback axis: s~ = X, full readback)
+                          right; (c) answer right given a right recall; (d) answer accuracy with cue noise f = 0.3.
+                          Readback axis: color = learned / random V. Content axis: blue = s~ read from X's one-hot,
+                          aqua = the same with X in LEC at the jump in training (cue.content_teacher), orange dashed
+                          triangles = s~ read from the RNN state (its "full" has rank <= H). Dotted gray: the scripted
+                          policy (content axis: s~ = B B^T X of that rank; readback axis: s~ = X, full readback)
     t1_cue_flip.png       recall right vs cue noise f, one line per rank (mean over seeds), the scripted s~ = X dashed
     t1_cue_curves.png     validation closed-loop accuracy vs step, mean over seeds, one line per rank
 """
@@ -262,6 +263,8 @@ def _axis(runs: list[dict]) -> str:
 def _family(s: dict, axis: str) -> str:
     p = s["config"]["pfc"]
     fam = "s~ from X" if p.get("content_source") == "goal" else "s~ from state"
+    if s["config"].get("cue", {}).get("content_teacher"):
+        fam += ", X in LEC in training"
     if axis == "readback":
         fam += ", random V" if p["readback_rank"] is not None and p["readback_v"] == "random" else ", learned V"
     return fam
@@ -269,13 +272,13 @@ def _family(s: dict, axis: str) -> str:
 
 def _family_style(fam: str) -> tuple[str, str, str]:
     state = "from state" in fam
-    if "random V" in fam:
+    if "random V" in fam or "in training" in fam:
         color = AQUA
     elif "learned V" in fam:
         color = BLUE
     else:
         color = ORANGE if state else BLUE
-    return color, ("--" if state else "-"), ("^" if state else "o")
+    return color, ("--" if state else "-"), ("^" if state else "D" if "in training" in fam else "o")
 
 
 def _flip_acc(s: dict, f: float = 0.3) -> float:
@@ -297,8 +300,9 @@ def plot_rank(runs: list[dict], out: Path, checks: list[dict] | None = None):
     xpos[math.inf] = len(finite) + 0.5
     metrics = [(lambda s: cond(s, "closed")["overall"]["acc"], "acc", "closed loop, answer right"),
                (lambda s: cond(s, "closed")["overall"]["recall_ok"], "recall_ok", "closed loop, recall right"),
+               (lambda s: cond(s, "closed")["overall"]["acc_given_recall_ok"], None, "answer right | recall right"),
                (_flip_acc, None, "cue noise f = 0.3, answer right")]
-    fig, axes = plt.subplots(len(dims), 3, figsize=(15, 3.9 * len(dims)), squeeze=False)
+    fig, axes = plt.subplots(len(dims), 4, figsize=(20, 3.9 * len(dims)), squeeze=False)
     for row, dim in zip(axes, dims):
         for j, (ax, (fn, ckey, ttl)) in enumerate(zip(row, metrics)):
             style(ax)
@@ -336,8 +340,8 @@ def plot_rank(runs: list[dict], out: Path, checks: list[dict] | None = None):
             ax.set_xlabel(f"{axis} rank")
             ax.set_ylabel("share of test queries")
             axis_labels(ax)
-            title(ax, f"({'abcdef'[3 * dims.index(dim) + j]}) {dim}D: {ttl}")
-        legend(row[0], loc="lower right")
+            title(ax, f"({'abcdefgh'[4 * dims.index(dim) + j]}) {dim}D: {ttl}")
+        legend(row[0], loc="lower right" if axis == "readback" else "upper left")
     fig.tight_layout()
     fig.savefig(out / "t1_cue_rank.png", dpi=150, facecolor="white")
     plt.close(fig)
