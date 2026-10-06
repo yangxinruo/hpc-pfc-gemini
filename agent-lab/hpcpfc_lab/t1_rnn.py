@@ -14,6 +14,9 @@ A trial (horizon T walk steps, the same for every k):
 Correct actions: d for steps 1..k, stay afterwards, so PFC must count k itself. After step k HPC sits
 at the destination and the readback shows its item. Mode retrieve, nothing in LEC (x = 0, e = -s_hat).
 Cue (held for the whole trial): one-hot of d (2 in 1D, 4 in 2D) and k / k_scale.
+Address readback (task.address_readback, off by default): PFC also receives MEC's grid code g_t at every readback,
+full rank, appended to the cue (the cell's input weights act on it directly, at the normal learning rate). It is the
+matched control of the I-query condition (t1_query), whose memory returns the address of the slot it read.
 
 Training (supervised, teacher forcing): loss = mean cross-entropy of the velocity over all T steps
 + answer_weight * cross-entropy of the answer. Training environments: a fresh placement for every
@@ -24,6 +27,7 @@ Evaluation conditions (test set; each one change from "closed"):
     teacher        HPC driven by the correct actions
     closed         HPC driven by PFC's own actions (argmax), exact path integration
     cut_readback   closed, PFC receives zeros instead of the CA1 output (every step, t = 0 included)
+    cut_address    closed, PFC receives zeros instead of the address readback (only with task.address_readback)
     cut_velocity   closed, HPC ignores PFC's velocity (MEC stays at the start)
     q = ...        closed, imagined-velocity noise ("velocity" model) on every step PFC moves
 """
@@ -60,11 +64,14 @@ STREAMS = ("train", "val", "test", "noise", "torch", "check")
 @dataclass(frozen=True)
 class TaskParams:
     """n_items: vocabulary size K; k_scale: the cue gives k / k_scale (None: the largest training k);
-    horizon: walk steps per trial (None: the largest k of training and test)."""
+    horizon: walk steps per trial (None: the largest k of training and test); address_readback: PFC also receives
+    the grid code of HPC's current address at every readback (t1_rnn: MEC's state; t1_query: the address of the slot
+    read), see the module docstring."""
 
     n_items: int = 256
     k_scale: float | None = None
     horizon: int | None = None
+    address_readback: bool = False
 
 
 @dataclass(frozen=True)
@@ -256,8 +263,18 @@ class World:
         return len(action_moves(self.dim))
 
     @property
-    def n_cue(self) -> int:
+    def n_grid(self) -> int:
+        return self.room.grid.n_grid
+
+    @property
+    def n_task_cue(self) -> int:
+        """The question: d's one-hot and k / k_scale (T1Batch.cue)."""
         return self.n_moves + 1
+
+    @property
+    def n_cue(self) -> int:
+        """The cell's cue: the question, plus the address readback (n_grid) when it is on."""
+        return self.n_task_cue + (self.n_grid if self.conf.task.address_readback else 0)
 
     @property
     def n_ca1(self) -> int:
@@ -314,7 +331,7 @@ def make_batch(world: World, k_values, n_per_k: int, rng: np.random.Generator,
     dir_idx = move_index(q.direction, world.dim)
     T = conf.horizon
     targets = np.where(np.arange(T)[:, None] < q.k[None, :], dir_idx[None, :], stay_action(world.dim))
-    cue = np.zeros((n, world.n_cue), dtype=np.float32)
+    cue = np.zeros((n, world.n_task_cue), dtype=np.float32)
     cue[rows, dir_idx] = 1.0
     cue[:, -1] = q.k / conf.k_scale
     return T1Batch(q, env_items, env_items[rows, q.answer], env_items[rows, q.start_idx], dir_idx,
@@ -366,8 +383,9 @@ class ScriptedT1:
 
 def rollout(policy, world: World, batch: T1Batch, mode: str = "teacher", noise: NoiseModel | None = None,
             rng: np.random.Generator | None = None, cut_readback: bool = False, cut_velocity: bool = False,
-            record: bool = False) -> dict:
-    """Run every trial of the batch through PFC -> HPC -> PFC (see the module docstring).
+            record: bool = False, cut_address: bool = False) -> dict:
+    """Run every trial of the batch through PFC -> HPC -> PFC (see the module docstring). With
+    task.address_readback the cell's cue at each readback is [cue; g_t] (g_t: MEC's grid code; zeros with cut_address).
 
     Returns velocity_logits (T, n, n_actions) and answer_logits (n, K) as tensors (with gradients when
     the policy has them), and numpy arrays: actions (T, n) chosen by PFC (argmax; in teacher mode
@@ -384,12 +402,18 @@ def rollout(policy, world: World, batch: T1Batch, mode: str = "teacher", noise: 
     def readback(o):
         return torch.zeros(n, world.n_ca1) if cut_readback else ca1_tensor(o["out"])
 
+    def cue():
+        if not world.conf.task.address_readback:
+            return batch.cue
+        g = torch.zeros(n, world.n_grid) if cut_address else torch.from_numpy(hpc.g.T.astype(np.float32))
+        return torch.cat([batch.cue, g], dim=1)
+
     path, overlap = [], []
     ans_pat = world.vocab[:, batch.answer_item] if record else None
     if record:
         path.append(hpc.address())
         overlap.append(np.einsum("ij,ij->j", out["s_hat"], ans_pat) / hpc.n_sensory)
-    h = policy.step(policy.init_state(n), batch.cue, readback(out))
+    h = policy.step(policy.init_state(n), cue(), readback(out))
     v_logits, actions, sent = [], np.empty((T, n), dtype=np.int64), np.empty((T, n), dtype=np.int64)
     for t in range(T):
         lv = policy.velocity_logits(h)
@@ -401,7 +425,7 @@ def rollout(policy, world: World, batch: T1Batch, mode: str = "teacher", noise: 
         if record:
             path.append(hpc.address())
             overlap.append(np.einsum("ij,ij->j", out["s_hat"], ans_pat) / hpc.n_sensory)
-        h = policy.step(h, batch.cue, readback(out))
+        h = policy.step(h, cue(), readback(out))
     res = {"velocity_logits": torch.stack(v_logits), "answer_logits": policy.answer_logits(h),
            "actions": actions, "sent": sent, "final_flat": hpc.address(), "final_route_idx": hpc.route_index()}
     if record:
@@ -567,6 +591,8 @@ def evaluate(policy, world: World, record_k: int | None = None) -> tuple[dict, d
     conds = [("teacher", {"mode": "teacher"}), ("closed", {"mode": "closed", "record": True}),
              ("cut_readback", {"mode": "closed", "cut_readback": True}),
              ("cut_velocity", {"mode": "closed", "cut_velocity": True})]
+    if conf.task.address_readback:
+        conds.append(("cut_address", {"mode": "closed", "cut_address": True}))
     conds += [(f"q={q:g}", {"mode": "closed", "noise": NoiseModel("velocity", q), "rng": np.random.default_rng(s)})
               for q, s in zip(conf.eval.velocity_q, noise_seeds)]
     q = test.queries

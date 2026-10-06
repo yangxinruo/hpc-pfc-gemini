@@ -1,0 +1,124 @@
+{
+  "_doc": "T1 first form with the I-query interface (hpcpfc_lab/t1_query.py), on the 2D torus. Everything but the PFC -> HPC channel as configs/t1_rnn/torus2d.json (14 x 14 room at (0, 0) of the 60 x 60 torus; K = 256; a fresh placement per training trial; GRU H = 128; teacher forcing; fan-in-scaled learning rate on the readback). HPC: one slot per route position, key = [g / sqrt(M); s / sqrt(Ns)], value = [g; s]; PFC queries every step (no velocity), the correct slot at step t is start + min(t, k) d. PFC receives the address of the slot read (task.address_readback, full rank) and the item through the readback V^T [s_hat; -s_hat] (learned V, rank 32); the query channel is full (pfc.query_rank null) unless overridden. Design confirmed with the user on 2026-10-05.",
+  "hpc": {
+    "periods": [
+      3,
+      4,
+      5
+    ],
+    "dim": 2,
+    "n_place": 400,
+    "conn_prob": 0.6,
+    "theta": 0.5,
+    "n_iter": 1,
+    "n_sensory": 3600,
+    "mask": "vhash"
+  },
+  "t1": {
+    "_doc": "room and test queries: n_per_k test queries per k",
+    "env_size": 14,
+    "env_lower": [
+      0
+    ],
+    "k_values": [
+      1,
+      2,
+      3,
+      4,
+      5,
+      6,
+      7,
+      8,
+      9,
+      10,
+      11,
+      12,
+      13
+    ],
+    "n_per_k": 200
+  },
+  "task": {
+    "n_items": 256,
+    "k_scale": null,
+    "horizon": null,
+    "address_readback": true
+  },
+  "query": {
+    "_doc": "keys: grid_item (main), grid, item; score_scale: fixed gain of the scores",
+    "keys": "grid_item",
+    "score_scale": 10.0
+  },
+  "pfc": {
+    "cell": "gru",
+    "hidden": 128,
+    "readback_rank": 32,
+    "readback_v": "learned",
+    "query_rank": null
+  },
+  "split": {
+    "train_k": null,
+    "n_train_envs": null,
+    "n_val_envs": 50,
+    "n_test_envs": 200
+  },
+  "train": {
+    "n_steps": 5000,
+    "n_per_k": 20,
+    "lr": 0.001,
+    "lr_readback": null,
+    "lr_readback_fan_in": 720,
+    "grad_clip": 1.0,
+    "answer_weight": 1.0,
+    "eval_every": 250,
+    "checkpoint_every": 500,
+    "n_val_per_k": 32,
+    "torch_threads": 4
+  },
+  "eval": {
+    "velocity_q": [
+      0.005,
+      0.01,
+      0.02,
+      0.05
+    ]
+  },
+  "check": {
+    "_doc": "no-training check (t1_query_check); the new room is the 14 x 14 room at (30, 30)",
+    "n_envs": 20,
+    "n_per_k": 50,
+    "tol32": 1e-05,
+    "betas": [
+      2,
+      5,
+      10,
+      20,
+      30,
+      50,
+      100
+    ],
+    "ranks": [
+      1,
+      2,
+      3,
+      4,
+      6,
+      8,
+      12,
+      16,
+      24,
+      32,
+      50
+    ],
+    "n_random": 5,
+    "scripted_beta": 100.0,
+    "new_room_lower": [
+      30,
+      30
+    ]
+  },
+  "seeds": [
+    0,
+    1,
+    2
+  ]
+}

@@ -8,6 +8,7 @@
     velocity     = W_v h_t + b_v                   logits over the unit moves and stay (bridge.action_moves)
     answer       = W_a h_t + b_a                   logits over the item vocabulary (K); none when n_answers = 0
     content      = U_c V_c^T src                   s~, what PFC places in LEC (Ns); optional, see below
+    query        = U_q V_q^T h_t                   the query of the I-query condition (pfc.query); optional, see below
 
 The cell's input weights on the readback play the role of U in PLAN's U V^T [s_hat; e], so the
 channel HPC -> PFC has rank r. With "full" the input weights act on z directly; their rank can reach
@@ -31,6 +32,12 @@ U_c = 0; full (content_rank None): s~ = W_c src with W_c = 0, a map without a bo
 most n_src: H from the state, K from the goal). So s~ = 0 at the start of training (x = 0, as the first
 form). No bias. The content weights are created after every other parameter, so the other initial weights
 do not depend on the content channel.
+
+Query channel PFC -> HPC of the I-query condition (t1_query; pfc.query), off by default (query_rank 0): q = U_q V_q^T h
+(rank r) or W_q h (full, query_rank None; rank <= min(H, n_query)), n_query the dimension of the memory's keys.
+V_q ~ N(0, 1 / H), U_q = 0 (W_q = 0): q = 0 at the start of training, a uniform attention over the memory. No bias.
+Created after the content weights, so nothing else depends on it. n_actions = 0: no velocity head (the I-query PFC
+does not move MEC).
 """
 
 from __future__ import annotations
@@ -52,7 +59,8 @@ class PFCParams:
     readback_v: "learned" (V trained with the rest) or "random" (V fixed at its random init);
     readback_init_gain: scales the initial input weights on the readback (1: unit-variance drive);
     content_rank: rank of the content channel PFC -> LEC: 0 none, None full, r >= 1 low rank;
-    content_source: "state" (from h) or "goal" (from the goal's one-hot), see the module docstring."""
+    content_source: "state" (from h) or "goal" (from the goal's one-hot), see the module docstring;
+    query_rank: rank of the query channel of the I-query condition: 0 none, None full, r >= 1 low rank."""
 
     cell: str = "gru"
     hidden: int = 128
@@ -61,6 +69,7 @@ class PFCParams:
     readback_init_gain: float = 1.0
     content_rank: int | None = 0
     content_source: str = "state"
+    query_rank: int | None = 0
 
     def __post_init__(self):
         if self.cell not in CELLS:
@@ -73,6 +82,8 @@ class PFCParams:
             raise ValueError(f"content_rank must be >= 0 (0: none) or None (full), got {self.content_rank}")
         if self.content_source not in CONTENT_SOURCES:
             raise ValueError(f"unknown content_source {self.content_source!r}; expected one of {CONTENT_SOURCES}")
+        if self.query_rank is not None and self.query_rank < 0:
+            raise ValueError(f"query_rank must be >= 0 (0: none) or None (full), got {self.query_rank}")
 
     @property
     def readback_name(self) -> str:
@@ -85,6 +96,14 @@ class PFCParams:
     @property
     def has_content(self) -> bool:
         return self.content_rank != 0
+
+    @property
+    def query_name(self) -> str:
+        return "qfull" if self.query_rank is None else f"q{self.query_rank}"
+
+    @property
+    def has_query(self) -> bool:
+        return self.query_rank != 0
 
 
 class SplitCell(nn.Module):
@@ -134,12 +153,13 @@ class SplitCell(nn.Module):
 
 
 class PFCRNN(nn.Module):
-    """The interface used by the rollouts (t1_rnn.rollout, t1_seek.rollout): init_state, step, velocity_logits,
-    answer_logits, content. n_answers = 0: no answer head; n_goal: vocabulary size, needed by the content
-    channel with content_source "goal"."""
+    """The interface used by the rollouts (t1_rnn.rollout, t1_seek.rollout, t1_query.rollout): init_state, step,
+    velocity_logits, answer_logits, content, query. n_actions = 0: no velocity head; n_answers = 0: no answer head;
+    n_goal: vocabulary size, needed by the content channel with content_source "goal"; n_query: dimension of the
+    memory's keys, needed by the query channel."""
 
     def __init__(self, prm: PFCParams, n_cue: int, n_ca1: int, n_actions: int, n_answers: int,
-                 n_goal: int | None = None):
+                 n_goal: int | None = None, n_query: int | None = None):
         super().__init__()
         self.prm = prm
         self.n_ca1 = n_ca1
@@ -156,7 +176,7 @@ class PFCRNN(nn.Module):
             n_rb = r
         H = prm.hidden
         self.cell = SplitCell(prm.cell, n_cue, n_rb, H, prm.readback_init_gain)
-        self.velocity_head = nn.Linear(H, n_actions)
+        self.velocity_head = nn.Linear(H, n_actions) if n_actions > 0 else None
         self.answer_head = nn.Linear(H, n_answers) if n_answers > 0 else None
         self.content_W = self.content_U = self.content_V = None
         if prm.has_content:
@@ -169,9 +189,18 @@ class PFCRNN(nn.Module):
             else:
                 self.content_V = nn.Parameter(torch.randn(n_src, prm.content_rank) * std)
                 self.content_U = nn.Parameter(torch.zeros(n_sensory, prm.content_rank))
+        self.query_W = self.query_U = self.query_V = None
+        if prm.has_query:
+            if not n_query:
+                raise ValueError("the query channel needs n_query (the dimension of the memory's keys)")
+            if prm.query_rank is None:
+                self.query_W = nn.Parameter(torch.zeros(n_query, H))
+            else:
+                self.query_V = nn.Parameter(torch.randn(H, prm.query_rank) * H**-0.5)
+                self.query_U = nn.Parameter(torch.zeros(n_query, prm.query_rank))
 
     def init_state(self, n: int) -> torch.Tensor:
-        return torch.zeros(n, self.prm.hidden, device=self.velocity_head.weight.device)
+        return torch.zeros(n, self.prm.hidden, device=self.cell.w_hh.device)
 
     def readback(self, z: torch.Tensor) -> torch.Tensor:
         """z (n, 2 Ns) -> what enters the cell from HPC: V^T z, or z (full)."""
@@ -201,6 +230,8 @@ class PFCRNN(nn.Module):
         super()._load_from_state_dict(state_dict, prefix, *args, **kwargs)
 
     def velocity_logits(self, h: torch.Tensor) -> torch.Tensor:
+        if self.velocity_head is None:
+            raise RuntimeError("this PFC has no velocity head (n_actions = 0)")
         return self.velocity_head(h)
 
     def answer_logits(self, h: torch.Tensor) -> torch.Tensor:
@@ -221,14 +252,25 @@ class PFCRNN(nn.Module):
     def content_params(self) -> list[nn.Parameter]:
         return [p for p in (self.content_W, self.content_U, self.content_V) if p is not None]
 
+    def query(self, h: torch.Tensor) -> torch.Tensor:
+        """The query (n, n_query) of the I-query condition from the state h (n, H)."""
+        if not self.prm.has_query:
+            raise RuntimeError("this PFC has no query channel (query_rank = 0)")
+        if self.query_W is not None:
+            return h @ self.query_W.T
+        return (h @ self.query_V) @ self.query_U.T
+
+    def query_params(self) -> list[nn.Parameter]:
+        return [p for p in (self.query_W, self.query_U, self.query_V) if p is not None]
+
     def n_params(self) -> dict[str, int]:
         """Trainable parameters per part (the readback's V counts only when learned; cell_readback_in, the
         cell's input weights on the readback, is part of cell)."""
         count = lambda ps: int(sum(p.numel() for p in ps if p.requires_grad))
         out = {"cell": count(self.cell.parameters()), "cell_readback_in": int(self.cell.w_rb.numel()),
-               "velocity_head": count(self.velocity_head.parameters()),
+               "velocity_head": count(self.velocity_head.parameters()) if self.velocity_head is not None else 0,
                "answer_head": count(self.answer_head.parameters()) if self.answer_head is not None else 0,
                "readback_V": int(self.V.numel()) if isinstance(self.V, nn.Parameter) else 0,
-               "content": count(self.content_params())}
+               "content": count(self.content_params()), "query": count(self.query_params())}
         out["total"] = sum(v for k, v in out.items() if k != "cell_readback_in")
         return out
