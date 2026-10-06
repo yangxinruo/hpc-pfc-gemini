@@ -29,6 +29,12 @@ drawn as horizontal references, mean +- sd over seeds, one style per (address re
                           (c) answer right given the right last slot; (d) attention on the destination
     t1_query_curves.png   validation closed-loop accuracy vs step, mean over seeds, one line per query rank; the
                           I-command references in gray
+OOD (figures go to --out):
+    t1_query_newroom.png  --ood-dirs (scripts/t1_ood_eval.py outputs), one row per room: (a) closed-loop answer accuracy
+                          in the training room and in the new room per model group, mean over seeds (bars = sd, dots =
+                          seeds); (b) new room: accuracy by k, one line per group
+    t1_query_heldk.png    --heldk-dirs (runs trained with split.train_k): closed-loop accuracy by k, one line per
+                          group (mean over seeds, bars = sd); the held-out k shaded
 """
 
 from __future__ import annotations
@@ -371,13 +377,133 @@ def plot_curves(runs: list[dict], out: Path, refs: list[dict]):
     plt.close(fig)
 
 
+# --- OOD -----------------------------------------------------------------------------------------
+
+def model_label(s: dict) -> str:
+    """Model group of a summary: the interface and its settings."""
+    c = s["config"]
+    if "query" in c:
+        r = c["pfc"]["query_rank"]
+        return f"I-query, query {'full' if r is None else r}"
+    return "I-command" + (" + address" if c["task"].get("address_readback") else "") + f", {s['readback']}"
+
+
+def _group_order(labels) -> list[str]:
+    def key(lab):
+        if lab.startswith("I-command"):
+            return (0, "+ address" in lab, lab)
+        r = lab.rsplit(" ", 1)[-1]
+        return (1, math.inf if r == "full" else int(r), lab)
+    return sorted(set(labels), key=key)
+
+
+def _group_color(lab: str, query_labels: list[str]) -> str:
+    if lab.startswith("I-command"):
+        return MUTED if "+ address" in lab else TEXT_2
+    i = query_labels.index(lab)
+    steps = np.linspace(2, len(BLUE_RAMP) - 1, max(len(query_labels), 1)).round().astype(int)
+    return BLUE_RAMP[steps[i]]
+
+
+def plot_newroom(ood_dirs: list[Path], out: Path):
+    recs = [json.loads(f.read_text()) for d in ood_dirs for f in sorted(d.glob("[0-9][0-9][0-9]_*.json"))]
+    by = defaultdict(list)
+    for r in recs:
+        by[(r["train_room"]["config"]["hpc"]["dim"], model_label(r["train_room"]))].append(r)
+    dims = sorted({k[0] for k in by})
+    fig, axes = plt.subplots(len(dims), 2, figsize=(17, 4.4 * len(dims)), squeeze=False,
+                             gridspec_kw={"width_ratios": [1.15, 1]})
+    for row, (ax_row, dim) in enumerate(zip(axes, dims)):
+        labels = _group_order(lab for d, lab in by if d == dim)
+        qlabs = [lab for lab in labels if lab.startswith("I-query")]
+        ax = ax_row[0]
+        style(ax)
+        x = np.arange(len(labels))
+        for dx, room, color, lab in ((-0.18, "train_room", BLUE, "training room"),
+                                     (0.18, "new_room", ORANGE, "new room")):
+            vals = [[cond(r[room], "closed")["overall"]["acc"] for r in by[(dim, l)]] for l in labels]
+            ax.bar(x + dx, [np.mean(v) for v in vals], width=0.34, yerr=[np.std(v) for v in vals], color=color,
+                   edgecolor="white", linewidth=2, error_kw={"ecolor": TEXT_2, "capsize": 2}, label=lab)
+            for xi, v in zip(x, vals):
+                ax.plot(np.full(len(v), xi + dx), v, lw=0, marker="o", ms=3, color=TEXT, alpha=0.6)
+        lower = recs[0]["room_lower"] if recs else None
+        lows = sorted({tuple(r["room_lower"]) for (d, _), rs in by.items() if d == dim for r in rs})
+        ax.set_xticks(x)
+        ax.set_xticklabels([lab.replace(", ", "\n", 1) for lab in labels], fontsize=7.5, color=TEXT)
+        ax.set_ylim(0, 1.05)
+        ax.set_ylabel("answer right, closed loop")
+        axis_labels(ax)
+        legend(ax, loc="lower left")
+        title(ax, f"({'abcd'[2 * row]}) {dim}D: training room vs new room {list(lows[0]) if lows else lower}")
+        ax = ax_row[1]
+        style(ax)
+        for lab in labels:
+            rs = by[(dim, lab)]
+            ks = [b["k"] for b in cond(rs[0]["new_room"], "closed")["by_k"]]
+            m = np.mean([[b["acc"] for b in cond(r["new_room"], "closed")["by_k"]] for r in rs], axis=0)
+            ax.plot(ks, m, color=_group_color(lab, qlabs), lw=2, ls="--" if lab.startswith("I-command") else "-",
+                    marker="o", ms=3, label=lab)
+        ax.set_ylim(-0.03, 1.05)
+        ax.set_xlabel("k (steps)")
+        ax.set_ylabel("answer right in the new room")
+        axis_labels(ax)
+        legend(ax, loc="lower right", ncol=2)
+        title(ax, f"({'abcd'[2 * row + 1]}) {dim}D: new room, by k (mean over seeds)")
+    fig.tight_layout()
+    fig.savefig(out / "t1_query_newroom.png", dpi=150, facecolor="white")
+    plt.close(fig)
+
+
+def plot_heldk(runs: list[dict], out: Path):
+    by = defaultdict(list)
+    for r in runs:
+        s = r["summary"]
+        by[(s["config"]["hpc"]["dim"], model_label(s))].append(s)
+    dims = sorted({k[0] for k in by})
+    fig, axes = plt.subplots(1, len(dims), figsize=(8 * len(dims), 4.2), squeeze=False)
+    for ax, dim in zip(axes[0], dims):
+        style(ax)
+        labels = _group_order(lab for d, lab in by if d == dim)
+        qlabs = [lab for lab in labels if lab.startswith("I-query")]
+        s0 = by[(dim, labels[0])][0]
+        held = sorted(set(s0["config"]["resolved"]["test_k"]) - set(s0["config"]["resolved"]["train_k"]))
+        for k in held:
+            ax.axvspan(k - 0.4, k + 0.4, color=ORANGE, alpha=0.12, lw=0)
+        for lab in labels:
+            ss = by[(dim, lab)]
+            ks = [b["k"] for b in cond(ss[0], "closed")["by_k"]]
+            v = np.array([[b["acc"] for b in cond(s, "closed")["by_k"]] for s in ss])
+            ax.errorbar(ks, v.mean(axis=0), yerr=v.std(axis=0), color=_group_color(lab, qlabs), lw=2, capsize=2,
+                        ls="--" if lab.startswith("I-command") else "-", marker="o", ms=3,
+                        label=f"{lab} (n = {len(ss)})")
+        ax.set_ylim(-0.03, 1.05)
+        ax.set_xlabel(f"k (shaded: held out in training, k = {', '.join(map(str, held))})")
+        ax.set_ylabel("answer right, closed loop")
+        axis_labels(ax)
+        legend(ax, loc="lower left")
+        title(ax, f"{dim}D: held-out k")
+    fig.tight_layout()
+    fig.savefig(out / "t1_query_heldk.png", dpi=150, facecolor="white")
+    plt.close(fig)
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--check-dirs", nargs="*", type=Path, default=[])
     ap.add_argument("--run-dirs", nargs="*", type=Path, default=[])
     ap.add_argument("--ref-dirs", nargs="*", type=Path, default=[], help="I-command runs (scripts.t1_rnn_train)")
+    ap.add_argument("--ood-dirs", nargs="*", type=Path, default=[], help="scripts/t1_ood_eval.py output directories")
+    ap.add_argument("--heldk-dirs", nargs="*", type=Path, default=[], help="runs trained with split.train_k")
     ap.add_argument("--out", type=Path, default=None)
     args = ap.parse_args()
+    if args.ood_dirs or args.heldk_dirs:
+        out = args.out or (args.ood_dirs or args.heldk_dirs)[0] / "figures"
+        out.mkdir(parents=True, exist_ok=True)
+        if args.ood_dirs:
+            plot_newroom(args.ood_dirs, out)
+        if args.heldk_dirs:
+            plot_heldk([load_run(d) for d in args.heldk_dirs], out)
+        print(f"wrote {out}")
     if args.check_dirs:
         plot_check(args.check_dirs, args.out or args.check_dirs[0] / "figures")
     runs = [load_run(d) for d in args.run_dirs]
