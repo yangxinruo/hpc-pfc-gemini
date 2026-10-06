@@ -15,7 +15,7 @@ from collections import defaultdict
 from pathlib import Path
 
 from hpcpfc_lab.report import stats, table
-from scripts.plot_t1_rooms import _room_order, load_evals
+from scripts.plot_t1_rooms import load_evals
 
 SETS = ("train_rooms", "train_region", "test_region")
 
@@ -37,8 +37,8 @@ def main():
     groups = defaultdict(list)
     for r in recs:
         groups[(r["dim"], r["interface"], r["n_rooms"])].append(r)
-    keys = sorted(groups, key=lambda k: (k[0], k[1] != "query", _room_order([k[2]] + ["new / batch"]).index(k[2])
-                                         if k[2] != "new / batch" else 10**6))
+    keys = sorted(groups, key=lambda k: (k[0], k[1] != "query", k[2] == "new / batch",
+                                         k[2] if k[2] != "new / batch" else 0))
     rows = []
     for dim, kind, n in keys:
         rs = groups[(dim, kind, n)]

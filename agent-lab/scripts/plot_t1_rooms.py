@@ -18,7 +18,8 @@ rooms; one row per dim; color = interface; mean over seeds, bars = sd, dots = se
                           "new / batch" = a new room per batch): in the training rooms (dotted), new rooms of the
                           training region (dashed), rooms of the test region (solid); (b) test region: accuracy by k,
                           the multi-room models (solid) and the single-room models (dotted); (c) test region,
-                          teacher forcing: share of right choices on move steps (steps 1..k) and stay steps (k + 1..T);
+                          teacher forcing: share of right choices on move steps (steps 1..k, solid) and stay steps
+                          (k + 1..T, dashed) vs the number of training rooms;
                           (d) I-query, test region, teacher forcing, move steps: per module, how often the query's
                           vote (its argmax within the module's block) is the destination's phase, one bar per number
                           of training rooms (lighter = fewer)
@@ -246,28 +247,28 @@ def plot_transfer(recs: list[dict], out: Path):
         legend(ax, loc="lower left")
         title(ax, "(b) test region: by k")
         ax = row[2]
-        groups = [(kind, n) for kind in ("query", "command") for n in order
-                  if any(r["interface"] == kind and r["n_rooms"] == n and "test_region" in r["sets"] for r in rs)]
-        xg = np.arange(len(groups))
-        for j, (key, lab, alpha) in enumerate((("move_acc", "move steps (1..k)", 1.0),
-                                                ("stay_acc", "stay steps (k + 1..T)", 0.45))):
-            vals = [[r["sets"]["test_region"]["steps"][key] for r in rs if r["interface"] == g[0] and r["n_rooms"] == g[1]]
-                    for g in groups]
-            ax.bar(xg + (j - 0.5) * 0.36, [np.mean(v) for v in vals], width=0.34, yerr=[np.std(v) for v in vals],
-                   color=[KIND_COLOR[g[0]] for g in groups], alpha=alpha, edgecolor="white", linewidth=2,
-                   error_kw={"ecolor": TEXT_2, "capsize": 2})
-            for xi, v in zip(xg, vals):
-                ax.text(xi + (j - 0.5) * 0.36, min(np.mean(v), 1.0) + 0.03, f"{np.mean(v):.2f}", ha="center",
-                        fontsize=7, color=TEXT)
-        ax.bar([0], [0], color=MUTED, label="move steps (1..k), solid")
-        ax.bar([0], [0], color=MUTED, alpha=0.45, label="stay steps (k + 1..T), light")
-        ax.set_xticks(xg)
-        ax.set_xticklabels([f"{'I-query' if g[0] == 'query' else 'I-command'}\n{g[1]} room{'s' if g[1] != 1 else ''}"
-                            for g in groups], fontsize=7.5, color=TEXT)
-        ax.set_ylim(0, 1.12)
+        for kind in ("query", "command"):
+            for key, ls, lab in (("move_acc", "-", "move steps (1..k)"), ("stay_acc", "--", "stay steps (k + 1..T)")):
+                m, sd = [], []
+                for n in order:
+                    v = [r["sets"]["test_region"]["steps"][key] for r in rs
+                         if r["interface"] == kind and r["n_rooms"] == n and "test_region" in r["sets"]]
+                    m.append(np.mean(v) if v else np.nan)
+                    sd.append(np.std(v) if v else np.nan)
+                if np.all(np.isnan(m)):
+                    continue
+                dx = {"query": -0.06, "command": 0.06}[kind]
+                ok = ~np.isnan(m)
+                ax.errorbar(x[ok] + dx, np.asarray(m)[ok], yerr=np.asarray(sd)[ok], color=KIND_COLOR[kind], ls=ls,
+                            lw=2 if ls == "-" else 1.5, marker="o", ms=4, capsize=2,
+                            label=f"{KIND_LABEL[kind]}: {lab}")
+        ax.set_xticks(x)
+        ax.set_xticklabels([str(n) for n in order], color=TEXT)
+        ax.set_xlim(-0.5, len(order) - 0.5)
+        ax.set_xlabel("training rooms")
         ax.set_ylabel("right choices (teacher forcing)")
         axis_labels(ax)
-        legend(ax, loc="lower left")
+        legend(ax, loc="lower right")
         title(ax, "(c) test region: which steps go wrong")
         ax = row[3]
         qn = [n for n in order if any(r["interface"] == "query" and r["n_rooms"] == n and "test_region" in r["sets"]
@@ -291,11 +292,12 @@ def plot_transfer(recs: list[dict], out: Path):
         ax.set_ylim(0, 1.05)
         ax.set_ylabel("module votes for the right phase")
         axis_labels(ax)
-        legend(ax, loc="lower left", title="I-query, training rooms", title_fontsize=7.5)
+        legend(ax, loc="upper center", bbox_to_anchor=(0.5, -0.12), ncol=3, title="I-query, training rooms",
+               title_fontsize=7.5)
         title(ax, "(d) I-query, test region, move steps: per module")
     fig.tight_layout()
     out.mkdir(parents=True, exist_ok=True)
-    fig.savefig(out / "t1_rooms_transfer.png", dpi=150, facecolor="white")
+    fig.savefig(out / "t1_rooms_transfer.png", dpi=150, facecolor="white", bbox_inches="tight")
     plt.close(fig)
     print(f"wrote {out / 't1_rooms_transfer.png'}")
 
