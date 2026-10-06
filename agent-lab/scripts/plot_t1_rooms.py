@@ -117,10 +117,17 @@ def plot_check(check_dirs: list[Path], out: Path):
         subs = per[0]["region"]["subsets"]
         y = np.arange(len(subs))[::-1]
         frac = [s["frac_test_positions_seen"] for s in subs]
-        ax.barh(y, frac, height=0.6, color=BLUE, edgecolor="white", linewidth=2)
+        ax.barh(y + 0.17, frac, height=0.32, color=BLUE, edgecolor="white", linewidth=2,
+                label="whole training region")
         for yy, f, s in zip(y, frac, subs):
-            ax.text(f + 0.02, yy, f"{f:.2f}  ({s['n_combinations']} combinations)", va="center", fontsize=7.5,
-                    color=TEXT)
+            ax.text(1.13, yy, f"{s['n_combinations']} combinations", va="center", fontsize=7.5, color=TEXT)
+        if "home_subsets" in per[0]["region"]:
+            home = [s["frac_test_positions_seen"] for s in per[0]["region"]["home_subsets"]]
+            ax.barh(y - 0.17, home, height=0.32, color=BLUE_RAMP[0], edgecolor="white", linewidth=2,
+                    label=f"one room ({per[0]['region']['home_room']}, the single-room runs)")
+            for yy, f in zip(y, home):
+                ax.text(f + 0.01, yy - 0.17, f"{f:.2f}", va="center", fontsize=7, color=TEXT_2)
+        legend(ax, loc="upper center", bbox_to_anchor=(0.45, -0.2), ncol=1)
         ax.set_yticks(y)
         ax.set_yticklabels(["modules " + ", ".join(str(m) for m in s["modules"]) for s in subs], fontsize=8,
                            color=TEXT)
