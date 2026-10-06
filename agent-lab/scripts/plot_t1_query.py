@@ -3,6 +3,9 @@ simulation).
 
 Run from agent-lab/:
     .venv/bin/python -m scripts.plot_t1_query --check-dirs <1D check dir> [<2D check dir>] [--out DIR]
+    .venv/bin/python -m scripts.plot_t1_query --run-dirs <run dir>                     # one trained model
+    .venv/bin/python -m scripts.plot_t1_query --run-dirs <sweep dir>/q*_s[0-9] [...] [--ref-dirs <I-command runs>] \
+        --out DIR
 
 No-training check (scripts/t1_query_check.py; figures go to <first check dir>/figures/):
     t1_query_check.png    one row per room, mean over seeds (bars = sd). (a) full-rank hand-set address query vs beta
@@ -12,12 +15,28 @@ No-training check (scripts/t1_query_check.py; figures go to <first check dir>/fi
                           the keys' top principal directions, and the cos / sin of the largest modules' phases;
                           (c) the scripted policy through the rollout: answer right per condition (bars) and answer =
                           the start's item (orange dots)
+One run (figures go to <run dir>/figures/):
+    t1_query_training.png (a) training losses (query: cross-entropy of the scores against the correct slot; answer)
+                          vs step; (b) validation: closed-loop answer accuracy, last slot = destination, attention on the
+                          destination, teacher-forced accuracy
+    t1_query_test.png     test set, new placements. (a) answer accuracy vs k: teacher, closed (soft), closed (hard);
+                          (b) answer right per condition (bars) and answer = the start's item (orange dots);
+                          (c) closed loop: attention on the correct slot at each step, mean over trials, one line per k
+A sweep (figures go to --out, default <first run dir>/../figures/; --ref-dirs: I-command runs of scripts.t1_rnn_train,
+drawn as horizontal references, mean +- sd over seeds, one style per (address readback, readback rank)):
+    t1_query_rank.png     by query rank ("full" at the right), mean over seeds (bars = sd), one row per room:
+                          (a) closed-loop answer accuracy, soft (solid) and hard (dashed); (b) last slot = destination;
+                          (c) answer right given the right last slot; (d) attention on the destination
+    t1_query_curves.png   validation closed-loop accuracy vs step, mean over seeds, one line per query rank; the
+                          I-command references in gray
 """
 
 from __future__ import annotations
 
 import argparse
 import json
+import math
+from collections import defaultdict
 from pathlib import Path
 
 import matplotlib
@@ -26,8 +45,9 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt  # noqa: E402
 import numpy as np  # noqa: E402
 
-from scripts.plot_t1_handset import AQUA, BLUE, MUTED, ORANGE, TEXT, TEXT_2, axis_labels, style, title  # noqa: E402
-from scripts.plot_t1_seek import legend  # noqa: E402
+from scripts.plot_t1_handset import (AQUA, BLUE, BLUE_RAMP, MUTED, ORANGE, TEXT, TEXT_2, axis_labels, style,  # noqa: E402
+                                     title)
+from scripts.plot_t1_seek import cond, legend, load_run, rank_colors  # noqa: E402
 
 # scripted conditions in display order, with labels
 SCRIPTED = [("teacher", "teacher (correct slots)"), ("closed", "closed, soft"), ("closed_hard", "closed, hard"),
@@ -139,13 +159,243 @@ def plot_check(check_dirs: list[Path], out: Path):
     print(f"wrote {out / 't1_query_check.png'}")
 
 
+# --- one run -------------------------------------------------------------------------------------
+
+def _run_label(s: dict) -> str:
+    c = s["config"]
+    return (f"{c['hpc']['dim']}D, I-query (keys {c['query']['keys']}), query {s['query']}, readback {s['readback']}, "
+            f"seed {s['seed']}; {c['train']['n_steps']} steps")
+
+
+def plot_training(run: dict, out: Path):
+    s, log = run["summary"], run["log"]
+    steps = [e["step"] for e in log]
+    fig, axes = plt.subplots(1, 2, figsize=(12, 3.9))
+    ax = axes[0]
+    style(ax)
+    for key, color, lab in (("query", BLUE, "query (cross-entropy vs correct slot)"),
+                            ("answer", ORANGE, "answer (cross-entropy)")):
+        ax.plot(steps, [e["train"][key] for e in log], color=color, lw=2, label=lab)
+    ax.set_yscale("log")
+    ax.set_xlabel("optimizer step")
+    ax.set_ylabel("training loss")
+    axis_labels(ax)
+    legend(ax, loc="upper right")
+    title(ax, "(a) training losses (teacher forcing)")
+    ax = axes[1]
+    style(ax)
+    ax.plot(steps, [e["val"]["closed"]["acc"] for e in log], color=BLUE, lw=2, label="closed: answer right")
+    ax.plot(steps, [e["val"]["closed"]["addr_ok"] for e in log], color=BLUE, lw=1.5, ls="--",
+            label="closed: last slot = destination")
+    ax.plot(steps, [e["val"]["closed"]["att_final"] for e in log], color=AQUA, lw=1.5,
+            label="closed: attention on destination")
+    ax.plot(steps, [e["val"]["teacher"]["acc"] for e in log], color=MUTED, lw=1.5, label="teacher: answer right")
+    ax.set_ylim(-0.03, 1.05)
+    ax.set_xlabel("optimizer step")
+    ax.set_ylabel("validation, share of queries")
+    axis_labels(ax)
+    legend(ax, loc="lower right")
+    title(ax, "(b) validation (new placements)")
+    fig.suptitle(_run_label(s), x=0.01, ha="left", fontsize=9, color=TEXT_2)
+    fig.tight_layout()
+    fig.savefig(out / "t1_query_training.png", dpi=150, facecolor="white")
+    plt.close(fig)
+
+
+TEST_CONDS = [("teacher", "teacher (correct slots)"), ("closed", "closed, soft"), ("closed_hard", "closed, hard"),
+              ("cut_readback", "cut item readback"), ("cut_address", "cut address readback"),
+              ("cut_query", "query = 0"), ("freeze_query", "memory ignores query")]
+
+
+def plot_test(run: dict, out: Path):
+    s, arr = run["summary"], run["arrays"]
+    fig, axes = plt.subplots(1, 3, figsize=(18, 4.2), gridspec_kw={"width_ratios": [1, 1.1, 1]})
+    ax = axes[0]
+    style(ax)
+    ks = [r["k"] for r in cond(s, "closed")["by_k"]]
+    for name, color, ls, lab in (("teacher", MUTED, "-", "teacher"), ("closed", BLUE, "-", "closed, soft"),
+                                 ("closed_hard", BLUE, "--", "closed, hard")):
+        ax.plot(ks, [r["acc"] for r in cond(s, name)["by_k"]], color=color, lw=2, ls=ls, marker="o", ms=3, label=lab)
+    ax.set_ylim(-0.03, 1.05)
+    ax.set_xlabel("k (steps)")
+    ax.set_ylabel("answer right")
+    axis_labels(ax)
+    legend(ax, loc="lower left")
+    title(ax, "(a) answer accuracy by k")
+
+    ax = axes[1]
+    style(ax)
+    names = [(n, lab) for n, lab in TEST_CONDS if any(c["name"] == n for c in s["conditions"])]
+    y = np.arange(len(names))[::-1]
+    acc = [cond(s, n)["overall"]["acc"] for n, _ in names]
+    ax.barh(y, acc, height=0.62, color=BLUE, edgecolor="white", linewidth=2, label="answer right")
+    ax.plot([cond(s, n)["overall"]["answer_is_start_item"] for n, _ in names], y, lw=0, marker="o", ms=6,
+            color=ORANGE, label="answer = start's item")
+    for yy, a in zip(y, acc):
+        ax.text(a + 0.02, yy, f"{a:.3f}", va="center", fontsize=7.5, color=TEXT)
+    ax.set_yticks(y)
+    ax.set_yticklabels([lab for _, lab in names], fontsize=8, color=TEXT)
+    ax.set_xlim(0, 1.15)
+    ax.axvline(s["chance"], color=MUTED, lw=1, ls=":")
+    ax.set_xlabel(f"share of {s['n_test']} test queries (dotted: chance 1/L)")
+    axis_labels(ax)
+    legend(ax, loc="center", bbox_to_anchor=(0.6, 0.3))
+    title(ax, "(b) conditions")
+
+    ax = axes[2]
+    style(ax)
+    att, kk = arr["closed/att_target"], arr["test/k"]
+    T = att.shape[0]
+    show = sorted({ks[0], ks[len(ks) // 4], ks[len(ks) // 2], ks[3 * len(ks) // 4], ks[-1]})
+    colors = {k: c for k, c in zip(show, [BLUE_RAMP[i] for i in np.linspace(1, len(BLUE_RAMP) - 1, len(show))
+                                          .round().astype(int)])}
+    for k in show:
+        ax.plot(np.arange(1, T + 1), att[:, kk == k].mean(axis=1), color=colors[k], lw=2, marker="o", ms=3,
+                label=f"k = {k}")
+    ax.set_ylim(-0.03, 1.05)
+    ax.set_xlabel("step t")
+    ax.set_ylabel("attention on the correct slot")
+    axis_labels(ax)
+    legend(ax, loc="lower left", ncol=2)
+    title(ax, "(c) closed loop: attention on the correct slot")
+    fig.suptitle(_run_label(s), x=0.01, ha="left", fontsize=9, color=TEXT_2)
+    fig.tight_layout()
+    fig.savefig(out / "t1_query_test.png", dpi=150, facecolor="white")
+    plt.close(fig)
+
+
+# --- a sweep -------------------------------------------------------------------------------------
+
+def _qrank(s: dict) -> float:
+    r = s["config"]["pfc"]["query_rank"]
+    return math.inf if r is None else r
+
+
+def _ref_label(s: dict) -> str:
+    c = s["config"]
+    addr = " + address readback" if c["task"].get("address_readback") else ""
+    return f"I-command{addr}, readback {s['readback']}"
+
+
+REF_STYLE = [(ORANGE, "-"), (MUTED, "--"), (AQUA, "-."), (TEXT_2, ":")]
+
+
+def _refs(refs: list[dict]) -> dict:
+    """{(dim, label): [summaries]} of the I-command reference runs."""
+    out = defaultdict(list)
+    for r in refs:
+        s = r["summary"]
+        out[(s["config"]["hpc"]["dim"], _ref_label(s))].append(s)
+    return out
+
+
+def plot_rank(runs: list[dict], out: Path, refs: list[dict]):
+    groups = defaultdict(list)
+    for run in runs:
+        s = run["summary"]
+        groups[(s["config"]["hpc"]["dim"], _qrank(s))].append(s)
+    ref = _refs(refs)
+    ref_labels = sorted({lab for _, lab in ref})
+    dims = sorted({k[0] for k in groups})
+    fig, axes = plt.subplots(len(dims), 4, figsize=(21, 4.1 * len(dims)), squeeze=False)
+    cols = [("acc", "answer right, closed loop"), ("addr_ok", "last slot = destination"),
+            ("acc_given_addr_ok", "answer right | last slot right"), ("att_final", "attention on destination")]
+    for row, (ax_row, dim) in enumerate(zip(axes, dims)):
+        ranks = sorted(r for d, r in groups if d == dim)
+        x = np.arange(len(ranks))
+        labels = ["full" if r == math.inf else str(int(r)) for r in ranks]
+        for j, (ax, (key, ylab)) in enumerate(zip(ax_row, cols)):
+            style(ax)
+            for name, ls, lab in (("closed", "-", "I-query, soft"), ("closed_hard", "--", "I-query, hard")):
+                if key == "att_final" and name == "closed_hard":
+                    continue
+                vals = [[cond(s, name)["overall"][key] for s in groups[(dim, r)]] for r in ranks]
+                m = [np.nanmean([np.nan if v is None else v for v in vv]) for vv in vals]
+                sd = [np.nanstd([np.nan if v is None else v for v in vv]) for vv in vals]
+                ax.errorbar(x, m, yerr=sd, color=BLUE, lw=2, ls=ls, marker="o", ms=4, capsize=2, label=lab)
+            if key != "att_final":
+                for (color, ls), lab in zip(REF_STYLE, ref_labels):
+                    ss = ref.get((dim, lab))
+                    if not ss:
+                        continue
+                    v = np.array([np.nan if cond(s, "closed")["overall"][key] is None
+                                  else cond(s, "closed")["overall"][key] for s in ss])
+                    ax.axhline(np.nanmean(v), color=color, lw=1.6, ls=ls, label=f"{lab} (n = {len(ss)})")
+                    ax.axhspan(np.nanmean(v) - np.nanstd(v), np.nanmean(v) + np.nanstd(v), color=color, alpha=0.08,
+                               lw=0)
+            ax.set_xticks(x)
+            ax.set_xticklabels(labels)
+            ax.set_ylim(-0.03, 1.05)
+            ax.set_xlabel("query rank")
+            ax.set_ylabel(ylab)
+            axis_labels(ax)
+            if j == 0:
+                legend(ax, loc="lower right")
+            title(ax, f"({'abcdefgh'[4 * row + j]}) {dim}D: {ylab}")
+    fig.tight_layout()
+    fig.savefig(out / "t1_query_rank.png", dpi=150, facecolor="white")
+    plt.close(fig)
+
+
+def plot_curves(runs: list[dict], out: Path, refs: list[dict]):
+    dims = sorted({r["summary"]["config"]["hpc"]["dim"] for r in runs})
+    color = rank_colors({_qrank(r["summary"]) for r in runs})
+    fig, axes = plt.subplots(1, len(dims), figsize=(7 * len(dims), 4), squeeze=False)
+    for ax, dim in zip(axes[0], dims):
+        style(ax)
+        curves = defaultdict(list)
+        for run in runs:
+            if run["summary"]["config"]["hpc"]["dim"] == dim:
+                curves[_qrank(run["summary"])].append(
+                    ([e["step"] for e in run["log"]], [e["val"]["closed"]["acc"] for e in run["log"]]))
+        for rank in sorted(curves):
+            n = min(len(c[1]) for c in curves[rank])
+            ax.plot(curves[rank][0][0][:n], np.mean([c[1][:n] for c in curves[rank]], axis=0), color=color[rank], lw=2,
+                    label="query full" if rank == math.inf else f"query r = {int(rank)}")
+        rc = defaultdict(list)
+        for r in refs:
+            s = r["summary"]
+            if s["config"]["hpc"]["dim"] == dim:
+                rc[_ref_label(s)].append(([e["step"] for e in r["log"]], [e["val"]["closed"]["acc"] for e in r["log"]]))
+        for (c, ls), (lab, cs) in zip(REF_STYLE[1:], sorted(rc.items())):
+            n = min(len(x[1]) for x in cs)
+            ax.plot(cs[0][0][:n], np.mean([x[1][:n] for x in cs], axis=0), color=MUTED, lw=1.6, ls=ls, label=lab)
+        ax.set_ylim(-0.03, 1.05)
+        ax.set_xlabel("optimizer step")
+        ax.set_ylabel("validation accuracy, closed loop")
+        axis_labels(ax)
+        legend(ax, loc="lower right", ncol=2)
+        title(ax, f"{dim}D (mean over seeds)")
+    fig.tight_layout()
+    fig.savefig(out / "t1_query_curves.png", dpi=150, facecolor="white")
+    plt.close(fig)
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--check-dirs", nargs="*", type=Path, default=[])
+    ap.add_argument("--run-dirs", nargs="*", type=Path, default=[])
+    ap.add_argument("--ref-dirs", nargs="*", type=Path, default=[], help="I-command runs (scripts.t1_rnn_train)")
     ap.add_argument("--out", type=Path, default=None)
     args = ap.parse_args()
     if args.check_dirs:
         plot_check(args.check_dirs, args.out or args.check_dirs[0] / "figures")
+    runs = [load_run(d) for d in args.run_dirs]
+    if len(runs) == 1 and not args.ref_dirs:
+        out = args.out or runs[0]["dir"] / "figures"
+        out.mkdir(parents=True, exist_ok=True)
+        plot_training(runs[0], out)
+        plot_test(runs[0], out)
+        print(f"wrote {out}")
+    elif runs:
+        out = args.out or runs[0]["dir"].parent / "figures"
+        out.mkdir(parents=True, exist_ok=True)
+        refs = [load_run(d) for d in args.ref_dirs]
+        plot_rank(runs, out, refs)
+        plot_curves(runs, out, refs)
+        (out / "SOURCES.txt").write_text("I-query runs:\n" + "\n".join(str(r["dir"]) for r in runs)
+                                         + "\nI-command references:\n" + "\n".join(str(r["dir"]) for r in refs) + "\n")
+        print(f"wrote {out}")
 
 
 if __name__ == "__main__":

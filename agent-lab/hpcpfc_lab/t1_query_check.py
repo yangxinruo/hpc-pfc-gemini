@@ -20,14 +20,12 @@ episode as I-command's HPC, a hand-set query reaches the ceiling, and how much r
 
 from __future__ import annotations
 
-import dataclasses
-
 import numpy as np
 import torch
 
-from hpcpfc_lab.hpc.routes import Box
-from hpcpfc_lab.pfc.bridge import HPCBatch, Room
+from hpcpfc_lab.pfc.bridge import HPCBatch
 from hpcpfc_lab.pfc.query import QueryMemory, room_keys
+from hpcpfc_lab.t1_ood import new_room_world
 from hpcpfc_lab.t1_query import ScriptedQuery, memory, rollout, summarize, trial_metrics, vocab_t
 from hpcpfc_lab.t1_rnn import ScriptedT1, World, eval_batch
 from hpcpfc_lab.t1_rnn import rollout as rnn_rollout
@@ -171,17 +169,6 @@ def scripted_check(world: World, batch, betas) -> dict:
         res = rollout(ScriptedQuery(world, beta, basis=B), world, batch, "closed", mem=mem)
         out["conditions"][f"fourier_r{r}"] = _cond(world, batch, res)
     return out
-
-
-def new_room_world(world: World, lower) -> World:
-    """The same scaffold and vocabulary, a room of the same size with lower corner `lower` (route and place states
-    rebuilt there)."""
-    box = world.room.box
-    lower = tuple(int(c) for c in lower)
-    if len(lower) == 1 and box.dim == 2:
-        lower = lower * 2
-    room = Room.build(world.room.scaffold, Box(box.dim, box.size, lower), world.room.pinv_cutoff)
-    return dataclasses.replace(world, room=room)
 
 
 def icommand_check(world: World, batch) -> dict:

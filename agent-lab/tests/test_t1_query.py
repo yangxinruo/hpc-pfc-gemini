@@ -14,8 +14,10 @@ from hpcpfc_lab.pfc.query import QueryMemory, key_weights, room_keys
 from hpcpfc_lab.pfc.rnn import PFCParams, PFCRNN
 from hpcpfc_lab.t1_query import (ScriptedQuery, evaluate, load_t1_query_config, losses, make_model, memory, n_key,
                                  query_config_from_raw, rollout, slot_targets, train, trial_metrics, vocab_t)
-from hpcpfc_lab.t1_query_check import evaluate_checks, new_room_world, run_checks
+from hpcpfc_lab.t1_ood import evaluate_new_room, interface_of, new_room_world
+from hpcpfc_lab.t1_query_check import evaluate_checks, run_checks
 from hpcpfc_lab.t1_rnn import ScriptedT1, build_world, config_from_raw, eval_batch
+from hpcpfc_lab.t1_rnn import train as rnn_train
 from hpcpfc_lab.t1_rnn import rollout as rnn_rollout
 from hpcpfc_lab.t1_rnn import trial_metrics as rnn_trial_metrics
 from hpcpfc_lab.t1_task import sample_placements
@@ -252,3 +254,25 @@ def test_shipped_configs_and_validation():
         query_config_from_raw(_raw(1, pfc={"query_rank": 0}))                  # I-query needs a query channel
     with pytest.raises(ValueError):
         query_config_from_raw(_raw(1, query={"keys": "place"}))
+
+
+def test_new_room_evaluation_of_trained_runs(tmp_path):
+    """evaluate_new_room loads a finished run of either interface and evaluates it in the new room."""
+    rq = tmp_path / "query"
+    rq.mkdir()
+    raw_q = _raw(1)
+    model = train(build_world(query_config_from_raw(raw_q), 0), rq, log=lambda s: None)
+    torch.save(model.state_dict(), rq / "model.pt")
+    (rq / "config.json").write_text(json.dumps({"raw": raw_q, "seed": 0}))
+    rc = tmp_path / "command"
+    rc.mkdir()
+    raw_c = _raw(1)
+    raw_c.pop("query"), raw_c.pop("check")
+    raw_c["pfc"] = {**raw_c["pfc"], "query_rank": 0}
+    model = rnn_train(build_world(config_from_raw(raw_c), 0), rc, log=lambda s: None)
+    torch.save(model.state_dict(), rc / "model.pt")
+    (rc / "config.json").write_text(json.dumps({"raw": raw_c, "seed": 0}))
+    assert interface_of(raw_q) == "query" and interface_of(raw_c) == "command"
+    for rd, kind, first in ((rq, "query", "teacher"), (rc, "command", "teacher")):
+        k, summary, _ = evaluate_new_room(rd, NEW_ROOM[1])
+        assert k == kind and summary["room_lower"] == NEW_ROOM[1] and summary["conditions"][0]["name"] == first
