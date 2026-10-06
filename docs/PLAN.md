@@ -51,7 +51,19 @@ HPC 一侧的 bridge 在 `agent-lab/hpcpfc_lab/pfc/bridge.py`，训练的 PFC �
 - 带噪的线索（测试时）：回忆正确率 = 手工版 / T0；但训练里跳那一步的 e 总是 0，带噪时 e ≠ 0 让 PFC 数错步（full 读回严重，秩 4 几乎不受影响）。
 任务、训练和评估在 `agent-lab/hpcpfc_lab/t1_cue.py`，不训练的检查在 `agent-lab/hpcpfc_lab/t1_cue_check.py`，模式补全在 `agent-lab/hpcpfc_lab/pfc/bridge.py`。
 
-下一步（待用户定）：训练时 LEC 里放 PFC 自己的 s̃ 还是 X（或训练时加线索噪声）；变体 1 回忆错了要不要重试；为回忆优化的线索需要多少秩（内容线索算不算低维指令）；
+**阶段 2 第六步：T1 第一种形式上比较 I-command 与 I-query**（2026-10-05，`agent-lab/handoffs/2026-10-05_t1-iquery.md`；设定见 `decisions.md`）。
+I-query 的 HPC 是 L 个槽的 key-value 记忆（key = value = [g; item]）：PFC 每步发 query，softmax 取回，收到取回的地址和 item；没有想象速度，PFC 自己把地址转一格。
+内容寻址（key 只有 item）做不了第一种形式（目标没有内容线索，构造使然），所以这里比较的是"地址运算放在 PFC 还是 MEC"。
+- 训练房间：query 秩 ≤ 4 在 chance，1D 秩 ≥ 8、2D 秩 ≥ 16 到约 0.97（手写 query 秩 4–6 / 8–12 就够，随机子空间要 ≈ 24）。
+  I-query 学得慢：5000 步 0.97（错在 k = 1、2），15000 步 0.994 / 0.999；I-command 5000 步就到。
+- **新房间**（同一个 scaffold 上另一处同样大小的房间，只评估）：I-command 不变（不加地址时逐项相同，构造使然）；
+  I-query 1D 0.57–0.88、2D 0.04–0.41，训练到 ceiling 的 15000 步模型 1D 0.83、2D 0.10。失败在"把地址往 d 转一格"（2D 新房间每个移动步 0.54 对），复制地址没有问题。
+- 训练环境的数量（1D）：I-query 要 64 个环境才接近 ceiling，I-command 16 个就到 0.97（I-query 更容易背地图）。留出的 k（内插）、item 读回秩 4–64 分不开两者。
+- 配对的 I-command（读回里加 MEC 的地址）会用地址数步（切断 → 0.06–0.08），但在新房间里照样不变。
+- 保留：两者都只在一个房间里训练；新房间的差距有一部分来自 MEC 的转动本来就精确、和位置无关（构造），测到的是"单房间训练的 GRU 学不到可迁移的转动"。
+任务、训练和评估在 `agent-lab/hpcpfc_lab/t1_query.py`，记忆在 `agent-lab/hpcpfc_lab/pfc/query.py`，不训练的检查在 `agent-lab/hpcpfc_lab/t1_query_check.py`，新房间在 `agent-lab/hpcpfc_lab/t1_ood.py`。
+
+下一步（待用户定）：多房间训练的 I-query（分开"接口本身"和"训练分布"）；训练时 LEC 里放 PFC 自己的 s̃ 还是 X（或训练时加线索噪声）；变体 1 回忆错了要不要重试；为回忆优化的线索需要多少秩（内容线索算不算低维指令）；
 aliasing 的目标（两个变体都有训练的 PFC 了）；CA1 误差的非线性变体（见"待定的设计选择"）；ŝ 不干净的条件下的变体 2（带噪的 s̃、L > Np）。
 
 ## 核心问题
@@ -88,7 +100,7 @@ h_{t+1} = ReLU(A g_{t+1} − θ)   # CA3：这个地址的索引
 ŝ_{t+1} = D h_{t+1}             # CA3 → CA1：记忆中这里应该是什么（线性，不取 sign）
 e_{t+1} = x_{t+1} − ŝ_{t+1}     # x：经 EC3 直接到达 CA1 的输入
 CA1 输出 = [ŝ, e]               # 同时编码预测和误差（同 Chen 2024）
-→ PFC：低秩读出 U Vᵀ [ŝ; e]，秩 r 要扫
+→ PFC：读出 U Vᵀ [ŝ; e]，秩 r 要扫（不预设为低维，2026-10-05）
 ```
 
 - **编码模式**：`x` 是当前的真实观测，`e` 是新奇信号（熟悉的地方接近 0）。paper 2 用它决定何时写入。**保留**（2026-10-03，见 `decisions.md`）。
@@ -141,6 +153,8 @@ teacher forcing 训练、闭环测试；item 词表 K = 256，按环境（摆放
 停 = 速度 softmax 里的"不动"，答案 = 走的步数；不在场的目标训练、测试都放。
 变体 1（2026-10-05）：线索 = d 的 one-hot + k / k_max（X 不进 cell）；模式补全的开关 = 速度 softmax 里加一类"跳"；s̃ = U_c V_cᵀ·X 的 one-hot，
 只在"跳"的那一步放进 LEC（之后 LEC 清空），用 X 的模式监督、CA1 比较里 detach，teacher forcing 时放 PFC 自己的 s̃；答案 = 词表 softmax；回忆错了不重试。
+I-query（T1 第一种形式，2026-10-05）：同一个 GRU、读回和答案头，没有速度头；query q = U_q V_qᵀ h（秩要扫），打分 = 10·q·key，softmax 取回；
+PFC 每步收到取回的地址 ĝ（full，接在 cue 后面）和 item（读回秩 32）；teacher forcing 时按正确槽取回，loss = 打分对正确槽的交叉熵 + 答案交叉熵。
 
 ## 接口条件（自变量）
 
@@ -148,11 +162,13 @@ teacher forcing 训练、闭环测试；item 词表 K = 256，按环境（摆放
 |---|---|---|
 | I-bottom-up | 只有 HPC → PFC | Xie et al. 2025 |
 | I-internal | 没有自上而下通道，靠 HPC 内部的时间 context（经上面的 context 入口） | Hasselmo & Eichenbaum 2005 |
-| I-query | PFC 学 query → softmax 取回 → 送回 PFC | Zheng et al. 2025 |
-| I-command | PFC → {想象速度 → MEC，context → context 入口，内容线索 → LEC，模式}；HPC → PFC 经 CA1 低秩读回 | 主假设 |
+| I-query | PFC 学 query → softmax 取回 → 送回 PFC（T1 第一种形式已实现：L 个槽，key = value = [g; item]，2026-10-05） | Zheng et al. 2025 |
+| I-command | PFC → {想象速度 → MEC，context → context 入口，内容线索 → LEC，模式}；HPC → PFC 经 CA1 读回 | 主假设 |
 | I-command + I-query | 两者都有 | — |
 
 每个通道扫秩（1、2、4、8……）。各条件的参数量、训练量要匹配。
+**H1 只约束 PFC → HPC 的指令是低维的；HPC → PFC 读回的秩是扫描变量，不预设为低维**（2026-10-05，见 `decisions.md`）：
+笔记和文献里没有 HPC → mPFC 低维的证据；Julian 2026 说的是读回落在 PFC 的哪个子空间（H3），不是读回的容量。
 
 ## 任务（task 定义放 `shared/`）
 
@@ -195,7 +211,11 @@ teacher forcing 训练、闭环测试；item 词表 K = 256，按环境（摆放
   训练时放 X 的对照（`cue.content_teacher`，默认关）恢复读答案。备选：训练时加线索噪声；两者混合。以后 context 等通道也会遇到同样的选择。
 - PFC 训练：**已定先监督**（2026-10-03，见 `decisions.md`）；需要行为自然涌现时（T2 / T3）再考虑 RL。
   T1 第一种形式里 teacher forcing 训练、闭环测试够用（闭环和 teacher forcing 只差在数步，2026-10-03）。
-- T1 训练的 PFC 还没做的：vanilla RNN 变体；OOD（留出的 k、训练环境的数量即"背地图 vs 用 HPC"的对照、aliasing、新房间），config 里留了位置；full 读回训练更久确认能到 ceiling。
+- T1 训练的 PFC 还没做的：vanilla RNN 变体；full 读回训练更久确认能到 ceiling。OOD 在 I-query 比较里做了（新房间、留出的 k 内插、训练环境的数量，2026-10-05）；
+  还没做：k 的外推、aliasing、多房间训练。
+- I-query（2026-10-05 起）还没做的：**多房间训练的 I-query**（每个 trial 换房间，测试用没见过的房间；区分"接口本身"和"训练分布"，决定 H1 里"泛化"那一半怎么写）；
+  k 的外推；第二种形式变体 1 上的 I-query（用内容 X 查地址）和 I-command + I-query；aliasing（key 含地址时第一种形式不受影响，内容 key 会混淆）；
+  score_scale（固定 10，没扫）；query 的参数量（key 含 3600 维 item，秩 r 的 query 有 3778·r 个参数）。
   变体 2 还没做的：ŝ 不干净的条件；分析学出来的 V（为什么低秩就够、为什么偏向用内容通道）。
   变体 1 还没做的：为回忆本身优化的线索（不用 X 的模式监督，需要梯度穿过模式补全或 RL）；训练时加线索噪声；回忆错了重试。
 - 绑定的实现：沿用 Vector-HaSH 的 pseudo-inverse / Hebbian，还是其他。
@@ -209,6 +229,8 @@ teacher forcing 训练、闭环测试；item 词表 K = 256，按环境（摆放
   也就是说，秩只在"读回固定 + 只能靠 CA1 的比较"时是瓶颈；变体 2 里 ŝ 仍是干净的，ŝ 不干净的条件还没测。
   训练的 PFC（变体 1，2026-10-05）：读回秩 4 就够（同第一种形式）；**内容线索**（用 X 的模式监督）要秩 ≈ 192 才能可靠回忆（≥ 0.98，≈ 词表大小 K = 256），
   秩 128 约 0.82。内容线索是 I-command 里唯一需要高秩的通道；它算不算"低维指令"、为回忆优化的线索要多少秩，待用户判断。
+  I-query（第一种形式，2026-10-05）：query 秩 1D ≥ 8、2D ≥ 16（手写下限 4–6 / 8–12，随机子空间 ≈ 24）；HPC → PFC 读回秩不再预设为低维，主比较用秩 32；
+  item 读回秩 4–64 不起作用（attention 很尖，取回的 item 是干净的）。
 - CA1 的误差是否非线性（2026-10-04 提出，待用户定）：线性的 e 下，CA1 的比较绕不过读回的瓶颈，PFC 知道目标时也不需要它（见"CA1 比较层"）。
   如果 CA1 的误差是非线性的（例如正、负误差两群各自整流，均值就是一个秩 1 的不匹配信号），CA1 在 Ns 维里比较、只送回低维信号，可能比 PFC 自己比较有优势。还没实现。
 - T2a 怎样把回溯性编码和前瞻性编码分开。

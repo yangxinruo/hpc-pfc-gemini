@@ -2,6 +2,27 @@
 
 每条：日期 + 决定 + 理由。只记已经由用户确认的决定。新的写在最上面。
 
+## 2026-10-05 T1 第一种形式：I-query 与 I-command 的比较（结果详见 `agent-lab/handoffs/2026-10-05_t1-iquery.md`）
+
+- **先做第一种形式**。理由：I-command 的结果和 checkpoint 都在，控制只有速度一个通道，比较最干净。
+- **I-query 的记忆：key = value = [g; item]**，只存环境里编码时走过的 L 个位置（和 I-command 绑定的是同一批"位置–item"）；
+  key_i = [g_i/√M; s_i/√Ns]（两部分各自归一到模长 1），取回 [ĝ; ŝ] = Σ a_i value_i，用任何一部分去查都取回整个槽。
+  理由：第一种形式里目标没有内容线索，key 只有 item（Zheng 式）时构造上做不了；value 含 g，以后按内容查（变体 1）才能取回地址。
+  备选：key 只有 grid 码；key 只有 item（只作不训练的对照）；key = CA3 的 place 码。
+- **地址读回**：PFC 每步收到取回的地址 ĝ（full，接在 cue 后面，普通学习率）；t = 0 取回动物所在位置的槽（自下而上）。
+  **配对的 I-command 对照**：读回里加 MEC 的 grid 码（`task.address_readback`），两者每步都拿到"地址 + item"，只差控制方式。
+  备选：把起点的 grid 码作为输入（PFC 自己记、自己转）；PFC 用当前 item 按内容查自己的槽（两跳，内容 query 要高秩）。
+- **query**：q = U_q V_qᵀ h（秩要扫；full = W_q），打分 = score_scale · q · key，softmax；不另设温度（PFC 学 ‖q‖）。score_scale = 10（训练方法，没有扫）。
+- **纯 I-query**（没有想象速度）；trial 结构同 I-command：每步一个 query，第 t 步正确的槽 = 起点 + min(t, k)·d。
+  备选：一次 query 直接点名终点；I-command + I-query（第一种形式里 query 多余，放到第二种形式）。
+- **HPC → PFC 读回的秩不预设为低维**：item 读回主比较用学出来的 V 秩 32，另扫 {4, 16, 64}。
+  理由：笔记和文献里没有 HPC → mPFC 低维的证据（Core Note 5.4 引的三篇都不是 HPC → mPFC；Julian 2026 说的是读回落在 PFC 的哪个子空间，任务变量只有一比特）；
+  H1 只约束 PFC → HPC，读回落在哪个子空间是 H3；之前"读回秩 4 就够"是构造使然（已绑定位置的 ŝ 是干净的 item）。
+- **训练**：同 I-command（GRU H = 128、5000 步、学习率规则、同一套测试集）；teacher forcing 时按正确槽取回（没有梯度穿过记忆），
+  loss = 每步打分对正确槽的交叉熵 + 答案交叉熵；闭环测试用 soft 取回，另报 hard。I-query 5000 步没到 ceiling 时训练更久（15000 步）再下结论。
+- **OOD**：新房间（同一个 scaffold 上另一处同样大小的房间，测试 trial 平移过去，只评估）、留出的 k（内插）、训练环境的数量（1D）。
+  aliasing 在第一种形式里不影响含地址的 key，没做；k 的外推、多房间训练没做。
+
 ## 2026-10-05 T1 第二种形式变体 1：训练的 PFC（结果详见 `agent-lab/handoffs/2026-10-05_t1-rnn-cue.md`）
 
 - **s̃ 直接从 X 的词表 one-hot 读出**（`pfc.content_source = "goal"`，同变体 2B 的内容通道），RNN 的 cue 只有 d 的 one-hot 和 k / k_max，RNN 看不到 X。
