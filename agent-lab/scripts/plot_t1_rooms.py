@@ -23,8 +23,12 @@ rooms; one row per dim; color = interface; mean over seeds, bars = sd, dots = se
                           (d) I-query, test region, teacher forcing, move steps: per module, how often the query's
                           vote (its argmax within the module's block) is the destination's phase, one bar per number
                           of training rooms (lighter = fewer)
-    t1_rooms_curves.png   --curve-dirs (multi-room runs): validation closed-loop accuracy vs step in the training
-                          region (dashed) and the test region (solid), mean over seeds, one panel per dim
+    t1_rooms_curves.png   --curve-dirs (multi-room runs; those with a new room per batch): validation closed-loop
+                          accuracy vs step in the training region (dashed) and the test region (solid), mean over
+                          seeds, one panel per dim
+    t1_rooms_curves_by_rooms.png  --curve-dirs, when they include pools: test-region validation closed-loop accuracy vs
+                          step, mean over seeds, one line per number of training rooms (I-query: blue, lighter = fewer
+                          rooms; I-command: orange, all room counts in one style), one panel per dim
 """
 
 from __future__ import annotations
@@ -302,15 +306,55 @@ def plot_transfer(recs: list[dict], out: Path):
     print(f"wrote {out / 't1_rooms_transfer.png'}")
 
 
-def plot_curves(run_dirs: list[Path], out: Path):
+def _load_logs(run_dirs: list[Path]) -> dict:
+    """{(dim, interface, n_rooms): [train_log]} of multi-room runs."""
     groups = defaultdict(list)
     for d in run_dirs:
-        saved = json.loads((d / "config.json").read_text())
-        raw = saved["raw"]
+        raw = json.loads((d / "config.json").read_text())["raw"]
+        if "rooms" not in raw or not raw["rooms"].get("train_region"):
+            continue
+        n = raw["rooms"].get("n_train_rooms")
         kind = "query" if "query" in raw else "command"
-        dim = raw["hpc"]["dim"]
         log = [json.loads(l) for l in (d / "train_log.jsonl").read_text().splitlines()]
-        groups[(dim, kind)].append(log)
+        groups[(raw["hpc"]["dim"], kind, "new / batch" if n is None else int(n))].append(log)
+    return groups
+
+
+def plot_curves_by_rooms(run_dirs: list[Path], out: Path):
+    groups = _load_logs(run_dirs)
+    dims = sorted({k[0] for k in groups})
+    fig, axes = plt.subplots(1, len(dims), figsize=(7.5 * len(dims), 4.2), squeeze=False)
+    for ax, dim in zip(axes[0], dims):
+        style(ax)
+        qn = _room_order({k[2] for k in groups if k[0] == dim and k[1] == "query"})
+        shade = dict(zip(qn, np.linspace(2, len(BLUE_RAMP) - 1, max(len(qn), 1)).round().astype(int)))
+        for kind in ("command", "query"):
+            for n in _room_order({k[2] for k in groups if k[0] == dim and k[1] == kind}):
+                logs = groups[(dim, kind, n)]
+                m = min(len(l) for l in logs)
+                steps = [e["step"] for e in logs[0][:m]]
+                v = np.array([[e["val_test"]["closed"]["acc"] for e in l[:m]] for l in logs])
+                if kind == "query":
+                    ax.plot(steps, v.mean(axis=0), color=BLUE_RAMP[shade[n]], lw=2,
+                            label=f"I-query, {n} room{'s' if n != 1 else ''} (n = {len(v)})")
+                else:
+                    ax.plot(steps, v.mean(axis=0), color=ORANGE_LIGHT if n != "new / batch" else ORANGE, lw=1.4,
+                            label=f"I-command + address, {n} room{'s' if n != 1 else ''}")
+        ax.set_xlabel("training step")
+        ax.set_ylabel("test-region validation answer right (closed loop)")
+        ax.set_ylim(-0.02, 1.05)
+        axis_labels(ax)
+        legend(ax, loc="lower right")
+        title(ax, f"{_dim_name(dim)}: rooms of the test region, by the number of training rooms")
+    fig.tight_layout()
+    out.mkdir(parents=True, exist_ok=True)
+    fig.savefig(out / "t1_rooms_curves_by_rooms.png", dpi=150, facecolor="white")
+    plt.close(fig)
+    print(f"wrote {out / 't1_rooms_curves_by_rooms.png'}")
+
+
+def plot_curves(run_dirs: list[Path], out: Path):
+    groups = {(k[0], k[1]): v for k, v in _load_logs(run_dirs).items() if k[2] == "new / batch"}
     dims = sorted({k[0] for k in groups})
     fig, axes = plt.subplots(1, len(dims), figsize=(7.5 * len(dims), 4.2), squeeze=False)
     for ax, dim in zip(axes[0], dims):
@@ -358,6 +402,8 @@ def main():
             plot_transfer(load_evals(args.eval_dirs), args.out)
         if args.curve_dirs:
             plot_curves(args.curve_dirs, args.out)
+            if len({k[2] for k in _load_logs(args.curve_dirs)}) > 1:
+                plot_curves_by_rooms(args.curve_dirs, args.out)
 
 
 if __name__ == "__main__":
