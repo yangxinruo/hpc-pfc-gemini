@@ -1,0 +1,145 @@
+{
+  "_doc": "Multi-room I-query (docs/decisions.md, 2026-10-06), 2D torus: configs/t1_query/torus2d.json with every training batch in a new room of the training region (rooms section), query rank 16, 15000 steps. The rest (world, placements, readback rank 32 learned, address readback, learning-rate rule, score_scale, test questions) as 2026-10-05. The config's own room (t1.env_lower) lies in the training region; scripts/t1_query_train.py evaluates there, scripts/t1_rooms_eval.py over the regions. Also the config of the no-training check scripts/t1_rooms_check.py.",
+  "hpc": {
+    "periods": [
+      3,
+      4,
+      5
+    ],
+    "dim": 2,
+    "n_place": 400,
+    "conn_prob": 0.6,
+    "theta": 0.5,
+    "n_iter": 1,
+    "n_sensory": 3600,
+    "mask": "vhash"
+  },
+  "t1": {
+    "_doc": "room and test queries: n_per_k test queries per k",
+    "env_size": 14,
+    "env_lower": [
+      0
+    ],
+    "k_values": [
+      1,
+      2,
+      3,
+      4,
+      5,
+      6,
+      7,
+      8,
+      9,
+      10,
+      11,
+      12,
+      13
+    ],
+    "n_per_k": 200
+  },
+  "task": {
+    "n_items": 256,
+    "k_scale": null,
+    "horizon": null,
+    "address_readback": true
+  },
+  "query": {
+    "_doc": "keys: grid_item (main), grid, item; score_scale: fixed gain of the scores",
+    "keys": "grid_item",
+    "score_scale": 10.0
+  },
+  "pfc": {
+    "cell": "gru",
+    "hidden": 128,
+    "readback_rank": 32,
+    "readback_v": "learned",
+    "query_rank": 16
+  },
+  "split": {
+    "train_k": null,
+    "n_train_envs": null,
+    "n_val_envs": 50,
+    "n_test_envs": 200
+  },
+  "rooms": {
+    "_doc": "training rooms inside x in [0, 30) (lower x 0-16), test rooms inside x in [30, 60) (lower x 30-46); y unrestricted (lower y 0-59, a room may wrap around the torus). Disjoint, so the test rooms' grid codes never occur in training. n_train_rooms null: a new room for every batch. Validation: n_val_rooms rooms per region; final evaluation (scripts/t1_rooms_eval.py): n_test_rooms rooms per region, n_per_k_room queries per k in each.",
+    "train_region": [
+      [
+        0,
+        30
+      ],
+      null
+    ],
+    "test_region": [
+      [
+        30,
+        60
+      ],
+      null
+    ],
+    "n_train_rooms": null,
+    "n_val_rooms": 4,
+    "n_test_rooms": 8,
+    "n_per_k_room": 50
+  },
+  "train": {
+    "n_steps": 15000,
+    "n_per_k": 20,
+    "lr": 0.001,
+    "lr_readback": null,
+    "lr_readback_fan_in": 720,
+    "grad_clip": 1.0,
+    "answer_weight": 1.0,
+    "eval_every": 250,
+    "checkpoint_every": 500,
+    "n_val_per_k": 32,
+    "torch_threads": 4
+  },
+  "eval": {
+    "velocity_q": [
+      0.005,
+      0.01,
+      0.02,
+      0.05
+    ]
+  },
+  "check": {
+    "_doc": "no-training check (t1_query_check); the new room is the 14 x 14 room at (30, 30)",
+    "n_envs": 20,
+    "n_per_k": 50,
+    "tol32": 1e-05,
+    "betas": [
+      2,
+      5,
+      10,
+      20,
+      30,
+      50,
+      100
+    ],
+    "ranks": [
+      1,
+      2,
+      3,
+      4,
+      6,
+      8,
+      12,
+      16,
+      24,
+      32,
+      50
+    ],
+    "n_random": 5,
+    "scripted_beta": 100.0,
+    "new_room_lower": [
+      30,
+      30
+    ]
+  },
+  "seeds": [
+    0,
+    1,
+    2
+  ]
+}

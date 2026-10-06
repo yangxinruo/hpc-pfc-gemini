@@ -21,7 +21,8 @@ Training (supervised, teacher forcing, as t1_rnn): the read at step t is the cor
 nothing flows back through the memory; loss = mean over the T steps of the cross-entropy of the scores against the
 correct slot (the counterpart of I-command's velocity cross-entropy) + answer_weight * answer cross-entropy.
 The weights acting on the 2 Ns-dimensional readback learn at the fan-in-scaled rate (t1_rnn.readback_lr); the query
-channel and the address readback weights at the normal rate.
+channel and the address readback weights at the normal rate. Rooms (rooms.train_region; hpcpfc_lab.rooms) as t1_rnn:
+every training batch in its own room of the training region, the memory built from that room's route.
 
 Evaluation conditions (test set; each one change from "closed"):
     teacher        reads driven by the correct slots
@@ -49,8 +50,9 @@ from hpcpfc_lab.hpc.pi_noise import encode_phases, phases_of_state, shift_phases
 from hpcpfc_lab.hpc.routes import unit_moves
 from hpcpfc_lab.pfc.query import KEYS, QueryMemory, vocab_tensor
 from hpcpfc_lab.pfc.rnn import PFCRNN
-from hpcpfc_lab.t1_rnn import (SECTIONS, T1Batch, T1RNNConfig, World, _save, apply_overrides, config_dict,
-                               config_from_raw, eval_batch, make_batch, readback_lr)
+from hpcpfc_lab.t1_rnn import (RNN_SECTIONS, T1Batch, T1RNNConfig, World, _save, apply_overrides, config_dict,
+                               config_from_raw, eval_batch, make_batch, readback_lr, training_rooms, val_test_note,
+                               validate)
 from hpcpfc_lab.t1_task import sample_placements
 
 
@@ -99,7 +101,7 @@ class T1QueryConfig(T1RNNConfig):
     query: QueryParams = QueryParams()
 
 
-QUERY_SECTIONS = {**SECTIONS, "check": QueryCheckParams, "query": QueryParams}
+QUERY_SECTIONS = {**RNN_SECTIONS, "check": QueryCheckParams, "query": QueryParams}
 
 
 def query_config_from_raw(raw: dict, source: str = "config") -> T1QueryConfig:
@@ -110,7 +112,8 @@ def query_config_from_raw(raw: dict, source: str = "config") -> T1QueryConfig:
 
 
 def load_t1_query_config(path: str | Path, overrides: list[str] | None = None) -> tuple[T1QueryConfig, dict]:
-    """Read {"hpc", "t1", "task", "query", "pfc", "split", "train", "eval", "check", "seeds"}; returns (config, raw)."""
+    """Read {"hpc", "t1", "task", "query", "pfc", "split", "train", "eval", "check", "rooms", "seeds"}; returns
+    (config, raw)."""
     raw = apply_overrides(json.loads(Path(path).read_text()), overrides or [], QUERY_SECTIONS)
     return query_config_from_raw(raw, str(path)), raw
 
@@ -346,7 +349,7 @@ def train(world: World, run_dir: Path, log=print) -> PFCRNN:
     pool = None
     if conf.split.n_train_envs is not None:
         pool = sample_placements(conf.split.n_train_envs, world.room.n_positions, conf.task.n_items, rng)
-    val = eval_batch(world, "val", conf.split.n_val_envs, conf.test_k, tp.n_val_per_k)
+    rooms, val = training_rooms(world)
     ckpt, log_path = run_dir / "checkpoint.pt", run_dir / "train_log.jsonl"
     start, entries = 0, []
     if ckpt.exists():
@@ -355,6 +358,8 @@ def train(world: World, run_dir: Path, log=print) -> PFCRNN:
         opt.load_state_dict(state["opt"])
         rng.bit_generator.state = state["rng"]
         torch.set_rng_state(state["torch_rng"])
+        if rooms is not None:
+            rooms.rng.bit_generator.state = state["rooms_rng"]
         start = state["step"]
         entries = [e for e in (json.loads(l) for l in log_path.read_text().splitlines()) if e["step"] <= start]
         log(f"resumed from step {start}")
@@ -363,14 +368,15 @@ def train(world: World, run_dir: Path, log=print) -> PFCRNN:
     run = dict.fromkeys(keys, 0.0) | {"n": 0}
     t0 = time.time()
     for step in range(start, tp.n_steps):
-        batch = make_batch(world, conf.train_k, tp.n_per_k, rng, pool)
-        res = rollout(model, world, batch, "teacher")
+        w = world if rooms is None else rooms.next_world()
+        batch = make_batch(w, conf.train_k, tp.n_per_k, rng, pool)
+        res = rollout(model, w, batch, "teacher")
         ls = losses(res, batch, tp.answer_weight)
         opt.zero_grad()
         ls["total"].backward()
         torch.nn.utils.clip_grad_norm_(model.parameters(), tp.grad_clip)
         opt.step()
-        m = trial_metrics(world, batch, res)
+        m = trial_metrics(w, batch, res)
         run["query"] += ls["query"].item()
         run["answer"] += ls["answer"].item()
         run["step_acc"] += float(m["step_acc"].mean())
@@ -381,7 +387,7 @@ def train(world: World, run_dir: Path, log=print) -> PFCRNN:
         if done % tp.eval_every == 0 or done == tp.n_steps:
             nn_ = max(run.pop("n"), 1)
             entry = {"step": done, "time": time.time() - t0, "train": {k: v / nn_ for k, v in run.items()},
-                     "val": quick_eval(model, world, val)}
+                     **validate(quick_eval, model, world, val)}
             entries.append(entry)
             with log_path.open("a") as f:
                 f.write(json.dumps(entry) + "\n")
@@ -389,11 +395,12 @@ def train(world: World, run_dir: Path, log=print) -> PFCRNN:
             log(f"step {done:6d}  loss q {tr['query']:.4f} a {tr['answer']:.4f}  train acc {tr['acc']:.3f} "
                 f"(step acc {tr['step_acc']:.3f}, att {tr['att_final']:.3f})  val teacher "
                 f"{entry['val']['teacher']['acc']:.3f}  val closed {vc['acc']:.3f} (addr {vc['addr_ok']:.3f}, "
-                f"att {vc['att_final']:.3f})  {entry['time']:.0f} s")
+                f"att {vc['att_final']:.3f}){val_test_note(entry)}  {entry['time']:.0f} s")
             run = dict.fromkeys(keys, 0.0) | {"n": 0}
         if done % tp.checkpoint_every == 0 or done == tp.n_steps:
             _save(ckpt, {"model": model.state_dict(), "opt": opt.state_dict(), "rng": rng.bit_generator.state,
-                         "torch_rng": torch.get_rng_state(), "step": done})
+                         "torch_rng": torch.get_rng_state(), "step": done,
+                         **({} if rooms is None else {"rooms_rng": rooms.rng.bit_generator.state})})
     return model
 
 

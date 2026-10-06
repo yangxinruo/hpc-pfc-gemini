@@ -22,6 +22,9 @@ Training (supervised, teacher forcing): loss = mean cross-entropy of the velocit
 + answer_weight * cross-entropy of the answer. Training environments: a fresh placement for every
 trial (n_train_envs = None) or a fixed pool; validation and test use their own placements (separate
 random streams), so every test environment is new to PFC.
+Rooms (rooms.train_region, off by default; hpcpfc_lab.rooms): every training batch in a room of the training region
+(a new one per batch, or one of a fixed pool), validation in rooms of the training and the test region (logged as
+"val" and "val_test"); off, every trial is in the config's room. Evaluation over rooms: hpcpfc_lab.t1_rooms.
 
 Evaluation conditions (test set; each one change from "closed"):
     teacher        HPC driven by the correct actions
@@ -51,12 +54,14 @@ from hpcpfc_lab.hpc.scaffold import Scaffold
 from hpcpfc_lab.hpc.sensory import random_patterns
 from hpcpfc_lab.pfc.bridge import HPCBatch, Room, action_moves, ca1_tensor, move_index, stay_action
 from hpcpfc_lab.pfc.rnn import PFCParams, PFCRNN
+from hpcpfc_lab.rooms import RoomSchedule, RoomsParams, quick_eval_sets, validation_sets
 from hpcpfc_lab.t1_handset_check import p_zero_displacement
 from hpcpfc_lab.t1_task import T1Params, T1Queries, sample_placements, sample_queries
 
 # "check": draws of no-training checks (t1_seek_check); adding it left the other streams unchanged
-# (SeedSequence.spawn gives child i the same seed whatever the number of children).
-STREAMS = ("train", "val", "test", "noise", "torch", "check")
+# (SeedSequence.spawn gives child i the same seed whatever the number of children). "rooms": the room of every
+# training batch, "eval_rooms": the validation / test rooms (hpcpfc_lab.rooms); added the same way.
+STREAMS = ("train", "val", "test", "noise", "torch", "check", "rooms", "eval_rooms")
 
 
 # --- configuration -------------------------------------------------------------------------------
@@ -145,6 +150,7 @@ class T1RNNConfig:
     train: TrainParams = TrainParams()
     eval: EvalParams = EvalParams()
     check: CheckParams = CheckParams()
+    rooms: RoomsParams = RoomsParams()
     seeds: tuple[int, ...] = (0,)
 
     @property
@@ -183,13 +189,16 @@ def readback_lr(tp: TrainParams, fan_in: int) -> float:
 
 SECTIONS = {"hpc": None, "t1": T1Params, "task": TaskParams, "pfc": PFCParams, "split": SplitParams,
             "train": TrainParams, "eval": EvalParams, "check": CheckParams}
+# The rooms section (hpcpfc_lab.rooms) is honoured by this module's and t1_query's training only, so the tasks built on
+# SECTIONS (t1_seek, t1_cue) do not accept it.
+RNN_SECTIONS = {**SECTIONS, "rooms": RoomsParams}
 
 
 def _strip(d: dict) -> dict:
     return {k: v for k, v in d.items() if not k.startswith("_")}
 
 
-def apply_overrides(raw: dict, overrides: list[str], sections: dict = SECTIONS) -> dict:
+def apply_overrides(raw: dict, overrides: list[str], sections: dict = RNN_SECTIONS) -> dict:
     """Apply "section.key=value" overrides (value parsed as JSON, else a string) to a raw config."""
     raw = json.loads(json.dumps(raw))
     for item in overrides or []:
@@ -205,7 +214,7 @@ def apply_overrides(raw: dict, overrides: list[str], sections: dict = SECTIONS) 
     return raw
 
 
-def config_from_raw(raw: dict, source: str = "config", sections: dict = SECTIONS,
+def config_from_raw(raw: dict, source: str = "config", sections: dict = RNN_SECTIONS,
                     config_cls: type = None) -> T1RNNConfig:
     """Build the config from raw JSON data; sections / config_cls: those of another task built on this one
     (t1_seek)."""
@@ -228,6 +237,10 @@ def config_from_raw(raw: dict, source: str = "config", sections: dict = SECTIONS
     conf = config_cls(hpc=cfg, seeds=tuple(int(s) for s in raw.get("seeds", [0])), **parts)
     if conf.task.n_items < conf.t1.box(cfg.dim).n_positions:
         raise ValueError("the vocabulary must have at least as many items as the room has positions")
+    for name in ("train_region", "test_region"):
+        region = getattr(conf.rooms, name)
+        if region is not None and len(region) != cfg.dim:
+            raise ValueError(f"{source}: rooms.{name} needs one entry per axis (dim {cfg.dim}), got {region}")
     conf.horizon  # validates
     return conf
 
@@ -532,7 +545,7 @@ def train(world: World, run_dir: Path, log=print) -> PFCRNN:
     pool = None
     if conf.split.n_train_envs is not None:
         pool = sample_placements(conf.split.n_train_envs, world.room.n_positions, conf.task.n_items, rng)
-    val = eval_batch(world, "val", conf.split.n_val_envs, conf.test_k, tp.n_val_per_k)
+    rooms, val = training_rooms(world)
     ckpt, log_path = run_dir / "checkpoint.pt", run_dir / "train_log.jsonl"
     start, entries = 0, []
     if ckpt.exists():
@@ -541,6 +554,8 @@ def train(world: World, run_dir: Path, log=print) -> PFCRNN:
         opt.load_state_dict(state["opt"])
         rng.bit_generator.state = state["rng"]
         torch.set_rng_state(state["torch_rng"])
+        if rooms is not None:
+            rooms.rng.bit_generator.state = state["rooms_rng"]
         start = state["step"]
         entries = [e for e in (json.loads(l) for l in log_path.read_text().splitlines()) if e["step"] <= start]
         log(f"resumed from step {start}")
@@ -548,14 +563,15 @@ def train(world: World, run_dir: Path, log=print) -> PFCRNN:
     run = {"velocity": 0.0, "answer": 0.0, "step_acc": 0.0, "acc": 0.0, "n": 0}
     t0 = time.time()
     for step in range(start, tp.n_steps):
-        batch = make_batch(world, conf.train_k, tp.n_per_k, rng, pool)
-        res = rollout(model, world, batch, "teacher")
+        w = world if rooms is None else rooms.next_world()
+        batch = make_batch(w, conf.train_k, tp.n_per_k, rng, pool)
+        res = rollout(model, w, batch, "teacher")
         ls = losses(res, batch, tp.answer_weight)
         opt.zero_grad()
         ls["total"].backward()
         torch.nn.utils.clip_grad_norm_(model.parameters(), tp.grad_clip)
         opt.step()
-        m = trial_metrics(world, batch, res)
+        m = trial_metrics(w, batch, res)
         run["velocity"] += ls["velocity"].item()
         run["answer"] += ls["answer"].item()
         run["step_acc"] += float(m["step_acc"].mean())
@@ -564,20 +580,48 @@ def train(world: World, run_dir: Path, log=print) -> PFCRNN:
         done = step + 1
         if done % tp.eval_every == 0 or done == tp.n_steps:
             n = max(run.pop("n"), 1)
-            entry = {"step": done, "time": time.time() - t0,
-                     "train": {k: v / n for k, v in run.items()}, "val": quick_eval(model, world, val)}
+            entry = {"step": done, "time": time.time() - t0, "train": {k: v / n for k, v in run.items()},
+                     **validate(quick_eval, model, world, val)}
             entries.append(entry)
             with log_path.open("a") as f:
                 f.write(json.dumps(entry) + "\n")
             log(f"step {done:6d}  loss v {entry['train']['velocity']:.4f} a {entry['train']['answer']:.4f}  "
                 f"train acc {entry['train']['acc']:.3f}  val teacher {entry['val']['teacher']['acc']:.3f}  "
-                f"val closed {entry['val']['closed']['acc']:.3f} (addr {entry['val']['closed']['addr_ok']:.3f})  "
-                f"{entry['time']:.0f} s")
+                f"val closed {entry['val']['closed']['acc']:.3f} (addr {entry['val']['closed']['addr_ok']:.3f})"
+                f"{val_test_note(entry)}  {entry['time']:.0f} s")
             run = {"velocity": 0.0, "answer": 0.0, "step_acc": 0.0, "acc": 0.0, "n": 0}
         if done % tp.checkpoint_every == 0 or done == tp.n_steps:
             _save(ckpt, {"model": model.state_dict(), "opt": opt.state_dict(), "rng": rng.bit_generator.state,
-                         "torch_rng": torch.get_rng_state(), "step": done})
+                         "torch_rng": torch.get_rng_state(), "step": done,
+                         **({} if rooms is None else {"rooms_rng": rooms.rng.bit_generator.state})})
     return model
+
+
+def training_rooms(world: World) -> tuple[RoomSchedule | None, object]:
+    """(room schedule, validation set) of a training run: (None, the validation batch in the world's room) with rooms
+    off; with rooms on, the schedule and {"val": [(world, batch)] per training-region room, "val_test": [...] per
+    test-region room}, n_val_per_k // n_val_rooms queries per k in each room."""
+    conf, tp = world.conf, world.conf.train
+    if not conf.rooms.on:
+        return None, eval_batch(world, "val", conf.split.n_val_envs, conf.test_k, tp.n_val_per_k)
+    per_k = max(1, tp.n_val_per_k // conf.rooms.n_val_rooms)
+    return RoomSchedule(world), validation_sets(
+        world, lambda w: eval_batch(w, "val", conf.split.n_val_envs, conf.test_k, per_k))
+
+
+def validate(quick_eval, model, world: World, val) -> dict:
+    """{"val": ...} (rooms off) or {"val": ..., "val_test": ...} (averaged over the rooms of each region)."""
+    if isinstance(val, dict):
+        return quick_eval_sets(quick_eval, model, val)
+    return {"val": quick_eval(model, world, val)}
+
+
+def val_test_note(entry: dict) -> str:
+    """Log suffix with the test-region validation (rooms on)."""
+    if "val_test" not in entry:
+        return ""
+    vt = entry["val_test"]
+    return f"  test region teacher {vt['teacher']['acc']:.3f} closed {vt['closed']['acc']:.3f}"
 
 
 # --- final evaluation ----------------------------------------------------------------------------
@@ -615,7 +659,7 @@ def evaluate(policy, world: World, record_k: int | None = None) -> tuple[dict, d
     return summary, arrays
 
 
-def config_dict(conf: T1RNNConfig, sections: dict = SECTIONS) -> dict:
+def config_dict(conf: T1RNNConfig, sections: dict = RNN_SECTIONS) -> dict:
     """The resolved configuration (defaults filled in) as plain JSON data."""
     d = {sec: asdict(getattr(conf, sec)) for sec in sections}
     d["seeds"] = list(conf.seeds)

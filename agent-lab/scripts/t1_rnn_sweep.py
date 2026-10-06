@@ -4,8 +4,9 @@ form with the I-query interface) for every (rank, seed) in parallel subprocesses
 one sweep directory. --axis readback (default) sweeps the readback rank (--ranks, --readback-v); --axis content sweeps
 the content channel's rank (--content-ranks; variants 1 and 2); --axis query sweeps the query channel's rank
 (--query-ranks; I-query); --axis envs sweeps the number of training environments (--n-train-envs; split.n_train_envs,
-"fresh" = a new placement every trial); --axis none runs the config as it is (with --set) for every seed. The rest from
-the config and --set.
+"fresh" = a new placement every trial); --axis rooms sweeps the number of training rooms (--n-train-rooms;
+rooms.n_train_rooms, "fresh" = a new room every batch; the config needs a rooms section, see configs/t1_rooms/); --axis
+none runs the config as it is (with --set) for every seed. The rest from the config and --set.
 
 Run from agent-lab/ (long: start with nohup; the sweep can be resumed with --sweep-dir):
     nohup .venv/bin/python -m scripts.t1_rnn_sweep --config configs/t1_rnn/ring1d.json \\
@@ -22,7 +23,7 @@ sweep.json (the runs and their arguments), sweep.log, logs/<run>.log, and one ru
 <readback>_s<seed>/ (readback: full, r<rank>_learned, r<rank>_random; "full" has no V, so it runs once per seed
 whatever --readback-v is), or with --axis content <content>_s<seed>/ (content: c<rank>, cfull; c0 = no content
 channel), with --axis query <query>_s<seed>/ (query: q<rank>, qfull), with --axis envs e<n>_s<seed>/ (efresh), with
---axis none run_s<seed>/. Figures:
+--axis rooms rooms<n>_s<seed>/ (roomsfresh), with --axis none run_s<seed>/. Figures:
 scripts/plot_t1_rnn.py / scripts/plot_t1_seek.py / scripts/plot_t1_cue.py / scripts/plot_t1_query.py
 --run-dirs <sweep dir>/*_s*/.
 """
@@ -51,6 +52,13 @@ def plan_runs(args) -> list[dict]:
                 sets = [f"split.n_train_envs={'null' if e == 'fresh' else int(e)}",
                         f"train.torch_threads={args.threads}"] + list(args.set)
                 runs.append({"name": f"e{e}_s{s}", "seed": s, "set": sets})
+        return runs
+    if args.axis == "rooms":
+        for e in args.n_train_rooms:
+            for s in args.seeds:
+                sets = [f"rooms.n_train_rooms={'null' if e == 'fresh' else int(e)}",
+                        f"train.torch_threads={args.threads}"] + list(args.set)
+                runs.append({"name": f"rooms{e}_s{s}", "seed": s, "set": sets})
         return runs
     if args.axis == "query":
         for c in args.query_ranks:
@@ -101,8 +109,9 @@ def main():
     ap.add_argument("--train-module", default="scripts.t1_rnn_train",
                     choices=["scripts.t1_rnn_train", "scripts.t1_seek_train", "scripts.t1_cue_train",
                              "scripts.t1_query_train"])
-    ap.add_argument("--axis", default="readback", choices=["readback", "content", "query", "envs", "none"])
+    ap.add_argument("--axis", default="readback", choices=["readback", "content", "query", "envs", "rooms", "none"])
     ap.add_argument("--n-train-envs", nargs="+", default=["1", "4", "16", "64"])
+    ap.add_argument("--n-train-rooms", nargs="+", default=["4", "16", "64"])
     ap.add_argument("--content-ranks", nargs="+", default=["0", "1", "4", "16", "32", "64", "full"])
     ap.add_argument("--query-ranks", nargs="+", default=["1", "2", "4", "8", "16", "32", "full"])
     ap.add_argument("--seeds", type=int, nargs="+", default=[0, 1, 2])
