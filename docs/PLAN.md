@@ -63,7 +63,7 @@ I-query 的 HPC 是 L 个槽的 key-value 记忆（key = value = [g; item]）：
 - 保留：两者都只在一个房间里训练；新房间的差距有一部分来自 MEC 的转动本来就精确、和位置无关（构造），测到的是"单房间训练的 GRU 学不到可迁移的转动"。
 任务、训练和评估在 `agent-lab/hpcpfc_lab/t1_query.py`，记忆在 `agent-lab/hpcpfc_lab/pfc/query.py`，不训练的检查在 `agent-lab/hpcpfc_lab/t1_query_check.py`，新房间在 `agent-lab/hpcpfc_lab/t1_ood.py`。
 
-下一步（待用户定）：多房间训练的 I-query（分开"接口本身"和"训练分布"）；训练时 LEC 里放 PFC 自己的 s̃ 还是 X（或训练时加线索噪声）；变体 1 回忆错了要不要重试；为回忆优化的线索需要多少秩（内容线索算不算低维指令）；
+下一步：**多房间训练的 I-query**（分开"接口本身"和"训练分布"；设定已定，见 `decisions.md` 2026-10-06；新开任务）。之后待用户定：T2；训练时 LEC 里放 PFC 自己的 s̃ 还是 X（或训练时加线索噪声）；变体 1 回忆错了要不要重试；为回忆优化的线索需要多少秩（内容线索算不算低维指令）；
 aliasing 的目标（两个变体都有训练的 PFC 了）；CA1 误差的非线性变体（见"待定的设计选择"）；ŝ 不干净的条件下的变体 2（带噪的 s̃、L > Np）。
 
 ## 核心问题
