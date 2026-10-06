@@ -18,7 +18,10 @@ rooms; one row per dim; color = interface; mean over seeds, bars = sd, dots = se
                           "new / batch" = a new room per batch): in the training rooms (dotted), new rooms of the
                           training region (dashed), rooms of the test region (solid); (b) test region: accuracy by k,
                           the multi-room models (solid) and the single-room models (dotted); (c) test region,
-                          teacher forcing: share of right choices on move steps (steps 1..k) and stay steps (k + 1..T)
+                          teacher forcing: share of right choices on move steps (steps 1..k) and stay steps (k + 1..T);
+                          (d) I-query, test region, teacher forcing, move steps: per module, how often the query's
+                          vote (its argmax within the module's block) is the destination's phase, one bar per number
+                          of training rooms (lighter = fewer)
     t1_rooms_curves.png   --curve-dirs (multi-room runs): validation closed-loop accuracy vs step in the training
                           region (dashed) and the test region (solid), mean over seeds, one panel per dim
 """
@@ -180,8 +183,8 @@ def _closed(rec: dict, name: str):
 
 def plot_transfer(recs: list[dict], out: Path):
     dims = sorted({r["dim"] for r in recs})
-    fig, axes = plt.subplots(len(dims), 3, figsize=(17, 4.6 * len(dims)), squeeze=False,
-                             gridspec_kw={"width_ratios": [1.1, 1, 1]})
+    fig, axes = plt.subplots(len(dims), 4, figsize=(22, 4.6 * len(dims)), squeeze=False,
+                             gridspec_kw={"width_ratios": [1.1, 1, 1, 0.9]})
     for row, dim in zip(axes, dims):
         rs = [r for r in recs if r["dim"] == dim]
         for ax in row:
@@ -258,6 +261,30 @@ def plot_transfer(recs: list[dict], out: Path):
         axis_labels(ax)
         legend(ax, loc="lower left")
         title(ax, "(c) test region: which steps go wrong")
+        ax = row[3]
+        qn = [n for n in order if any(r["interface"] == "query" and r["n_rooms"] == n and "test_region" in r["sets"]
+                                       and "module_vote_acc_move" in r["sets"]["test_region"]["steps"] for r in rs)]
+        periods = None
+        steps_ = np.linspace(2, len(BLUE_RAMP) - 1, max(len(qn), 1)).round().astype(int)
+        w = 0.8 / max(len(qn), 1)
+        for j, n in enumerate(qn):
+            sel = [r for r in rs if r["interface"] == "query" and r["n_rooms"] == n]
+            v = np.array([r["sets"]["test_region"]["steps"]["module_vote_acc_move"] for r in sel])
+            periods = periods or (sel[0]["own"]["config"]["hpc"]["periods"] if "config" in sel[0]["own"] else None)
+            xm = np.arange(v.shape[1]) + (j - (len(qn) - 1) / 2) * w
+            ax.bar(xm, v.mean(axis=0), width=w * 0.92, yerr=v.std(axis=0), color=BLUE_RAMP[steps_[j]],
+                   edgecolor="white", linewidth=1.5, error_kw={"ecolor": TEXT_2, "capsize": 2},
+                   label=f"{n} room{'s' if n != 1 else ''}")
+        if qn:
+            m = len(sel[0]["sets"]["test_region"]["steps"]["module_vote_acc_move"])
+            ax.set_xticks(np.arange(m))
+            ax.set_xticklabels([f"period {p}" for p in periods] if periods else [f"module {i}" for i in range(m)],
+                               color=TEXT)
+        ax.set_ylim(0, 1.05)
+        ax.set_ylabel("module votes for the right phase")
+        axis_labels(ax)
+        legend(ax, loc="lower left", title="I-query, training rooms", title_fontsize=7.5)
+        title(ax, "(d) I-query, test region, move steps: per module")
     fig.tight_layout()
     out.mkdir(parents=True, exist_ok=True)
     fig.savefig(out / "t1_rooms_transfer.png", dpi=150, facecolor="white")
