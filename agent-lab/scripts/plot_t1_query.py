@@ -35,6 +35,9 @@ OOD (figures go to --out):
                           seeds); (b) new room: accuracy by k, one line per group
     t1_query_heldk.png    --heldk-dirs (runs trained with split.train_k): closed-loop accuracy by k, one line per
                           group (mean over seeds, bars = sd); the held-out k shaded
+    t1_query_envs.png     --envs-dirs (runs with split.n_train_envs, plus "fresh" runs): answer accuracy on the test set
+                          (new placements) vs the number of training environments, closed loop (solid, bars = sd) and
+                          teacher-forced (dotted), one line per group
 """
 
 from __future__ import annotations
@@ -489,6 +492,45 @@ def plot_heldk(runs: list[dict], out: Path):
     plt.close(fig)
 
 
+def plot_envs(runs: list[dict], out: Path):
+    by = defaultdict(lambda: defaultdict(list))
+    for r in runs:
+        s = r["summary"]
+        n = s["config"]["split"]["n_train_envs"]
+        by[(s["config"]["hpc"]["dim"], model_label(s))][math.inf if n is None else n].append(s)
+    dims = sorted({k[0] for k in by})
+    fig, axes = plt.subplots(1, len(dims), figsize=(8.5 * len(dims), 4.3), squeeze=False)
+    for ax, dim in zip(axes[0], dims):
+        style(ax)
+        labels = _group_order(lab for d, lab in by if d == dim)
+        qlabs = [lab for lab in labels if lab.startswith("I-query")]
+        ns = sorted({n for lab in labels for n in by[(dim, lab)]})
+        x = {n: i for i, n in enumerate(ns)}
+        for lab in labels:
+            g = by[(dim, lab)]
+            xs = [x[n] for n in sorted(g)]
+            color = _group_color(lab, qlabs)
+            for name, ls, lw in (("closed", "-", 2), ("teacher", ":", 1.4)):
+                v = [[cond(s, name)["overall"]["acc"] for s in g[n]] for n in sorted(g)]
+                if name == "closed":
+                    ax.errorbar(xs, [np.mean(a) for a in v], yerr=[np.std(a) for a in v], color=color, lw=lw, ls=ls,
+                                marker="o", ms=4, capsize=2, label=lab)
+                else:
+                    ax.plot(xs, [np.mean(a) for a in v], color=color, lw=lw, ls=ls)
+        ax.plot([], [], color=MUTED, ls=":", lw=1.4, label="teacher-forced (dotted)")
+        ax.set_xticks(range(len(ns)))
+        ax.set_xticklabels(["new every trial" if n == math.inf else str(n) for n in ns])
+        ax.set_ylim(-0.03, 1.05)
+        ax.set_xlabel("training environments (placements)")
+        ax.set_ylabel("answer right on new placements")
+        axis_labels(ax)
+        legend(ax, loc="center right")
+        title(ax, f"{dim}D: number of training environments (mean over seeds)")
+    fig.tight_layout()
+    fig.savefig(out / "t1_query_envs.png", dpi=150, facecolor="white", bbox_inches="tight")
+    plt.close(fig)
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--check-dirs", nargs="*", type=Path, default=[])
@@ -496,15 +538,18 @@ def main():
     ap.add_argument("--ref-dirs", nargs="*", type=Path, default=[], help="I-command runs (scripts.t1_rnn_train)")
     ap.add_argument("--ood-dirs", nargs="*", type=Path, default=[], help="scripts/t1_ood_eval.py output directories")
     ap.add_argument("--heldk-dirs", nargs="*", type=Path, default=[], help="runs trained with split.train_k")
+    ap.add_argument("--envs-dirs", nargs="*", type=Path, default=[], help="runs with split.n_train_envs (and fresh)")
     ap.add_argument("--out", type=Path, default=None)
     args = ap.parse_args()
-    if args.ood_dirs or args.heldk_dirs:
-        out = args.out or (args.ood_dirs or args.heldk_dirs)[0] / "figures"
+    if args.ood_dirs or args.heldk_dirs or args.envs_dirs:
+        out = args.out or (args.ood_dirs or args.heldk_dirs or args.envs_dirs)[0] / "figures"
         out.mkdir(parents=True, exist_ok=True)
         if args.ood_dirs:
             plot_newroom(args.ood_dirs, out)
         if args.heldk_dirs:
             plot_heldk([load_run(d) for d in args.heldk_dirs], out)
+        if args.envs_dirs:
+            plot_envs([load_run(d) for d in args.envs_dirs], out)
         print(f"wrote {out}")
     if args.check_dirs:
         plot_check(args.check_dirs, args.out or args.check_dirs[0] / "figures")
