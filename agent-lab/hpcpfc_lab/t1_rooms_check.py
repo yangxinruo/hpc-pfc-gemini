@@ -5,9 +5,11 @@
                    training; the config's own room lies in the training region. Also how much of the code the training
                    region shows: for every subset of modules, the fraction of the subset's phase combinations seen at
                    training-region positions, and the fraction of test-region positions whose combination was seen
-                   (the full combination: never, by R1)
+                   (the full combination: never, by R1); the same for the config's own room alone (what a
+                   single-room run sees)
     R2 draws       the room schedule over n_draws batches (a new room per batch) and pools of rooms: every drawn room
-                   inside the training region, none touching the test region; how much of the region they cover
+                   inside the training region, none touching the test region; how much of the region they cover, and
+                   (pools) the phase-combination coverage as in R1
     R3 scripted    in every evaluation room (validation and test, both regions) and the first drawn training rooms: the
                    memory holds the bridge's episode (t1_query_check Q1), the scripted I-query policy is right in
                    teacher / closed / closed_hard, the scripted I-command policy with the address readback is right in
@@ -36,6 +38,21 @@ def _box(world: World, lower) -> Box:
     return Box(b.dim, b.size, tuple(int(c) for c in np.atleast_1d(lower)))
 
 
+def combination_coverage(grid, pos_seen: np.ndarray, pos_test: np.ndarray) -> list[dict]:
+    """For every subset of modules: the fraction of its phase combinations occurring at the flat positions pos_seen,
+    and the fraction of the positions pos_test whose combination occurs there."""
+    ph_s, ph_t = grid.phases(grid.unflatten(pos_seen)), grid.phases(grid.unflatten(pos_test))
+    out = []
+    for size in range(1, len(grid.periods) + 1):
+        for S in combinations(range(len(grid.periods)), size):
+            seen = {tuple(c) for c in ph_s[list(S)].T}
+            n_all = int(np.prod([grid.module_sizes[m] for m in S]))
+            t_seen = np.array([tuple(c) in seen for c in ph_t[list(S)].T])
+            out.append({"modules": [int(grid.periods[m]) for m in S], "n_combinations": n_all,
+                        "frac_seen_in_training": len(seen) / n_all, "frac_test_positions_seen": float(t_seen.mean())})
+    return out
+
+
 def region_check(world: World) -> dict:
     """R1."""
     p, grid = world.conf.rooms, world.room.grid
@@ -43,25 +60,15 @@ def region_check(world: World) -> dict:
     pos_tr, pos_te = tr.covered(grid), te.covered(grid)
     codes = grid.codebook()
     n_unique_codes = len(np.unique(codes.T, axis=0))
-    unflat = lambda pos: grid.unflatten(pos)
-    ph_tr, ph_te = grid.phases(unflat(pos_tr)), grid.phases(unflat(pos_te))
-    M = len(grid.periods)
-    subsets = []
-    for size in range(1, M + 1):
-        for S in combinations(range(M), size):
-            seen = {tuple(c) for c in ph_tr[list(S)].T}
-            n_all = int(np.prod([grid.module_sizes[m] for m in S]))
-            te_seen = np.array([tuple(c) in seen for c in ph_te[list(S)].T])
-            subsets.append({"modules": [int(grid.periods[m]) for m in S], "n_combinations": n_all,
-                            "frac_seen_in_training": len(seen) / n_all,
-                            "frac_test_positions_seen": float(te_seen.mean())})
+    subsets = combination_coverage(grid, pos_tr, pos_te)
     home = world.room.box.lower
     return {"train_region": [list(a) if a else None for a in p.train_region],
             "test_region": [list(a) if a else None for a in p.test_region],
             "n_train_lowers": tr.n_lowers, "n_test_lowers": te.n_lowers,
             "n_positions": grid.n_pos, "n_train_positions": len(pos_tr), "n_test_positions": len(pos_te),
             "n_overlap": len(np.intersect1d(pos_tr, pos_te)), "codes_unique": n_unique_codes == grid.n_pos,
-            "home_room": list(home), "home_in_train_region": tr.contains_room(home), "subsets": subsets}
+            "home_room": list(home), "home_in_train_region": tr.contains_room(home), "subsets": subsets,
+            "home_subsets": combination_coverage(grid, room_positions(world.room.box, grid), pos_te)}
 
 
 def schedule_check(world: World, n_draws: int, pool_sizes) -> dict:
@@ -95,7 +102,8 @@ def schedule_check(world: World, n_draws: int, pool_sizes) -> dict:
         out["pools"].append({"n_rooms": int(n), "lowers": pool.tolist(),
                              "inside_train_region": bool(np.all(np.isin(cov, pos_tr))),
                              "touches_test_region": bool(np.any(np.isin(cov, pos_te))),
-                             "frac_train_positions_covered": float(np.mean(np.isin(pos_tr, cov)))})
+                             "frac_train_positions_covered": float(np.mean(np.isin(pos_tr, cov))),
+                             "subsets": combination_coverage(grid, cov, pos_te)})
     return out
 
 

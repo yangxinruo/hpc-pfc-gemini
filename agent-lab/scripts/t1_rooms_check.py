@@ -17,6 +17,8 @@ import json
 import time
 from pathlib import Path
 
+import numpy as np
+
 from hpcpfc_lab.paths import new_run_dir, write_run_meta
 from hpcpfc_lab.report import jsonable, stats, table
 from hpcpfc_lab.t1_query import load_t1_query_config, query_config_dict
@@ -40,9 +42,11 @@ def format_report(per_seed: dict, checks: dict, conf, n_draws: int) -> str:
     out.append("== R1 phase combinations (the same for every seed): a subset of modules, the fraction of its phase "
                "combinations that occur in the training region, the fraction of test-region positions whose "
                "combination occurs there")
-    out.append(table(["modules", "combinations", "seen in training", "test positions seen"],
+    out.append(table(["modules", "combinations", "seen in training", "test positions seen",
+                      "seen in the config's room alone", "test positions seen (that room)"],
                      [[str(s["modules"]), str(s["n_combinations"]), f"{s['frac_seen_in_training']:.3f}",
-                       f"{s['frac_test_positions_seen']:.3f}"] for s in r0["subsets"]]))
+                       f"{s['frac_test_positions_seen']:.3f}", f"{h['frac_seen_in_training']:.3f}",
+                       f"{h['frac_test_positions_seen']:.3f}"] for s, h in zip(r0["subsets"], r0["home_subsets"])]))
     out.append("")
     out.append(f"== R2 room schedule over {n_draws} batches (a new room per batch)")
     get = lambda k: stats([per_seed[s]["schedule"][k] for s in seeds])
@@ -55,6 +59,18 @@ def format_report(per_seed: dict, checks: dict, conf, n_draws: int) -> str:
                                                  for s in seeds),
                      stats([per_seed[s]["schedule"]["pools"][i]["frac_train_positions_covered"] for s in seeds])])
     out.append(table(["pool size", "inside the training region", "training positions covered"], rows))
+    out.append("pools: fraction of each subset's phase combinations shown by the pool's rooms / fraction of test-region "
+               "positions whose combination they show (mean over seeds)")
+    subs = [s["modules"] for s in s0["schedule"]["pools"][0]["subsets"]]
+    rows = []
+    for i, q in enumerate(s0["schedule"]["pools"]):
+        cells = []
+        for j in range(len(subs)):
+            a = np.mean([per_seed[s]["schedule"]["pools"][i]["subsets"][j]["frac_seen_in_training"] for s in seeds])
+            b = np.mean([per_seed[s]["schedule"]["pools"][i]["subsets"][j]["frac_test_positions_seen"] for s in seeds])
+            cells.append(f"{a:.2f} / {b:.2f}")
+        rows.append([str(q["n_rooms"])] + cells)
+    out.append(table(["pool size"] + [str(m) for m in subs], rows))
     out.append("")
     out.append("== R3 scripted policies in every room (minimum over the rooms of a set, then over seeds)")
     rows = []
