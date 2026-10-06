@@ -8,7 +8,7 @@ Run from agent-lab/:
 
 Writes $HPC_PFC_RUNS/lab/<stamp>_<tag>/ (default tag t1_ood_newroom) with run_meta.json, report.txt and one
 <n>_<parent dir>__<run dir>.json per run: {"run_dir", "interface", "seed", "room_lower", "train_room": the run's own summary,
-"new_room": the summary in the new room}.
+"new_room": the summary in the new room}, and <n>_<parent dir>__<run dir>.npz with the new room's per-trial arrays.
 """
 
 from __future__ import annotations
@@ -17,6 +17,8 @@ import argparse
 import json
 import time
 from pathlib import Path
+
+import numpy as np
 
 from hpcpfc_lab.paths import new_run_dir, write_run_meta
 from hpcpfc_lab.report import jsonable, table
@@ -45,11 +47,13 @@ def main():
     rows = []
     for i, rd in enumerate(args.run_dirs):
         t0 = time.time()
-        kind, summary, _ = evaluate_new_room(rd, args.room_lower)
+        kind, summary, arrays = evaluate_new_room(rd, args.room_lower)
         own = json.loads((rd / "summary.json").read_text())
         rec = {"run_dir": str(rd), "interface": kind, "seed": own.get("seed"), "room_lower": summary["room_lower"],
                "train_room": own, "new_room": summary}
-        (out_dir / f"{i:03d}_{rd.parent.name}__{rd.name}.json").write_text(json.dumps(rec, indent=1, default=jsonable))
+        stem = f"{i:03d}_{rd.parent.name}__{rd.name}"
+        (out_dir / f"{stem}.json").write_text(json.dumps(rec, indent=1, default=jsonable))
+        np.savez_compressed(out_dir / f"{stem}.npz", **arrays)
         a, b = _cond(own, "closed"), _cond(summary, "closed")
         rows.append([f"{rd.parent.name}/{rd.name}", kind, _f(a["acc"]), _f(b["acc"]), _f(a["addr_ok"]), _f(b["addr_ok"]),
                      _f(b["acc_given_addr_ok"]), _f((_cond(summary, "closed_hard") or {}).get("acc"))])
