@@ -174,6 +174,7 @@ def load_evals(eval_dirs: list[Path]) -> list[dict]:
             r["n_rooms"] = (1 if own["train_region"] is None else
                             "new / batch" if own["n_train_rooms"] is None else int(own["n_train_rooms"]))
             r["dim"] = len(r["rooms"]["train_region"])
+            r["path"] = str(f)
             recs.append(r)
     return recs
 
