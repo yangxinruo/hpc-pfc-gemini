@@ -14,7 +14,10 @@ training rooms, single-room runs evaluated with a rooms section) is tested in th
 Per set: the interface's own evaluation conditions (t1_rnn.evaluate / t1_query.evaluate) in every room, pooled over the
 rooms, and a teacher-forced step diagnosis: the fraction of right choices on "move" steps (steps 1..k: name / move to
 the next position along d) and "stay" steps (steps > k), and among the wrong move steps the fraction that stayed where
-they were; for I-query also how many of the M modules of the chosen slot have the right phase on wrong move steps.
+they were; for I-query also how many of the M modules of the chosen slot have the right phase on wrong move steps, and
+each module's "vote": a slot's grid score is sum_m q_g[module m, phase_m(slot)] / sqrt(M) (one active cell per module),
+so the argmax of the query within module m's block is the phase that module votes for; module_vote_right[m] is the
+fraction of move / stay steps on which it is the destination's phase in module m.
 """
 
 from __future__ import annotations
@@ -67,6 +70,28 @@ def room_world(world: World, set_name: str, i: int, lower, n_per_k: int) -> Worl
     return dataclasses.replace(w, conf=conf)
 
 
+class _QueryRecorder:
+    """Wraps an I-query policy and keeps the queries it sends."""
+
+    def __init__(self, policy):
+        self.policy = policy
+        self.queries = []
+
+    def init_state(self, n):
+        return self.policy.init_state(n)
+
+    def step(self, h, cue, z):
+        return self.policy.step(h, cue, z)
+
+    def query(self, h):
+        q = self.policy.query(h)
+        self.queries.append(q.detach().numpy())
+        return q
+
+    def answer_logits(self, h):
+        return self.policy.answer_logits(h)
+
+
 @torch.no_grad()
 def step_diagnosis(kind: str, policy, world: World) -> dict:
     """Teacher-forced choices on the room's test set: counts of right / wrong move and stay steps (see the module
@@ -79,7 +104,8 @@ def step_diagnosis(kind: str, policy, world: World) -> dict:
     move = np.arange(T)[:, None] < test.queries.k[None, :]                                 # (T, n) steps 1..k
     out = {}
     if kind == "query":
-        res = t1_query.rollout(policy, world, test, "teacher")
+        rec = _QueryRecorder(policy)
+        res = t1_query.rollout(rec, world, test, "teacher")
         right = res["chosen"] == res["targets"]
         prev = np.concatenate([test.queries.start_idx[None], res["targets"][:-1]])
         stayed = res["chosen"] == prev
@@ -91,6 +117,16 @@ def step_diagnosis(kind: str, policy, world: World) -> dict:
                            else world.room.route[res["targets"][wrong], 0])
         n_match = np.sum(ph_c == ph_t, axis=0)
         out["wrong_move_modules_right"] = np.bincount(n_match, minlength=len(grid.periods) + 1).tolist()
+        q = np.stack(rec.queries)                                                       # (T, n, n_key)
+        tgt = world.room.route[res["targets"].reshape(-1)]
+        ph = grid.phases(tgt if world.dim == 2 else tgt[:, 0]).reshape(len(grid.periods), T, -1)
+        votes_move, votes_stay = [], []
+        for m, (off, size) in enumerate(zip(grid.offsets, grid.module_sizes)):
+            ok = q[..., off:off + size].argmax(axis=-1) == ph[m]
+            votes_move.append(int((ok & move).sum()))
+            votes_stay.append(int((ok & ~move).sum()))
+        out["module_vote_right_move"] = votes_move
+        out["module_vote_right_stay"] = votes_stay
     else:
         res = t1_rnn.rollout(policy, world, test, "teacher")
         right = res["actions"] == test.targets
@@ -101,9 +137,14 @@ def step_diagnosis(kind: str, policy, world: World) -> dict:
 
 
 def _pool_steps(rows: list[dict]) -> dict:
-    out = {k: sum(r[k] for r in rows) for k in rows[0] if k != "wrong_move_modules_right"}
-    if "wrong_move_modules_right" in rows[0]:
-        out["wrong_move_modules_right"] = np.sum([r["wrong_move_modules_right"] for r in rows], axis=0).tolist()
+    lists = ("wrong_move_modules_right", "module_vote_right_move", "module_vote_right_stay")
+    out = {k: sum(r[k] for r in rows) for k in rows[0] if k not in lists}
+    for k in lists:
+        if k in rows[0]:
+            out[k] = np.sum([r[k] for r in rows], axis=0).tolist()
+    if "module_vote_right_move" in out:
+        out["module_vote_acc_move"] = [v / max(out["n_move"], 1) for v in out["module_vote_right_move"]]
+        out["module_vote_acc_stay"] = [v / max(out["n_stay"], 1) for v in out["module_vote_right_stay"]]
     n_wrong = out["n_move"] - out["move_right"]
     out.update(move_acc=out["move_right"] / max(out["n_move"], 1), stay_acc=out["stay_right"] / max(out["n_stay"], 1),
                wrong_move_frac_stayed=out["move_wrong_stayed"] / n_wrong if n_wrong else None)

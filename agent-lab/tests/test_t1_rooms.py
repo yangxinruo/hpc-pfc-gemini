@@ -191,6 +191,8 @@ def test_evaluate_sets_scripted_is_right_everywhere(world, query):
     for name, s in summary.items():
         assert s["pooled"]["closed"]["acc"] == 1.0 and s["pooled"]["teacher"]["acc"] == 1.0
         assert s["steps"]["move_acc"] == 1.0 and s["steps"]["stay_acc"] == 1.0
+        if query:                                                                  # the scripted query names the
+            assert s["steps"]["module_vote_acc_move"] == [1.0] * 3                 # destination in every module
         assert len(arrays[f"{name}/room"]) == p.n_test_rooms * n_room
         assert len(s["per_room"]) == p.n_test_rooms
     # different rooms hold different trials
