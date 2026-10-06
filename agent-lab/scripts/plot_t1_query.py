@@ -93,7 +93,7 @@ def plot_check(check_dirs: list[Path], out: Path):
         ax.set_xlabel(f"rank of the query (n_grid = {per[0]['n_grid']})")
         ax.set_ylabel("share of slots the query can select")
         axis_labels(ax)
-        legend(ax, loc="lower right")
+        legend(ax, loc="center left")
         title(ax, f"{tag(1)}: hand-set rank-r address query")
 
         ax = ax_row[2]
@@ -130,7 +130,7 @@ def plot_check(check_dirs: list[Path], out: Path):
         ax.axvline(1.0 / per[0]["n_slots"], color=MUTED, lw=1, ls=":")
         ax.set_xlabel("share of queries (dotted: chance 1/L)")
         axis_labels(ax)
-        legend(ax, loc="lower right")
+        legend(ax, loc="center", bbox_to_anchor=(0.6, 0.28))
         title(ax, f"{tag(2)}: scripted policy, {per[0]['n_trials']} queries per seed")
     fig.tight_layout()
     out.mkdir(parents=True, exist_ok=True)
