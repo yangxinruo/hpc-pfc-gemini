@@ -303,7 +303,7 @@ def plot_rank(runs: list[dict], out: Path, refs: list[dict]):
     ref = _refs(refs)
     ref_labels = sorted({lab for _, lab in ref})
     dims = sorted({k[0] for k in groups})
-    fig, axes = plt.subplots(len(dims), 4, figsize=(21, 4.1 * len(dims)), squeeze=False)
+    fig, axes = plt.subplots(len(dims), 4, figsize=(23, 4.1 * len(dims)), squeeze=False)
     cols = [("acc", "answer right, closed loop"), ("addr_ok", "last slot = destination"),
             ("acc_given_addr_ok", "answer right | last slot right"), ("att_final", "attention on destination")]
     for row, (ax_row, dim) in enumerate(zip(axes, dims)):
@@ -335,11 +335,12 @@ def plot_rank(runs: list[dict], out: Path, refs: list[dict]):
             ax.set_xlabel("query rank")
             ax.set_ylabel(ylab)
             axis_labels(ax)
-            if j == 0:
-                legend(ax, loc="lower right")
             title(ax, f"({'abcdefgh'[4 * row + j]}) {dim}D: {ylab}")
+        handles, labs = ax_row[0].get_legend_handles_labels()
+        ax_row[3].legend(handles, labs, frameon=False, fontsize=7.5, labelcolor=TEXT, loc="center left",
+                         bbox_to_anchor=(1.02, 0.5))
     fig.tight_layout()
-    fig.savefig(out / "t1_query_rank.png", dpi=150, facecolor="white")
+    fig.savefig(out / "t1_query_rank.png", dpi=150, facecolor="white", bbox_inches="tight")
     plt.close(fig)
 
 
@@ -382,17 +383,18 @@ def plot_curves(runs: list[dict], out: Path, refs: list[dict]):
 def model_label(s: dict) -> str:
     """Model group of a summary: the interface and its settings."""
     c = s["config"]
+    steps = "" if c["train"]["n_steps"] == 5000 else f", {c['train']['n_steps'] // 1000}k steps"
     if "query" in c:
         r = c["pfc"]["query_rank"]
-        return f"I-query, query {'full' if r is None else r}"
-    return "I-command" + (" + address" if c["task"].get("address_readback") else "") + f", {s['readback']}"
+        return f"I-query, query {'full' if r is None else r}{steps}"
+    return "I-command" + (" + address" if c["task"].get("address_readback") else "") + f", {s['readback']}{steps}"
 
 
 def _group_order(labels) -> list[str]:
     def key(lab):
         if lab.startswith("I-command"):
             return (0, "+ address" in lab, lab)
-        r = lab.rsplit(" ", 1)[-1]
+        r = lab.split("query ", 1)[1].split(",")[0]
         return (1, math.inf if r == "full" else int(r), lab)
     return sorted(set(labels), key=key)
 
@@ -411,7 +413,7 @@ def plot_newroom(ood_dirs: list[Path], out: Path):
     for r in recs:
         by[(r["train_room"]["config"]["hpc"]["dim"], model_label(r["train_room"]))].append(r)
     dims = sorted({k[0] for k in by})
-    fig, axes = plt.subplots(len(dims), 2, figsize=(17, 4.4 * len(dims)), squeeze=False,
+    fig, axes = plt.subplots(len(dims), 2, figsize=(20, 4.4 * len(dims)), squeeze=False,
                              gridspec_kw={"width_ratios": [1.15, 1]})
     for row, (ax_row, dim) in enumerate(zip(axes, dims)):
         labels = _group_order(lab for d, lab in by if d == dim)
@@ -447,10 +449,10 @@ def plot_newroom(ood_dirs: list[Path], out: Path):
         ax.set_xlabel("k (steps)")
         ax.set_ylabel("answer right in the new room")
         axis_labels(ax)
-        legend(ax, loc="lower right", ncol=2)
+        legend(ax, loc="upper left", bbox_to_anchor=(1.01, 1.0))
         title(ax, f"({'abcd'[2 * row + 1]}) {dim}D: new room, by k (mean over seeds)")
     fig.tight_layout()
-    fig.savefig(out / "t1_query_newroom.png", dpi=150, facecolor="white")
+    fig.savefig(out / "t1_query_newroom.png", dpi=150, facecolor="white", bbox_inches="tight")
     plt.close(fig)
 
 
