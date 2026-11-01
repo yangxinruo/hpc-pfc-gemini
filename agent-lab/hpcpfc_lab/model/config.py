@@ -35,7 +35,7 @@ class ModelConfig:
     d_r:              rank of exit 1, r = P h (learned)
     beta_wta:         inverse temperature of the softmax in the jump WTA's backward pass
     wta_scale:        "module_mean_winner": before that softmax, each module's input is divided by the
-                      mean winning value over all scaffold states (docs/decisions.md 2026-11-01, M0);
+                      mean winning value over all scaffold states (agent-lab/handoffs/2026-11-01_v11-m0-hpc-torch.md);
                       "none": raw input. The forward WTA (argmax) does not depend on it.
     dtype:            "float64" (default; RLS accumulates rounding errors in float32) or "float32"
     """

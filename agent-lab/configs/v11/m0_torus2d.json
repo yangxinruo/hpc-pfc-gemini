@@ -1,5 +1,5 @@
 {
-  "_doc": "M0 of docs/PLAN.md: the HPC side of model spec v1.1 in torch, checks without training (hpcpfc_lab/model/m0_check.py), 2D torus. model: spec v1.1 defaults (appendix B) with the lab 2D scaffold (periods (3, 4, 5), N_h 400, conn_prob 0.6, theta 0.5); wta_scale 'module_mean_winner' divides each module's jump input by its mean winning value over all scaffold states before the beta_wta = 30 softmax of the backward pass (docs/decisions.md 2026-11-01, M0). Check 1 uses the lab settings instead (N_s 3600, +-1 items, a 14 x 14 room).",
+  "_doc": "M0 of docs/PLAN.md: the HPC side of model spec v1.1 in torch, checks without training (hpcpfc_lab/model/m0_check.py), 2D torus. model: spec v1.1 defaults (appendix B) with the lab 2D scaffold (periods (3, 4, 5), N_h 400, conn_prob 0.6, theta 0.5); wta_scale 'module_mean_winner' divides each module's jump input by its mean winning value over all scaffold states before the beta_wta = 30 softmax of the backward pass (agent-lab/handoffs/2026-11-01_v11-m0-hpc-torch.md). Check 1 uses the lab settings instead (N_s 3600, +-1 items, a 14 x 14 room).",
   "model": {
     "periods": [3, 4, 5],
     "dim": 2,

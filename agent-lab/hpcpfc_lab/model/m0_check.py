@@ -6,7 +6,7 @@
      a  the numpy binding (W_sp, W_ps by pseudo-inverse) loaded into torch: forward equality
      b  torch writes the binding itself (online RLS): same jumps and same sign(s_hat), s_hat close
 2  online RLS equals the one-shot solution: exactly the ridge solution for the same delta, and the
-   pseudo-inverse in the limit delta -> 0 (docs/decisions.md 2026-11-01, M0)
+   pseudo-inverse in the limit delta -> 0 (agent-lab/handoffs/2026-11-01_v11-m0-hpc-torch.md)
 3  recall vs number of bindings (snake rooms of growing side, objects drawn with replacement),
    RLS vs Hebbian: address -> object (argmax_j E_j . s_hat), and object -> address (jump) with
    distinct objects

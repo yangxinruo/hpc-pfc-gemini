@@ -34,7 +34,7 @@ def test_check2_rls_equals_one_shot(seed):
     v = _verdicts("rls", res)
     assert v["2_rls_equals_ridge"] and v["2_rls_to_pinv_as_delta_to_0"]
     # the default delta = 0.01: the binding of positions to items is close to the pseudo-inverse,
-    # the item -> address weights much less so (unit-norm inputs; docs/decisions.md 2026-11-01, M0)
+    # the item -> address weights much less so (unit-norm inputs; agent-lab/handoffs/2026-11-01_v11-m0-hpc-torch.md)
     default = [r for r in res["rows"] if r["delta"] == CFG.rls_delta]
     assert all(r["pinv_sh"] < 1e-2 for r in default)
 
