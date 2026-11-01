@@ -12,7 +12,9 @@
 - **v4.0 框架下已完成**（2026-10-02 至 10-06，见附录和 `agent-lab/handoffs/`）：numpy 重写的 Vector-HaSH（1D、2D）、CA1 比较层、T0 的不训练检查、T1 的手工 ceiling、
   训练的 PFC（GRU）在 T1 各形式上到 ceiling、I-command 与 I-query 的比较（多房间训练后 I-query 也能迁移，I-command 的优势是效率）。T2a 没有开始。
 - **2026-11-01 改定框架**：审核模型规格 v1.0 后定为 v1.1（见下面"方向"和 `decisions.md` 2026-11-01）。T2a 不再做（需要 context，推后到做 b1 时）。
-- **下一步：M0（HPC 移到 torch），不训练。** 见"里程碑"。
+- **M0 完成**（2026-11-01，branch `lab/v11-m0-hpc-torch`，handoff `agent-lab/handoffs/2026-11-01_v11-m0-hpc-torch.md`）：HPC 一侧的 torch 版，5 项检查在 3 个 seed 上通过。
+  两个实现选择见 `decisions.md` 2026-11-01 M0；发现硬前向下答案的梯度很小，见"待定的设计选择"。
+- **下一步：M1（阶段 A 的 episode 生成和脚本控制器），不训练。** 见"里程碑"。
 
 ## 方向（2026-11-01）
 
@@ -34,12 +36,12 @@
 | MEC | 2D 环面，三个 module，one-hot。由真实移动、PFC 的移动指令、跳转（x_cue → W_hs → CA3 → W_gh → 每个 module 取最大）驱动；阶段 C 加"跟随"（按 W_vh 建议的移动走一步） | 周期 (3, 4, 5)，60 × 60 |
 | CA3 | h = relu(W_hg g − θ)，只由 MEC 驱动 | N_h = 400，conn_prob 0.6，θ = 0.5（lab 的 2D 设置） |
 | CA1 | ŝ = W_sh h；e = x − ŝ，x 在有观测时是知觉、没有时是 PFC 的线索；n = ‖e‖²/N_s。context 进 CA1 的接口预留 | 即 `agent-lab/hpcpfc_lab/ca1.py` |
-| 快速权重 | W_sh（h → E[o]）、W_hs（E[o] → h）、W_vh（h_{t−1} → 移动 a_t 的 one-hot，只在阶段 C）。学习期每个观测写一次，在线伪逆（RLS），每个 episode 清零；Hebbian 作开关 | δ = 0.01 |
+| 快速权重 | W_sh（h → E[o]）、W_hs（E[o] → h）、W_vh（h_{t−1} → 移动 a_t 的 one-hot，只在阶段 C）。学习期每个观测写一次，RLS 在线写入（等于同一 δ 的岭解，δ → 0 时为伪逆），每个 episode 清零；Hebbian 作开关 | δ = 0.01 |
 | 出口 | 出口 1：r = P h（learned / random / none / from-MEC）；出口 2：x_rec | d_r = 16 |
 | PFC | GRU。输入是上一步的 [token, R_p x_perc, R_r x_rec, r, n]，加噪声 σ。输出：指令（+x、−x、+y、−y、停、跳到线索；阶段 C 加"跟随"）、线索（V + 3 类）、答案（按规则屏蔽不合法的类别） | N_z = 128，R_p、R_r 秩 32，σ = 0.05，λ_z = 1e-4（起点） |
 
 - W_hg、W_gh、E、shift 是 buffer，梯度不进去。快速权重只在 HPC 一侧，PFC 里没有 episode 内可写的权重。
-- 前向一律是硬的：指令、线索取 argmax（训练时可采样），g 始终是合法的 grid 状态，不需要每步 snap。反向：指令和线索用 straight-through；跳转的 WTA 用 β = 30 的 softmax。
+- 前向一律是硬的：指令、线索取 argmax（训练时可采样），g 始终是合法的 grid 状态，不需要每步 snap。反向：指令和线索用 straight-through；跳转的 WTA 用 β = 30 的 softmax（输入先按 module 缩放，见 `decisions.md` 2026-11-01 M0）。
 - 写入第一版不需要梯度，但写成不原地修改的张量运算，以后 PFC 控制写入时可以直接用。
 - **训练**：只训练 PFC 和接口（GRU、各输出头、P、R_p、R_r），全用监督。
   损失 = 答案的交叉熵 + λ_aux · 指令和线索对脚本控制器的交叉熵 + λ_z · ‖z‖²。λ_aux 先取 1，训练集稳定后降到 0；撤掉后掉得厉害就保留小的 λ_aux 并写明。
@@ -72,17 +74,17 @@
 
 | 里程碑 | 内容 | 不训练的检查 / 通过标准 |
 |---|---|---|
-| **M0 HPC 移到 torch（下一步）** | 2D MEC、CA3、CA1、S 两层和 clean、批量的 RLS 在线写入（Hebbian 开关）、跳转、straight-through、`step()`；不训练 PFC | 见下 |
-| M1 阶段 A 的脚本控制器 | A1–A5 的 episode 生成和脚本控制器；PFC alone、HPC alone 的定义 | 脚本控制器在所有 L 上 ≥ 0.95；HPC alone 能做 A1；不训练地检查小 MLP 能否从出口 1 的两个读数解码相对位置 |
+| M0 HPC 移到 torch（2026-11-01 完成） | 2D MEC、CA3、CA1、S 两层和 clean、批量的 RLS 在线写入（Hebbian 开关）、跳转、straight-through、`step()`；不训练 PFC | 见下 |
+| **M1 阶段 A 的脚本控制器（下一步）** | A1–A5 的 episode 生成和脚本控制器；PFC alone、HPC alone 的定义 | 脚本控制器在所有 L 上 ≥ 0.95；HPC alone 能做 A1；不训练地检查小 MLP 能否从出口 1 的两个读数解码相对位置 |
 | M2 阶段 A 训练 | curriculum，撤掉辅助损失后评估；损伤；PFC 表征分析 | 训练范围内 ≥ 0.9；任务规格第 4、6 节 |
 | M3 阶段 B | B0–B4：脚本控制器、相对位置解码的检查，然后训练 | 同上 |
 | M4 阶段 C | 加 W_vh 和"跟随"；C1–C8 | HPC alone 能沿路线回放 |
 | M5 阶段 D | delay、干扰、噪声 | 任务规格第 3.4 节 |
 
-**M0 的检查**（2D，3 个 seed）：
+**M0 的检查**（2D，3 个 seed；2026-11-01 全部通过，数字见 handoff）：
 
 1. 用 lab 的设置（同一组 W_pg、同样的 ±1 item），torch 版和 numpy 版 `hpcpfc_lab/hpc/` 的 g、h、ŝ、跳转结果逐项一致。
-2. 学习期写完以后，RLS 的结果等于一次算好的伪逆（W = S H⁺），误差在容差内。
+2. 学习期写完以后，RLS 的结果等于同一 δ 下一次算好的岭解，误差在容差内；δ → 0 时收敛到伪逆（W = S H⁺）。（原来写"等于伪逆"，11-01 改，见 `decisions.md`。）
 3. 2D 里 RLS 与 Hebbian 的回忆正确率随绑定数的曲线（重做 v1.0 的检查 C），画成图给用户看。
 4. 跳转：每个绑定过的物体作为线索都跳到自己的地址（不同物体数 ≤ N_s 时）；CA1 的失配在目标处为 0。
 5. 梯度：从一个答案损失能传到指令和线索的 logits（有限差分检查），不进 buffer。
@@ -92,6 +94,11 @@
 - **从出口 1 的读数解码相对位置**（A4 的比较策略、B1、B3、B4 都要）：grid 相位是周期的，位移要靠几个 module 的相位差组合出来。M1、M3 先不训练地检查；
   不行就增大 d_r、改用 from-MEC 读相位的 cos、sin，或用扫描策略。改哪个先问用户。
 - **agent 定的默认值，用户可以改**（任务规格第 9 节）：B1 用位移类别（不真的走过去）；A4、C4 只给答案；C 的路线怎样生成、"顺序和空间分开"的条件；同一个 PFC 依次加任务；序列里没有重复的物体。
+- **硬前向下答案的梯度很小（M0 发现，M2 训练前决定办法）**：从答案（x_rec）传回指令的梯度约 1e-7，传回线索的约 1e-10。原因是构造：
+  clean() 的 β_s = 20 在已绑定的位置上饱和（从 ŝ 读答案时梯度大 5 个数量级），跳转的 softmax 在干净的线索上也饱和（线索再小 2–3 个数量级）。
+  所以只靠答案损失可能训练不动指令和线索，要靠 λ_aux（规格第 10 节风险 3）。可选：保留 λ_aux；只在反向调低 β_s 或 β_wta；clean() 也用 straight-through；REINFORCE。
+- **Hebbian 变体的尺度**：W ← W + y xᵀ 不归一化，ŝ 的范数随绑定数增长，x_rec 完全饱和。M0 的检查用 argmax 解码，不受影响；
+  用 Hebbian 变体训练 PFC 之前要先定尺度（例如按 ‖x‖² 归一化）。
 - 写入的默认是 RLS（11-01 第一轮讨论里曾建议 Hebbian 作主配置，因为不做 remapping、每个 episode 只有一个环境，改回 RLS）。结果依赖 HPC 容量时两种都报。
 - 噪声 σ 和代价 λ_z 的取值：先用起点；PFC alone 在负担大时不失败的话，要先调它们，再看其他结果。
 - 以后才做的：b1（context 进 CA1、remapping）、循环 CA3、PFC 控制写入、物体带属性、写死 slots 的 PFC、资源相同的对照、一个 episode 多个问题。
