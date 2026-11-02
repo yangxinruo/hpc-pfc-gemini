@@ -1,6 +1,7 @@
 """The v1.1 model in torch (model spec v1.1, docs/PLAN.md "模型（v1.1 摘要）").
 
-M0 has the HPC side only; PFC is a stub that returns given logits.
+M0 has the HPC side only; PFC is a stub that returns given logits. M1 adds the pfc_alone lesion (step, config)
+and the exit-1 decoding probe; the stage-A tasks and oracles are in hpcpfc_lab.tasks.
 
 Modules:
     config       ModelConfig and JSON loading
@@ -15,6 +16,7 @@ Modules:
     step         State, StepInput and one time step of the spec's section 4
     counts       neuron, plastic-synapse and parameter counts for run_meta
     m0_check     the five M0 checks without training
+    exit1_decode M1: can a probe read relative position from two exit-1 readouts, training -> test region
 
 Tensors put the batch on axis 0 (the numpy hpc/ package puts cells on axis 0).
 The numpy package hpcpfc_lab.hpc is the reference and is not changed; build.py uses it
