@@ -65,7 +65,7 @@ def fig_regions(rows, out, chance):
         ax.set_xticklabels(keys, fontsize=8)
         ax.set_ylim(0, 1.05)
         style(ax, "", "accuracy", f"target: {target}")
-        ax.legend(frameon=False, fontsize=9, labelcolor=TEXT_2, loc="upper right", ncol=2)
+        ax.legend(frameon=False, fontsize=9, labelcolor=TEXT_2, loc="lower right", bbox_to_anchor=(1, 1), ncol=2)
     fig.suptitle("M1 exit-1 decoding: probe trained on pairs in x in [0, 30), tested on fresh pairs in both regions "
                  "(bars = mean over seeds, dots = seeds)", color=TEXT, fontsize=11, x=0.01, ha="left")
     fig.tight_layout()
