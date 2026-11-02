@@ -15,12 +15,14 @@ and mismatch -> S deep layer (x_rec) -> one-shot writes -> exit 1 for the next s
     r      = P h
 
 Fixed weights (W_hg, W_gh, E, the move permutations) are buffers; the only parameter here is
-exit 1's P. The sequence scaffold W_vh and the "follow" command (stage C), lesions and the other
-velocity / exit-1 / cue-route variants are not implemented yet.
+exit 1's P. Lesion "pfc_alone" (ModelConfig.lesion): on query steps PFC reads x_rec = r = n = 0 and
+its commands leave MEC where it is. The sequence scaffold W_vh and the "follow" command (stage C),
+the other lesions and the velocity / exit-1 / cue-route variants are not implemented yet.
 """
 
 from __future__ import annotations
 
+import dataclasses
 from dataclasses import dataclass
 
 import numpy as np
@@ -124,13 +126,21 @@ class StepInput:
     move: torch.Tensor       # (B,) long, index into mec.MOVES or -1 (then PFC's command applies)
     write: torch.Tensor      # (B,) bool, write where an item is observed
     token: torch.Tensor | None = None
+    query: torch.Tensor | None = None   # (B,) bool, query phase (where lesions apply); None = nowhere
 
     @classmethod
-    def make(cls, t: int, batch: int, obs=-1, move=-1, write=False, token=None) -> StepInput:
+    def make(cls, t: int, batch: int, obs=-1, move=-1, write=False, token=None, query=False) -> StepInput:
         """Scalars are broadcast to the batch."""
         def vec(v, dtype):
             return torch.as_tensor(v, dtype=dtype).expand(batch).clone()
-        return cls(t, vec(obs, torch.long), vec(move, torch.long), vec(write, torch.bool), token)
+        return cls(t, vec(obs, torch.long), vec(move, torch.long), vec(write, torch.bool), token,
+                   vec(query, torch.bool))
+
+
+def without_hpc(st: State, where: torch.Tensor) -> State:
+    """st with the readouts PFC gets from HPC (x_rec, r, n) set to 0 where `where` (B,) is True."""
+    keep = (~where).to(st.r.dtype)
+    return dataclasses.replace(st, x_rec=st.x_rec * keep.unsqueeze(-1), r=st.r * keep.unsqueeze(-1), n=st.n * keep)
 
 
 @dataclass(frozen=True)
@@ -149,9 +159,10 @@ class StepOut:
 def step(model: HPCModel, pfc, st: State, inp: StepInput, relaxed: bool = False) -> tuple[State, StepOut]:
     """One time step. relaxed=True replaces every argmax by its softmax (finite-difference checks only)."""
     cfg, mec, ca3, cortex = model.cfg, model.mec, model.ca3, model.cortex
+    pfc_alone = (cfg.lesion == "pfc_alone" and inp.query is not None and bool(inp.query.any()))
 
     # 1. PFC reads last step's readouts and issues commands
-    out = pfc(st, inp)
+    out = pfc(without_hpc(st, inp.query) if pfc_alone else st, inp)
     cmd = st_onehot(out.cmd_logits, relaxed)
     cue = st_onehot(out.cue_logits, relaxed)
 
@@ -171,6 +182,8 @@ def step(model: HPCModel, pfc, st: State, inp: StepInput, relaxed: bool = False)
         g = g_move + cmd[:, JUMP:JUMP + 1] * mec.wta(u, cfg.beta_wta, relaxed)
         if bool(has_move.any()):
             g = torch.where(has_move.unsqueeze(-1), mec.shift(st.g, inp.move.clamp(min=0)), g)
+        if pfc_alone:   # PFC's commands have no effect on MEC
+            g = torch.where((inp.query & ~has_move).unsqueeze(-1), st.g, g)
 
     # 4. CA3 address
     h = ca3.address(g)

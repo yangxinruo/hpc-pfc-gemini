@@ -15,6 +15,7 @@ import torch
 
 WRITE_RULES = ("rls", "hebb")
 WTA_SCALES = ("module_mean_winner", "none")
+LESIONS = ("none", "pfc_alone")
 DTYPES = {"float64": torch.float64, "float32": torch.float32}
 
 
@@ -38,6 +39,9 @@ class ModelConfig:
                       mean winning value over all scaffold states (agent-lab/handoffs/2026-11-01_v11-m0-hpc-torch.md);
                       "none": raw input. The forward WTA (argmax) does not depend on it.
     dtype:            "float64" (default; RLS accumulates rounding errors in float32) or "float32"
+    lesion:           "none" or "pfc_alone" (spec section 6: in the query phase PFC reads x_rec = r = n = 0
+                      and its commands have no effect). HPC alone is a fixed driver in place of PFC
+                      (hpcpfc_lab.tasks.oracle.HPCAlonePFC), not a lesion of the model.
     """
 
     periods: tuple[int, ...] = (3, 4, 5)
@@ -56,6 +60,7 @@ class ModelConfig:
     beta_wta: float = 30.0
     wta_scale: str = "module_mean_winner"
     dtype: str = "float64"
+    lesion: str = "none"
 
     def __post_init__(self):
         object.__setattr__(self, "periods", tuple(int(p) for p in self.periods))
@@ -67,6 +72,8 @@ class ModelConfig:
             raise ValueError(f"unknown wta_scale {self.wta_scale!r}; expected one of {WTA_SCALES}")
         if self.dtype not in DTYPES:
             raise ValueError(f"unknown dtype {self.dtype!r}; expected one of {tuple(DTYPES)}")
+        if self.lesion not in LESIONS:
+            raise ValueError(f"unknown lesion {self.lesion!r}; expected one of {LESIONS}")
 
     @property
     def n_vocab(self) -> int:
