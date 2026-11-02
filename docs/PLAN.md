@@ -16,7 +16,10 @@
   两个实现选择见 `decisions.md` 2026-11-01 M0；发现硬前向下答案的梯度很小，办法 11-02 已定（见"训练"）。
 - **2026-11-02 讨论讲解页**（https://claude.ai/artifact/UEXk66omvE8Z3mSTLicps5）：定了头和 E 绑定、梯度的办法、Hebbian 归一化、agent 的默认值，
   以及 CA3 的表示、Deuker 对照、landmark 路线的朝向，见 `decisions.md` 2026-11-02。
-- **下一步：M1（阶段 A 的 episode 生成和脚本控制器），不训练。** 见"里程碑"。
+- **M1 完成**（2026-11-02，branch `lab/v11-m1`，handoff `agent-lab/handoffs/2026-11-02_v11-m1-stage-a.md`）：阶段 A 的 episode、能从任意状态给出下一步的脚本控制器、
+  HPC alone 和 PFC alone 的定义。三项检查在 3 个 seed 上通过：脚本控制器每个条件 ≥ 0.99（错的 episode 都有一格在 scaffold 的非不动点上）；HPC alone 做 A1 ≥ 0.999；
+  出错后给够步数都能恢复。出口 1 的解码发现二选一的目标会走位置的捷径，A4 按原计划做（见"任务"和 `decisions.md` 2026-11-02 M1）。
+- **下一步：M2（阶段 A 训练）。** 见"里程碑"。
 
 ## 方向（2026-11-01）
 
@@ -54,7 +57,7 @@
   优化细节 agent 决定（起点：Adam 1e-3，梯度裁剪 1.0，batch 64，完整 BPTT；探索 3 个 seed，定稿 5 个）。
 - **开关**（config 的字段，一次只改一个）：损伤 `pfc_alone`、`hpc_alone`、切出口 1、切出口 2、冻结写入、阻断 PFC → MEC；变体：写入规则（RLS / Hebbian）、速度（step / jump / free）、
   出口 1 的形式、内容线索路线（via-S / Q-direct 即 I-query，复用 `pfc/query.py`）。
-- **代码位置**：`agent-lab/hpcpfc_lab/model/`（mec、ca3、ca1、cortex、fastweights、pfc、step）、`agent-lab/hpcpfc_lab/tasks/`（seq、room、route、oracle）、`configs/v11/`、`scripts/v11_*.py`。
+- **代码位置**：`agent-lab/hpcpfc_lab/model/`（mec、ca3、ca1、cortex、fastweights、pfc、step）、`agent-lab/hpcpfc_lab/tasks/`（seq、oracle、episode、m1_check；以后 room、route）、`configs/v11/`、`scripts/v11_*.py`。
   numpy 的 `hpcpfc_lab/hpc/` 保留作参照、不再改；`interface.py`、`pfc/bridge.py` 的检查（模式补全、seek 的停止）作为测试来源。不叫 `src`。
 
 ## 任务（任务规格 v1.0 摘要）
@@ -70,6 +73,10 @@
 | D (a) 一侧 | delay 长度、delay 期的干扰任务、PFC 噪声和代价 | 在 A、B、C 的任务上加这些变量 | M5 再细化 |
 
 - **泛化测试**：物体（训练 0–79，测试 80–99）、长度（训练 L ≤ 16，测试 24）、环面区域、k 的外推。每个（规则, 负担）至少 500 题。
+  测试物体只有 20 个，放不下 L = 24 的不重复序列：物体泛化只在 L ≤ 16 上测，L = 24 只测长度泛化、用训练物体（2026-11-02）。
+- **出口 1 的相对位置解码（M1 的结果，2026-11-02）**：位移在 r = P h、h、MEC 相位里都能从训练区域搬到测试区域（P h 训练够久后 d_r 16 为 0.985）；
+  但探针的目标是二选一的"谁先"时，每种输入（包括 MEC 相位）在测试区域都只有 0.6–0.7，目标改成说出 dx 就能推广。所以问题在目标，不在出口 1 的形式，出口 1 保持 P h。
+  **A4 按原计划**（只给答案，A 在 B 之前）；预测 PFC 在训练区域可能走这个捷径，A4 在测试区域的正确率和步数一起报告，分出"比较 + 捷径""真正的比较""扫描"。
 - **构造使然的**：PFC alone 在负担大时失败（有噪声时）；HPC alone 做不了规则操作；HPC alone 能做 A1、B0、C1。**可能失败的**：规则迁移到新物体和更长的序列；
   A4、C4 里 PFC 用比较还是扫描、A → C 时会不会换；slots 会不会出现；撤掉指令监督后"自己记"和"去取"的分界；损伤效应和数据对不对得上。
 
@@ -80,8 +87,8 @@
 | 里程碑 | 内容 | 不训练的检查 / 通过标准 |
 |---|---|---|
 | M0 HPC 移到 torch（2026-11-01 完成） | 2D MEC、CA3、CA1、S 两层和 clean、批量的 RLS 在线写入（Hebbian 开关）、跳转、straight-through、`step()`；不训练 PFC | 见下 |
-| **M1 阶段 A 的脚本控制器（下一步）** | A1–A5 的 episode 生成和脚本控制器（从任意状态都能给出下一步）；PFC alone、HPC alone 的定义 | 脚本控制器在所有 L 上 ≥ 0.95；HPC alone 能做 A1；不训练地检查小 MLP 能否从两个读数解码相对位置（见"待定的设计选择"第 1 条） |
-| M2 阶段 A 训练 | 头和 E 绑定；curriculum，撤掉辅助损失后评估；A4 之前做反向 β 的梯度诊断；损伤；PFC 表征分析 | 训练范围内 ≥ 0.9；任务规格第 4、6 节 |
+| M1 阶段 A 的脚本控制器（2026-11-02 完成） | A1–A5 的 episode 生成和脚本控制器（从任意状态都能给出下一步）；PFC alone、HPC alone 的定义 | 脚本控制器在所有 L 上 ≥ 0.95；HPC alone 能做 A1；不训练地检查小 MLP 能否从两个读数解码相对位置（结果见"任务"） |
+| **M2 阶段 A 训练（下一步）** | 头和 E 绑定；curriculum，撤掉辅助损失后评估；A4 之前做反向 β 的梯度诊断；损伤；PFC 表征分析 | 训练范围内 ≥ 0.9；任务规格第 4、6 节；A4 在测试区域的正确率和步数一起报告 |
 | M3 阶段 B | B0–B4：脚本控制器、相对位置解码的检查，然后训练 | 同上 |
 | M4 阶段 C | 加 W_vh 和"跟随"；C1–C8 | HPC alone 能沿路线回放 |
 | M5 阶段 D | delay、干扰、噪声 | 任务规格第 3.4 节 |
@@ -96,10 +103,8 @@
 
 ## 待定的设计选择（遇到时问用户）
 
-- **从出口 1 的读数解码相对位置**（A4 的比较策略、B1、B3、B4 都要）：h 没有度量结构，平移不变的位移信息在 grid 相位里；从 h 回到 g 是线性的（W_gh h 再取 argmax），
-  所以学出来的 P 原则上能抽出相位。M1 不训练地比较三种输入，训练区域 x ∈ [0, 30)、测试区域 [30, 60)：r = P h（d_r ∈ {4, 8, 16, 32}）、from-MEC（相位的 cos、sin）、
-  稀疏的"像位置细胞"的 scaffold（对照）。P h 推广不了时改用 from-MEC（"关系几何由 MEC 的相位提供"是构造使然，要写明），或用扫描策略。改哪个先问用户。
-  EC 深层到 mPFC 的投射来自 LEC 还是 MEC、强不强，agent 还要查文献。
+- **A4 之外的操纵**（11-02 没选，留作以后和 A4 的结果对照）：在阶段 A 加一个问位移的任务（例如"X 和 Y 隔几个"），或让 B1 先于 A4，看有了位移的训练以后 A4 能不能搬到测试区域。
+- EC 深层到 mPFC 的投射来自 LEC 还是 MEC、强不强（关系到出口 1 的形式），agent 还要查文献。
 - **阶段 C 的 Deuker 2016 对照对 CA3 的 h 做不做**（11-02 定：默认只对 z 做，h 的版本待定）。
 - **连续鼓包 grid 的变体**（Vector-HaSH 的连续扩展）：11-02 定阶段 B 之前不加，先跑通基础版；需要 h 有空间连续性时再提。
 - **landmark 路线**（阶段 C 之后的变体，11-02 初步：朝向默认由 MEC 的"巡航"保持，landmark 处的改变存在 W_vh）：PFC 带不带朝向、要不要相对转向，看任务定；
