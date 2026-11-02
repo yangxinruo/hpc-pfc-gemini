@@ -19,6 +19,9 @@ Targets:
     order         A and B on the same row, dx = x_B - x_A in +-1 .. +-order_max_dx; label: B after A (A4)
     displacement  dx, dy in -disp_max .. disp_max; two (2 disp_max + 1)-way heads, right when both are (B1; B3, B4
                   follow from it)
+    order_dx      the pairs of "order", but the probe names dx itself (2 order_max_dx + 1 classes); acc_sign is the
+                  order read from that answer. A diagnostic: does asking for dx instead of its sign change what the
+                  probe learns?
 """
 
 from __future__ import annotations
@@ -30,7 +33,7 @@ import torch
 from torch import nn
 
 INPUTS = ("learned_P", "random_P", "h", "mec_phase", "place")
-TARGETS = ("order", "displacement")
+TARGETS = ("order", "displacement", "order_dx")
 BOTTLENECKED = ("learned_P", "random_P")
 
 
@@ -105,7 +108,7 @@ def sample_pairs(rng: np.random.Generator, n: int, target: str, region: tuple, s
     """Flat indices of A and B (n,) inside the x-range `region` (y anywhere), and labels.
     order: labels (n,) 1 if B is after A; also returns dx. displacement: labels (n, 2) = dx, dy + disp_max."""
     lo, hi = region
-    if target == "order":
+    if target in ("order", "order_dx"):
         m = prm.order_max_dx
         if hi - lo <= m:
             raise ValueError(f"region {region} too short for |dx| <= {m}")
@@ -123,6 +126,8 @@ def sample_pairs(rng: np.random.Generator, n: int, target: str, region: tuple, s
     b = xb * side + yb
     if target == "order":
         return a, b, (dx > 0).astype(np.int64), dx
+    if target == "order_dx":
+        return a, b, dx + m, dx
     return a, b, np.stack([dx + m, dy + m], axis=1), dx
 
 
@@ -150,8 +155,13 @@ class Probe(nn.Module):
             width = h
         self.body = nn.Sequential(*layers)
         n_cls = 2 * prm.disp_max + 1
-        self.heads = nn.ModuleList([nn.Linear(width, 2)] if target == "order" else
-                                   [nn.Linear(width, n_cls), nn.Linear(width, n_cls)])
+        if target == "order":
+            heads = [nn.Linear(width, 2)]
+        elif target == "order_dx":
+            heads = [nn.Linear(width, 2 * prm.order_max_dx + 1)]
+        else:
+            heads = [nn.Linear(width, n_cls), nn.Linear(width, n_cls)]
+        self.heads = nn.ModuleList(heads)
 
     def readout(self, idx: torch.Tensor) -> torch.Tensor:
         f = self.feats[idx]
@@ -198,8 +208,12 @@ def train_and_test(feats: np.ndarray, kind: str, d_r: int | None, target: str, p
     with torch.no_grad():
         for name, region in prm.regions.items():
             a, b, y, dx = sample_pairs(rng, prm.n_eval, target, region, side, prm)
-            ok = _correct(probe(torch.as_tensor(a), torch.as_tensor(b)), torch.as_tensor(y)).numpy()
+            logits = probe(torch.as_tensor(a), torch.as_tensor(b))
+            ok = _correct(logits, torch.as_tensor(y)).numpy()
             out[f"acc_{name}"] = float(ok.mean())
+            if target == "order_dx":
+                pred_dx = logits[0].argmax(dim=1).numpy() - prm.order_max_dx
+                out[f"acc_sign_{name}"] = float((np.sign(pred_dx) == np.sign(dx)).mean())
             mags = np.abs(dx)
             out[f"acc_{name}_by_absdx"] = {int(m): float(ok[mags == m].mean()) for m in np.unique(mags)}
     return out

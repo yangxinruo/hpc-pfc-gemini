@@ -38,16 +38,22 @@ def format_report(rows: list[dict], prm: DecodeParams, seeds: list[int]) -> str:
         trows = []
         for k in keys:
             rs = [r for r in rows if r["target"] == target and label(r) == k]
-            trows.append([k, stats([r["acc_train"] for r in rs]), stats([r["acc_test"] for r in rs]),
-                          stats([r["loss_curve"][-1][1] for r in rs])])
-        out.append(table(["input", "train region", "test region", "final loss"], trows))
-        if target == "order":
-            out.append("test-region accuracy by |dx| (1, 2, 3, 5, 10, 25):")
+            extra = ([stats([r["acc_sign_train"] for r in rs]), stats([r["acc_sign_test"] for r in rs])]
+                     if target == "order_dx" else [])
+            trows.append([k, stats([r["acc_train"] for r in rs]), stats([r["acc_test"] for r in rs])] + extra
+                         + [stats([r["loss_curve"][-1][1] for r in rs])])
+        head = ["input", "train region", "test region"]
+        if target == "order_dx":
+            head = ["input", "dx exact, train", "dx exact, test", "order from dx, train", "order from dx, test"]
+        out.append(table(head + ["final loss"], trows))
+        if target in ("order", "order_dx"):
+            mags = [m for m in (1, 2, 3, 5, 8, 10, 25) if m <= prm.order_max_dx]
+            out.append(f"test-region accuracy by |dx| ({', '.join(map(str, mags))}):")
             trows = []
             for k in keys:
                 rs = [r for r in rows if r["target"] == target and label(r) == k]
-                trows.append([k] + [stats([r["acc_test_by_absdx"][m] for r in rs]) for m in (1, 2, 3, 5, 10, 25)])
-            out.append(table(["input", "1", "2", "3", "5", "10", "25"], trows))
+                trows.append([k] + [stats([r["acc_test_by_absdx"][m] for r in rs]) for m in mags])
+            out.append(table(["input"] + [str(m) for m in mags], trows))
         out.append("")
     return "\n".join(out)
 

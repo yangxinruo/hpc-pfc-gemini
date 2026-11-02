@@ -82,7 +82,10 @@ def fig_ceiling(results, out):
     axes[0].set_ylim(0.9, 1.005)
     style(axes[0], "sequence length L", "episode accuracy", "Oracle in PFC's place")
     lines(axes[1], pooled(results, "ceiling", "driver", "steps_mean"))
+    axes[1].set_ylim(0, None)
     style(axes[1], "sequence length L", "query steps until the last answer (mean)", "Steps the oracle needs")
+    axes[1].annotate("A2 and A4-compare: 4 steps at every L", (24, 4), xytext=(0, -6), textcoords="offset points", va="top",
+                     color=TEXT_2, fontsize=9, ha="right")
     fig.suptitle("M1 ceiling (pooled over D, regions and object sets; thin lines = seeds, markers = mean)",
                  color=TEXT, fontsize=11, x=0.01, ha="left")
     fig.tight_layout()
@@ -112,8 +115,8 @@ def fig_recovery(results, out):
     style(axes[0], "sequence length L", "fraction right within the normal T_q", "After one wrong command")
     lines(axes[1], pooled(results, "recovery", "driver", "extra_mean"))
     style(axes[1], "sequence length L", "extra query steps (mean, right episodes)", "Cost of the detour")
-    fig.suptitle("M1 recovery: a random wrong command (a jump cues a random item of the sequence) at a random query "
-                 "step; with enough steps every episode ends right", color=TEXT, fontsize=11, x=0.01, ha="left")
+    fig.suptitle("M1 recovery: one random wrong command at a random query step (given enough steps, every episode "
+                 "ends right)", color=TEXT, fontsize=11, x=0.01, ha="left")
     fig.tight_layout()
     fig.savefig(out / "m1_recovery.png", dpi=150, facecolor=SURFACE)
     plt.close(fig)
