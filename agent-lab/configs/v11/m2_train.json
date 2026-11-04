@@ -71,7 +71,7 @@
     "k_scale": 24
   },
   "train": {
-    "_doc": "TrainParams (tasks/train.py); lengths is set by the curriculum level. k_max: A3's k <= 8 in training (task spec 5)",
+    "_doc": "TrainParams (tasks/train.py); lengths is set by the curriculum level. k_max: A3's k <= 8 in training (task spec 5). mask_unseen_items: objects 80-99 are not classes of the answer and cue losses in training (user 2026-11-04, after the pilot: with them in the softmax they are only ever wrong answers and PFC never names them); evaluation scores over every class",
     "rules": [
       "A1",
       "A3"
@@ -87,7 +87,8 @@
     "lr": 0.001,
     "grad_clip": 1.0,
     "lambda_aux": 1.0,
-    "k_max": 8
+    "k_max": 8,
+    "mask_unseen_items": true
   },
   "curriculum": {
     "_doc": "CurriculumParams (tasks/curriculum.py): level 0 trains L in {2, 3, 4}, each later level adds one length; widen after `patience` evaluations in a row with every (rule, L) of the level >= criterion on the training split; stop consolidate_steps after the last level passes, or at max_steps",
