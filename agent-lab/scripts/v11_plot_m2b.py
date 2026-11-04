@@ -143,7 +143,7 @@ def plot_curriculum(runs, out: Path):
         ax.step(x, y, where="post", color=SERIES[j], lw=1.8, label=f"seed {run['seed']}")
         for s, ev, _ in widen_steps(run):
             if ev == "last_passed":
-                ax.plot([s], [16], marker="*", ms=11, color=SERIES[j], mec=SURFACE, mew=1.5)
+                ax.plot([s], [16], marker="*", ms=14, color=SERIES[j], mec=SURFACE, mew=1.2, zorder=5)
     ax.set_yticks([4, 6, 8, 12, 16])
     style(ax, "training step", "longest L in training", "trained lengths (star: L <= 16 passed; then 3000 more steps)")
     _legend(ax, loc="lower right")
@@ -153,8 +153,8 @@ def plot_curriculum(runs, out: Path):
         vals = [ev["curriculum"]["min_acc"] for ev in run["evals"]]
         ax.plot(steps, vals, color=SERIES[j], lw=1.4, marker=MARKERS[j], ms=3.5, label=f"seed {run['seed']}")
     ax.axhline(0.9, color=MUTED, lw=1, ls="--")
-    ax.text(ax.get_xlim()[1], 0.905, "criterion 0.9 (3 evaluations in a row)", color=TEXT_2, fontsize=8.5,
-            ha="right", va="bottom")
+    ax.text(0.98, 0.8, "dashed: criterion 0.9 (3 evaluations in a row)", transform=ax.transAxes, color=TEXT_2,
+            fontsize=8.5, ha="right", va="top")
     ax.set_ylim(-0.02, 1.02)
     style(ax, "training step", "min over current (rule, L)", "curriculum check: weakest trained condition, training split")
     _legend(ax, loc="lower right")
@@ -216,8 +216,10 @@ def plot_final(runs, out: Path):
         ax.set_xticks(lengths)
         ax.set_ylim(-0.02, 1.02)
         style(ax, "sequence length L", "episode accuracy", f"{rule}: final evaluation")
-    _legend(axes[0], loc="lower left")
-    _legend(axes[1], loc="lower left")
+    # one legend for both panels, in the empty middle of the A1 panel (the A3 panel has every split)
+    handles, labels = axes[1].get_legend_handles_labels()
+    axes[0].legend(handles, labels, frameon=False, fontsize=8.5, labelcolor=TEXT_2, loc="center left",
+                   bbox_to_anchor=(0.02, 0.5))
     # A3 accuracy vs k at the long lengths, train split (k <= 8) and k_extrap (k > 8) pooled
     ax = axes[2]
     for li, L in enumerate((12, 16, 24)):
@@ -234,7 +236,7 @@ def plot_final(runs, out: Path):
         ax.plot(uk, [oks[ks == k].mean() for k in uk], color=[RAMP4[0], RAMP4[2], RAMP4[3]][li], lw=1.6,
                 marker=MARKERS[li], ms=4.5, label=f"L = {L}")
     ax.axvline(8.5, color=MUTED, lw=1, ls=":")
-    ax.text(8.7, 0.03, "trained k <= 8", color=TEXT_2, fontsize=8.5)
+    ax.text(8.3, 0.45, "trained k <= 8", color=TEXT_2, fontsize=8.5, ha="right")
     ax.axhline(0.9, color=MUTED, lw=1, ls="--")
     ax.set_ylim(-0.02, 1.02)
     style(ax, "k", "episode accuracy", "A3 by k (training region and objects, seeds pooled)")
