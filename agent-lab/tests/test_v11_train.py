@@ -1,6 +1,8 @@
 """M2b: A3's training range of k, the curriculum over L, the evaluation conditions, and checkpoint / resume
 (a resumed run repeats the uninterrupted one exactly)."""
 
+import dataclasses
+
 import numpy as np
 import pytest
 import torch
@@ -11,6 +13,7 @@ from hpcpfc_lab.tasks import m2_train
 from hpcpfc_lab.tasks.curriculum import CurriculumParams, CurriculumState, check, done
 from hpcpfc_lab.tasks.m2_train import (EvalParams, RunParams, by_condition, eval_conditions, run_eval, spread,
                                        train)
+from hpcpfc_lab.tasks.rollout import losses, rollout
 from hpcpfc_lab.tasks.seq import SeqParams, make_batch, make_rng
 from hpcpfc_lab.tasks.train import TrainParams, draw_batch, make_pfc, trainable
 
@@ -192,3 +195,27 @@ def test_resume_repeats_the_uninterrupted_run(tmp_path, monkeypatch):
     np.testing.assert_equal(strip(ck_b["history"]), strip(ck_a["history"]))
     drop = lambda evs: [{k: v for k, v in e.items() if k != "seconds"} for e in evs]
     assert drop(ck_b["evals"]) == drop(ck_a["evals"])
+
+
+# --- variant mask_unseen_items ---------------------------------------------------------------------------------
+
+def test_mask_unseen_items(model):
+    tp = TrainParams(rules=("A1", "A3"), lengths=(2,), delays=(0,), batch=8, k_max=8)
+    plain = draw_batch(model, SP, tp, make_rng(0, 4))
+    masked = draw_batch(model, SP, dataclasses.replace(tp, mask_unseen_items=True), make_rng(0, 4))
+    assert plain.cue_legal is None and plain.legal[:, :100].all()
+    n = model.cfg.n_items
+    assert not masked.legal[:, 80:100].any() and masked.legal[:, :80].all() and masked.legal[:, n:n + 3].all()
+    assert masked.cue_legal.shape == (8, n + 3)
+    assert not masked.cue_legal[:, 80:100].any() and masked.cue_legal[:, :80].all() and masked.cue_legal[:, n:].all()
+    np.testing.assert_array_equal(masked.obs, plain.obs)         # same episodes
+
+    # masked classes get no gradient from the answer and cue terms
+    pfc = make_pfc(model, 0)
+    ro = rollout(model, pfc, masked, labels=True)
+    ro.y.retain_grad()
+    ro.cue_logits.retain_grad()
+    loss = losses(ro, masked, 1.0, 0.0)
+    (loss["answer"] + loss["cue"]).backward()
+    assert ro.cue_logits.grad[:, :, :80].abs().sum() > 0
+    assert ro.y.grad[:, :, 80:100].abs().sum() == 0 and ro.cue_logits.grad[:, :, 80:100].abs().sum() == 0

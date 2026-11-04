@@ -12,7 +12,7 @@ Loss of one batch (each episode weighs the same, whatever its length):
     CE_ans(b)   mean over b's scored steps of the cross-entropy of the answer logits, illegal classes masked
     CE_cmd(b)   mean over b's query steps of the cross-entropy against the oracle's command (rules in AUX_RULES)
     CE_cue(b)   mean over b's steps where the oracle's cue is used (Labels.cue_used); b' runs over the episodes
-                that have such steps (A5 needs no jump unless PFC errs)
+                that have such steps (A5 needs no jump unless PFC errs); over MixedBatch.cue_legal's classes if set
     |z|^2(b)    mean over b's steps of the squared norm of z_t
 
 A4 gets the answer term only. Padding steps (MixedBatch.valid False) count nowhere.
@@ -172,7 +172,11 @@ def episode_losses(ro: Rollout, mb: MixedBatch) -> dict[str, tuple[torch.Tensor,
         q = mb.query & mb.valid & mb.aux[None, :]
         out["cmd"] = _episode_mean(_masked_ce(ro.cmd_logits, ro.lab_cmd, q), q)
         c = q & ro.lab_cue_used
-        out["cue"] = _episode_mean(_masked_ce(ro.cue_logits, ro.lab_cue, c), c)
+        cue_logits = ro.cue_logits
+        if mb.cue_legal is not None:
+            cue_legal = torch.as_tensor(mb.cue_legal, device=cue_logits.device)
+            cue_logits = cue_logits.masked_fill(~cue_legal.unsqueeze(0), -torch.inf)
+        out["cue"] = _episode_mean(_masked_ce(cue_logits, ro.lab_cue, c), c)
     if ro.z is not None:
         out["activity"] = _episode_mean((ro.z ** 2).sum(dim=-1), mb.valid)
     return out

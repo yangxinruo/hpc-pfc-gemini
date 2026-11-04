@@ -59,6 +59,7 @@ class MixedBatch:
     token: np.ndarray        # (T, B, TOKEN_DIM)
     legal: np.ndarray        # (B, n_answers) bool, the rule's legal answer classes
     aux: np.ndarray          # (B,) bool, the rule gets the auxiliary (imitation) loss
+    cue_legal: np.ndarray | None = None   # (B, n_items + 3) bool, cue classes in the cue loss; None = all
 
     @property
     def B(self) -> int:
@@ -122,6 +123,20 @@ def merge(groups: list[SeqBatch], strategies: list[str | None] | None = None, k_
     return MixedBatch(groups=list(groups), strategies=strategies, n_items=n_items,
                       start=np.concatenate([g.start for g in groups]), obs=cat(obs), move=cat(move), write=cat(write),
                       target=cat(target), query=cat(query), valid=cat(valid), token=cat(token), legal=legal, aux=aux)
+
+
+def restrict_items(mb: MixedBatch, item_set: tuple) -> MixedBatch:
+    """Variant mask_unseen_items (M2b): objects outside item_set [lo, hi) leave the answer classes (mb.legal) and the
+    cue loss's classes (mb.cue_legal); the markers and the binary classes stay. Training never shows these objects,
+    so without the mask they only ever appear as wrong answers in the softmax. In place; returns mb."""
+    lo, hi = item_set
+    unseen = np.ones(mb.n_items, dtype=bool)
+    unseen[lo:hi] = False
+    mb.legal[:, :mb.n_items] &= ~unseen
+    cue = np.ones((mb.B, mb.n_items + 3), dtype=bool) if mb.cue_legal is None else mb.cue_legal
+    cue[:, :mb.n_items] &= ~unseen
+    mb.cue_legal = cue
+    return mb
 
 
 def sample_mixed(rng: np.random.Generator, combos: list[tuple], B: int, n_items: int, side: int, sp: SeqParams,

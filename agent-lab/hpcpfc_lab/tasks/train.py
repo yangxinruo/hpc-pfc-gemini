@@ -17,7 +17,7 @@ import numpy as np
 import torch
 
 from hpcpfc_lab.model.pfc import GRUPFC
-from hpcpfc_lab.tasks.mixed import TOKEN_DIM, MixedBatch, sample_mixed
+from hpcpfc_lab.tasks.mixed import TOKEN_DIM, MixedBatch, restrict_items, sample_mixed
 from hpcpfc_lab.tasks.rollout import losses, rollout, score
 from hpcpfc_lab.tasks.seq import BINARY, SeqParams
 
@@ -26,7 +26,9 @@ from hpcpfc_lab.tasks.seq import BINARY, SeqParams
 class TrainParams:
     """rules, lengths, delays: the (rule, L, D) combinations a batch draws from (uniformly per episode).
     region, items: names in SeqParams.regions / item_sets. lambda_aux: weight of the imitation terms.
-    k_max: A3's k is drawn from [1, min(L, k_max)] in training batches (task spec 5: k <= 8); None = [1, L]."""
+    k_max: A3's k is drawn from [1, min(L, k_max)] in training batches (task spec 5: k <= 8); None = [1, L].
+    mask_unseen_items: variant (M2b): objects outside the training set are not classes of the answer and cue losses in
+    training batches (tasks.mixed.restrict_items); evaluation always scores over every class."""
 
     rules: tuple = ("A1", "A3")
     lengths: tuple = (2, 3, 4)
@@ -38,6 +40,7 @@ class TrainParams:
     grad_clip: float = 1.0
     lambda_aux: float = 1.0
     k_max: int | None = None
+    mask_unseen_items: bool = False
 
     @classmethod
     def from_dict(cls, d: dict) -> TrainParams:
@@ -68,8 +71,9 @@ def make_optimizer(model, pfc, prm: TrainParams) -> torch.optim.Optimizer:
 
 def draw_batch(model, sp: SeqParams, prm: TrainParams, rng: np.random.Generator) -> MixedBatch:
     k_range = None if prm.k_max is None else (1, prm.k_max)
-    return sample_mixed(rng, prm.combos(), prm.batch, model.cfg.n_items, model.mec.grid.side, sp, prm.region,
-                        prm.items, k_range)
+    mb = sample_mixed(rng, prm.combos(), prm.batch, model.cfg.n_items, model.mec.grid.side, sp, prm.region,
+                      prm.items, k_range)
+    return restrict_items(mb, sp.item_sets[prm.items]) if prm.mask_unseen_items else mb
 
 
 def train_step(model, pfc, opt: torch.optim.Optimizer, mb: MixedBatch, prm: TrainParams) -> dict:
