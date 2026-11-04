@@ -24,6 +24,7 @@ import matplotlib.pyplot as plt  # noqa: E402
 import numpy as np  # noqa: E402
 
 from hpcpfc_lab.paths import runs_root  # noqa: E402
+from hpcpfc_lab.tasks.m1_check import DRIVERS, driver_name  # noqa: E402
 
 # Reference palette (dataviz skill), as in scripts/v11_plot_m0.py: categorical slots 1-4 (validated), text, surface.
 SERIES = ["#2a78d6", "#eb6834", "#1baf7a", "#eda100"]
@@ -54,44 +55,44 @@ def plot_ceiling(data: dict, m1: dict | None, out: Path):
     res = data["results"]
     seeds = list(res)
     rows = {s: res[s]["ceiling"]["rows"] for s in seeds}
-    drivers = list(dict.fromkeys(r["driver"] for r in rows[seeds[0]]))
-    Ls = sorted({r["L"] for r in rows[seeds[0]]})
+    drivers = [driver_name(*d) for d in DRIVERS]
     fig, axes = plt.subplots(1, 2, figsize=(12, 4.4), facecolor=SURFACE)
     ax = axes[0]
-    markers = ["o", "s", "^", "D", "v", "P"]
-    colors = SERIES + [TEXT_2, MUTED]
-    for i, d in enumerate(drivers):
-        lo = np.array([[min(r["episode_acc"] for r in rows[s] if r["driver"] == d and r["L"] == L) for L in Ls]
-                       for s in seeds]).min(axis=0)
-        ax.plot(Ls, lo, color=colors[i], linewidth=2, marker=markers[i], markersize=7, markeredgecolor=SURFACE,
-                markeredgewidth=1.5, label=d)
-    ax.axhline(0.99, color=TEXT_2, linewidth=1, linestyle=":")
-    ax.text(Ls[-1], 0.9905, "0.99", color=TEXT_2, fontsize=9, ha="right", va="bottom")
-    ax.set_ylim(0.985, 1.0015)
-    ax.set_xscale("log", base=2)
-    ax.set_xticks(Ls, [str(L) for L in Ls])
-    style(ax, "sequence length L", "lowest episode accuracy",
-          "lowest over D, region, objects and seeds (128 episodes each)")
-    _legend(ax, loc="lower left", ncol=3)
+    x = np.arange(len(drivers))
+    wrong = [sum(r["n_wrong"] for s in seeds for r in rows[s] if r["driver"] == d) for d in drivers]
+    nonfixed = [sum(r["n_wrong_nonfixed"] for s in seeds for r in rows[s] if r["driver"] == d) for d in drivers]
+    total = [sum(r.get("n", 128) for s in seeds for r in rows[s] if r["driver"] == d) for d in drivers]
+    ax.bar(x, wrong, 0.6, color=SERIES[0])
+    for xi, w, nf, n in zip(x, wrong, nonfixed, total):
+        ax.text(xi, w + 0.3, f"{w} / {n}\n({nf} on a\nnon-fixed point)", color=TEXT_2, fontsize=8, ha="center",
+                va="bottom")
+    ax.set_xticks(x, drivers)
+    ax.set_ylim(0, max(wrong) * 1.6 + 1)
+    style(ax, "oracle driver (all L, D, regions, objects; seeds " + ", ".join(seeds) + ")", "wrong episodes",
+          "wrong episodes: all have a slot on a non-fixed scaffold point")
 
     ax = axes[1]
     if m1 is not None:
         key = lambda r: (r["driver"], r["L"], r["D"], r["region"], r["items"])
-        xs, ys = [], []
+        pairs = []
         for s in seeds:
             ref = {key(r): r["episode_acc"] for r in m1[str(s)]["ceiling"]["rows"]}
-            for r in rows[s]:
-                xs.append(ref[key(r)])
-                ys.append(r["episode_acc"])
-        xs, ys = np.array(xs), np.array(ys)
-        ax.plot([0.985, 1.001], [0.985, 1.001], color=GRID, linewidth=1.5, zorder=1)
-        ax.scatter(xs, ys, s=40, color=SERIES[0], edgecolor=SURFACE, linewidth=1.5, zorder=2)
-        ax.text(0.986, 0.9995, f"{len(xs)} conditions ({len(seeds)} seeds)\nmax |M2 - M1| = {np.abs(xs - ys).max():g}",
-                color=TEXT_2, fontsize=9, va="top")
-        ax.set_xlim(0.985, 1.0015)
-        ax.set_ylim(0.985, 1.0015)
-        style(ax, "M1 run (per-condition batches)", "M2 pipeline (mixed, padded batches)",
-              "each condition: M2 pipeline vs M1, same episodes")
+            pairs += [(ref[key(r)], r["episode_acc"]) for r in rows[s]]
+        xs, ys = np.array(pairs).T
+        lo = min(xs.min(), ys.min()) - 0.004
+        ax.plot([lo, 1.002], [lo, 1.002], color=GRID, linewidth=1.5, zorder=1)
+        uniq, counts = np.unique(np.round(np.stack([xs, ys], axis=1), 6), axis=0, return_counts=True)
+        ax.scatter(uniq[:, 0], uniq[:, 1], s=60, color=SERIES[0], edgecolor=SURFACE, linewidth=2, zorder=2)
+        for (u, v), c in zip(uniq, counts):
+            ax.annotate(f"{c} conditions", (u, v), xytext=(-8, 4), textcoords="offset points", color=TEXT_2,
+                        fontsize=8, ha="right")
+        ax.text(lo + 0.001, 1.001, f"{len(xs)} conditions ({len(seeds)} seeds x 576), 128 episodes each\n"
+                f"max |M2 - M1| = {np.abs(xs - ys).max():g} (mean and max oracle steps also equal)",
+                color=TEXT_2, fontsize=8, va="top")
+        ax.set_xlim(lo, 1.002)
+        ax.set_ylim(lo, 1.002)
+        style(ax, "M1 run: episode accuracy (one condition per batch)",
+              "M2 pipeline: episode accuracy (mixed, padded)", "each condition: M2 pipeline vs M1, same episodes")
     fig.suptitle("M2a check (a): the oracle in PFC's place through the M2 pipeline "
                  "(4 conditions per batch, left-aligned, padded)", color=TEXT, fontsize=11, x=0.01, ha="left")
     fig.tight_layout()
