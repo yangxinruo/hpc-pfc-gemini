@@ -1,7 +1,8 @@
 """The v1.1 model in torch (model spec v1.1, docs/PLAN.md "模型（v1.1 摘要）").
 
 M0 has the HPC side only; PFC is a stub that returns given logits. M1 adds the pfc_alone lesion (step, config)
-and the exit-1 decoding probe; the stage-A tasks and oracles are in hpcpfc_lab.tasks.
+and the exit-1 decoding probe; the stage-A tasks and oracles are in hpcpfc_lab.tasks. M2 adds the GRU PFC
+(pfc.GRUPFC, spec 3.7); its training pipeline is in hpcpfc_lab.tasks (mixed, rollout, train).
 
 Modules:
     config       ModelConfig and JSON loading
@@ -12,7 +13,7 @@ Modules:
     cortex       sensory layer S: superficial (x_perc, x_cue), deep (x_rec = clean(s_hat))
     fastweights  batched one-shot writes (online RLS, Hebbian), out of place, cleared per episode
     st           straight-through one-hot for commands and cues
-    pfc          PFC stub (given logits)
+    pfc          the GRU PFC (spec 3.7) and the stubs of M0 / M1 (given logits)
     step         State, StepInput and one time step of the spec's section 4
     counts       neuron, plastic-synapse and parameter counts for run_meta
     m0_check     the five M0 checks without training

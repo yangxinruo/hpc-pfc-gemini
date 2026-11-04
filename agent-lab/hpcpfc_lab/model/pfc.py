@@ -1,7 +1,15 @@
-"""PFC for M0: a stub that returns given logits (no state, no parameters).
+"""PFC: the GRU controller of spec 3.7 (M2), and the stubs of M0 / M1 (given logits, no state).
 
-The GRU of spec 3.7 replaces it in a later milestone; step() only needs the call
-pfc(state, inp) -> PFCOut.
+step() only needs the call pfc(state, inp) -> PFCOut. GRUPFC reads last step's readouts:
+
+    z_t   = GRU(z_{t-1}, [tau_t, R_p x_perc, R_r x_rec, r, n_scale * n]) + sigma eps_t
+    cmd   = W_cmd z_t                                  6 commands (+x, -x, +y, -y, stay, jump)
+    cue   = beta E U_c z_t                             V + 3 items, bound to E
+    y     = [beta E U_y z_t, W_y z_t]                  V + 3 items bound to E, then the binary classes
+
+tau_t is the task token of step t (StepInput.token); x_perc, x_rec, r, n come from the state after step t - 1,
+z_0 = 0. Illegal answer classes are masked by the task (it knows the rule), not here. No write gate yet
+(writes by PFC are a candidate, spec 6). With tie_item_heads False the item heads are plain linear maps.
 """
 
 from __future__ import annotations
@@ -9,6 +17,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 import torch
+from torch import nn
 
 
 @dataclass(frozen=True)
@@ -54,3 +63,56 @@ class IdlePFC:
 def onehot_logits(index: torch.Tensor, n: int, scale: float = 1.0, dtype=torch.float64) -> torch.Tensor:
     """Logits whose argmax is `index`: scale * one_hot(index). index of any shape; adds a last axis n."""
     return scale * torch.nn.functional.one_hot(index.long(), n).to(dtype)
+
+
+class GRUPFC(nn.Module):
+    """The trained PFC (spec 3.7). Its parameters: the GRU, R_p, R_r and the heads; exit 1's P_r lives in HPCModel.
+
+    E is the model's embedding (a non-persistent buffer, shared, not trained). n_binary: answer classes after the
+    V + 3 items (stage A: 2).
+    """
+
+    def __init__(self, cfg, E: torch.Tensor, token_dim: int, n_binary: int):
+        super().__init__()
+        from hpcpfc_lab.model.mec import N_COMMANDS
+
+        dt = cfg.torch_dtype
+        n_vocab, n_s = E.shape
+        self.cfg = cfg
+        self.n_vocab, self.n_binary, self.token_dim = n_vocab, n_binary, token_dim
+        self.register_buffer("E", E.detach().to(dt), persistent=False)
+        self.R_p = nn.Linear(n_s, cfg.d_read, bias=False, dtype=dt)
+        self.R_r = nn.Linear(n_s, cfg.d_read, bias=False, dtype=dt)
+        self.gru = nn.GRUCell(token_dim + 2 * cfg.d_read + cfg.d_r + 1, cfg.n_z, dtype=dt)
+        self.W_cmd = nn.Linear(cfg.n_z, N_COMMANDS, dtype=dt)
+        if cfg.tie_item_heads:
+            self.U_c = nn.Linear(cfg.n_z, n_s, bias=False, dtype=dt)
+            self.U_y = nn.Linear(cfg.n_z, n_s, bias=False, dtype=dt)
+        else:
+            self.U_c = nn.Linear(cfg.n_z, n_vocab, dtype=dt)
+            self.U_y = nn.Linear(cfg.n_z, n_vocab, dtype=dt)
+        self.W_y = nn.Linear(cfg.n_z, n_binary, dtype=dt)
+
+    @property
+    def n_neurons(self) -> int:
+        return self.cfg.n_z
+
+    def item_logits(self, head: nn.Linear, z: torch.Tensor) -> torch.Tensor:
+        """(B, V + 3): beta E_j . U z when tied, else a plain linear head."""
+        if self.cfg.tie_item_heads:
+            return self.cfg.head_beta * head(z) @ self.E.T
+        return head(z)
+
+    def forward(self, st, inp) -> PFCOut:
+        B = st.g.shape[0]
+        tok = inp.token
+        if tok is None:
+            tok = st.g.new_zeros(B, self.token_dim)
+        x = torch.cat([tok, self.R_p(st.x_perc), self.R_r(st.x_rec), st.r,
+                       self.cfg.n_scale * st.n.unsqueeze(-1)], dim=-1)
+        z_prev = st.z if st.z is not None else x.new_zeros(B, self.cfg.n_z)
+        z = self.gru(x, z_prev)
+        if self.cfg.noise_sigma > 0:
+            z = z + self.cfg.noise_sigma * torch.randn_like(z)
+        y = torch.cat([self.item_logits(self.U_y, z), self.W_y(z)], dim=-1)
+        return PFCOut(self.W_cmd(z), self.item_logits(self.U_c, z), y, z)

@@ -1,7 +1,8 @@
-"""Configuration of the v1.1 model (model spec v1.1, appendix B).
+"""Configuration of the v1.1 model (model spec v1.2, appendix B).
 
-Only the fields M0 uses are here; the others (exit-1 variants, velocity variants, the
-sequence scaffold W_vh, PFC sizes, lesions) are added when a milestone implements them.
+Only the fields an implemented milestone uses are here (M0: the HPC side; M1: lesion; M2: the GRU PFC);
+the others (exit-1 variants, velocity variants, the sequence scaffold W_vh, the write candidates) are
+added when a milestone implements them.
 """
 
 from __future__ import annotations
@@ -42,6 +43,17 @@ class ModelConfig:
     lesion:           "none" or "pfc_alone" (spec section 6: in the query phase PFC reads x_rec = r = n = 0
                       and its commands have no effect). HPC alone is a fixed driver in place of PFC
                       (hpcpfc_lab.tasks.oracle.HPCAlonePFC), not a lesion of the model.
+
+    PFC (spec 3.7; model.pfc.GRUPFC):
+    n_z:              GRU units (N_z)
+    d_read:           rank of R_p (reads x_perc) and R_r (reads x_rec)
+    noise_sigma:      z_t = GRU(z_{t-1}, input) + sigma eps_t, in training and evaluation; 0 switches it off
+    activity_cost:    lambda_z of the loss term lambda_z mean ||z_t||^2
+    tie_item_heads:   True: cue logits and item-answer logits are head_beta * E U z (bound to E, decisions
+                      2026-11-02); False: plain linear heads over the V + 3 classes
+    head_beta:        beta of the tied heads (U is trained, so it only sets U's scale)
+    n_scale:          PFC reads n_scale * n; the default N_s makes it ||e||^2, of order 1 (two different
+                      items give n = 2 / N_s)
     """
 
     periods: tuple[int, ...] = (3, 4, 5)
@@ -61,6 +73,13 @@ class ModelConfig:
     wta_scale: str = "module_mean_winner"
     dtype: str = "float64"
     lesion: str = "none"
+    n_z: int = 128
+    d_read: int = 32
+    noise_sigma: float = 0.05
+    activity_cost: float = 1e-4
+    tie_item_heads: bool = True
+    head_beta: float = 1.0
+    n_scale: float = 128.0
 
     def __post_init__(self):
         object.__setattr__(self, "periods", tuple(int(p) for p in self.periods))
@@ -74,6 +93,8 @@ class ModelConfig:
             raise ValueError(f"unknown dtype {self.dtype!r}; expected one of {tuple(DTYPES)}")
         if self.lesion not in LESIONS:
             raise ValueError(f"unknown lesion {self.lesion!r}; expected one of {LESIONS}")
+        if self.noise_sigma < 0 or self.activity_cost < 0:
+            raise ValueError("noise_sigma and activity_cost must be >= 0")
 
     @property
     def n_vocab(self) -> int:

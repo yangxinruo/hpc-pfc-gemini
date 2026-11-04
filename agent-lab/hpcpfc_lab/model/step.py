@@ -15,7 +15,7 @@ and mismatch -> S deep layer (x_rec) -> one-shot writes -> exit 1 for the next s
     r      = P h
 
 Fixed weights (W_hg, W_gh, E, the move permutations) are buffers; the only parameter here is
-exit 1's P. Lesion "pfc_alone" (ModelConfig.lesion): on query steps PFC reads x_rec = r = n = 0 and
+exit 1's P (P_r in spec v1.2; the trained PFC and its readers R_p, R_r are in model.pfc). Lesion "pfc_alone" (ModelConfig.lesion): on query steps PFC reads x_rec = r = n = 0 and
 its commands leave MEC where it is. The sequence scaffold W_vh and the "follow" command (stage C),
 the other lesions and the velocity / exit-1 / cue-route variants are not implemented yet.
 """
@@ -37,6 +37,7 @@ from hpcpfc_lab.model.config import ModelConfig
 from hpcpfc_lab.model.cortex import Cortex
 from hpcpfc_lab.model.fastweights import FastWeight
 from hpcpfc_lab.model.mec import JUMP, MEC, N_MOVES
+from hpcpfc_lab.model.pfc import PFCOut
 from hpcpfc_lab.model.st import st_onehot
 
 
@@ -154,6 +155,7 @@ class StepOut:
     e: torch.Tensor          # (B, N_s)
     y: torch.Tensor | None   # answer logits from PFC
     u: torch.Tensor | None   # (B, N_g) jump input W_gh relu(W_hs x_cue); None if every element moved for real
+    pfc: PFCOut | None = None   # PFC's raw output (logits before the straight-through argmax), for the losses
 
 
 def step(model: HPCModel, pfc, st: State, inp: StepInput, relaxed: bool = False) -> tuple[State, StepOut]:
@@ -204,4 +206,4 @@ def step(model: HPCModel, pfc, st: State, inp: StepInput, relaxed: bool = False)
     # 7. exit 1, read by PFC at t + 1
     r = model.exit1(h)
     new = State(g=g, h=h, x_perc=x_perc, x_rec=x_rec, r=r, n=n, W_sh=W_sh, W_hs=W_hs, z=out.z)
-    return new, StepOut(cmd=cmd, cue=cue, x_cue=x_cue, s_hat=s_hat, e=e, y=out.y, u=u)
+    return new, StepOut(cmd=cmd, cue=cue, x_cue=x_cue, s_hat=s_hat, e=e, y=out.y, u=u, pfc=out)

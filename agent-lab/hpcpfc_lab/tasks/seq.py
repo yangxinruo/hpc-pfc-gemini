@@ -20,7 +20,7 @@ at query step j; A2-A4 are scored once, at the last query step. T_q = the oracle
 for (rule, L) + query_slack; for A4 the worst case is the scan strategy's, so the step limit itself does not force
 the comparison strategy.
 
-The token is kept as integer fields (phase, rule, k); its vector code is chosen when PFC reads it (M2).
+The token is kept as integer fields (phase, rule, k) here; its vector code (M2) is in tasks.mixed.
 """
 
 from __future__ import annotations
@@ -91,6 +91,7 @@ class SeqParams:
                       fewer than L objects contributes all of them, the rest come from outside the set (the spec's
                       20 test objects cannot fill a sequence of 24 distinct objects)
     query_slack:      T_q = oracle_steps(rule, L) + query_slack
+    k_scale:          the token carries k / k_scale (tasks.mixed; M2), 24 = the longest tested L
     """
 
     lengths: tuple = (2, 3, 4, 6, 8, 12, 16, 24)
@@ -98,6 +99,7 @@ class SeqParams:
     regions: dict = field(default_factory=lambda: {"train": (0, 30), "test": (30, 60)})
     item_sets: dict = field(default_factory=lambda: {"train": (0, 80), "test": (80, 100)})
     query_slack: int = 4
+    k_scale: int = 24
 
     @classmethod
     def from_dict(cls, d: dict) -> SeqParams:
