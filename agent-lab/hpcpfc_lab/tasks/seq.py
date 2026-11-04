@@ -193,8 +193,11 @@ def _draw_items(rng: np.random.Generator, B: int, L: int, item_set: tuple, n_ite
 
 
 def make_batch(rule: str, L: int, D: int, B: int, rng: np.random.Generator, n_items: int, side: int,
-               region: tuple, item_set: tuple, query_slack: int = 4) -> SeqBatch:
-    """B fresh episodes of rule `rule` with length L and delay D, placed in the x-range `region` of the torus."""
+               region: tuple, item_set: tuple, query_slack: int = 4, k_range: tuple | None = None) -> SeqBatch:
+    """B fresh episodes of rule `rule` with length L and delay D, placed in the x-range `region` of the torus.
+
+    k_range: A3's k is drawn uniformly from [lo, hi] (inclusive) clipped to [1, L]; None = [1, L]. The draw uses the
+    same random numbers whatever the range, and T_q does not depend on it (task spec 5: train k <= 8, test k to L)."""
     if rule not in RULES:
         raise ValueError(f"unknown rule {rule!r}; expected one of {RULES}")
     if L < 2:
@@ -214,7 +217,10 @@ def make_batch(rule: str, L: int, D: int, B: int, rng: np.random.Generator, n_it
     if rule == "A2":
         x_slot = rng.integers(1, L + 1, size=B)
     elif rule == "A3":
-        k = rng.integers(1, L + 1, size=B)
+        k_lo, k_hi = (1, L) if k_range is None else (max(1, int(k_range[0])), min(L, int(k_range[1])))
+        if k_lo > k_hi:
+            raise ValueError(f"k_range {k_range} is empty for L = {L}")
+        k = rng.integers(k_lo, k_hi + 1, size=B)
     elif rule == "A4":
         pair = rng.random((B, L)).argsort(axis=1)[:, :2] + 1
         x_slot, y_slot = pair[:, 0], pair[:, 1]

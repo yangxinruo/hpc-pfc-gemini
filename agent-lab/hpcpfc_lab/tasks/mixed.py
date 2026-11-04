@@ -125,11 +125,12 @@ def merge(groups: list[SeqBatch], strategies: list[str | None] | None = None, k_
 
 
 def sample_mixed(rng: np.random.Generator, combos: list[tuple], B: int, n_items: int, side: int, sp: SeqParams,
-                 region: str = "train", items: str = "train") -> MixedBatch:
+                 region: str = "train", items: str = "train", k_range: tuple | None = None) -> MixedBatch:
     """B fresh episodes, each with a (rule, L, D) drawn uniformly from `combos`, grouped by combination.
-    A4 groups use the "compare" oracle (their labels are not used: A4 gets no auxiliary loss)."""
+    A4 groups use the "compare" oracle (their labels are not used: A4 gets no auxiliary loss).
+    k_range: A3's range of k (seq.make_batch)."""
     counts = np.bincount(rng.integers(len(combos), size=B), minlength=len(combos))
     groups = [make_batch(rule, L, D, int(n), rng, n_items, side, sp.regions[region], sp.item_sets[items],
-                         sp.query_slack)
+                         sp.query_slack, k_range)
               for (rule, L, D), n in zip(combos, counts) if n > 0]
     return merge(groups, ["compare" if g.rule == "A4" else None for g in groups], sp.k_scale)

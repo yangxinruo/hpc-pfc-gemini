@@ -5,7 +5,7 @@ the buffers (W_hg, W_gh, E, the move permutations, the WTA scale); the fast weig
 Every step runs a fresh mixed batch (or a fixed one, for the overfit check) with PFC's own choices and the oracles'
 labels (tasks.rollout). Optimizer: Adam with global gradient-norm clipping (spec 8's starting point).
 
-The curriculum (widening L, adding rules), the lambda_aux schedule and checkpoints come with M2b.
+The curriculum (widening L), periodic evaluation and checkpoints are in tasks.curriculum and tasks.m2_train (M2b).
 """
 
 from __future__ import annotations
@@ -25,7 +25,8 @@ from hpcpfc_lab.tasks.seq import BINARY, SeqParams
 @dataclass(frozen=True)
 class TrainParams:
     """rules, lengths, delays: the (rule, L, D) combinations a batch draws from (uniformly per episode).
-    region, items: names in SeqParams.regions / item_sets. lambda_aux: weight of the imitation terms."""
+    region, items: names in SeqParams.regions / item_sets. lambda_aux: weight of the imitation terms.
+    k_max: A3's k is drawn from [1, min(L, k_max)] in training batches (task spec 5: k <= 8); None = [1, L]."""
 
     rules: tuple = ("A1", "A3")
     lengths: tuple = (2, 3, 4)
@@ -36,6 +37,7 @@ class TrainParams:
     lr: float = 1e-3
     grad_clip: float = 1.0
     lambda_aux: float = 1.0
+    k_max: int | None = None
 
     @classmethod
     def from_dict(cls, d: dict) -> TrainParams:
@@ -65,8 +67,9 @@ def make_optimizer(model, pfc, prm: TrainParams) -> torch.optim.Optimizer:
 
 
 def draw_batch(model, sp: SeqParams, prm: TrainParams, rng: np.random.Generator) -> MixedBatch:
+    k_range = None if prm.k_max is None else (1, prm.k_max)
     return sample_mixed(rng, prm.combos(), prm.batch, model.cfg.n_items, model.mec.grid.side, sp, prm.region,
-                        prm.items)
+                        prm.items, k_range)
 
 
 def train_step(model, pfc, opt: torch.optim.Optimizer, mb: MixedBatch, prm: TrainParams) -> dict:
