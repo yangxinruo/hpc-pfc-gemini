@@ -38,13 +38,21 @@ def test_rls_equals_ridge(delta, L):
         assert torch.allclose(fw.P[b], P_ref, atol=1e-9 * P_ref.abs().max())
 
 
-def test_hebbian_is_sum_of_outer_products():
+def test_hebbian_is_sum_of_normalized_outer_products():
     rng = np.random.default_rng(0)
     X, Y = _data(rng, 2, 6, 4, 9)
     fw = _write_all(fwm.empty(2, 4, 6, "hebb", 0.01, DT), X, Y)
     assert fw.P is None
     for b in range(2):
-        assert torch.allclose(fw.W[b], Y[b].T @ X[b])
+        Xn = X[b] / (X[b] ** 2).sum(dim=1, keepdim=True)
+        assert torch.allclose(fw.W[b], Y[b].T @ Xn)
+
+
+def test_hebbian_single_write_reads_back_its_target():
+    rng = np.random.default_rng(4)
+    X, Y = _data(rng, 3, 50, 4, 1)
+    fw = _write_all(fwm.empty(3, 4, 50, "hebb", 0.01, DT), 7.0 * X, Y)    # independent of the input's scale
+    assert torch.allclose(fw.read(7.0 * X[:, 0]), Y[:, 0])
 
 
 @pytest.mark.parametrize("rule", ["rls", "hebb"])

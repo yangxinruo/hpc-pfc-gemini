@@ -2,9 +2,11 @@
 
 Run from agent-lab/:
     .venv/bin/python -m scripts.v11_plot_m0 --run-dir <run dir>
+    .venv/bin/python -m scripts.v11_plot_m0 --run-dir <run dir> --hebb-ref <older run dir>
 
 Writes into <run dir>/figures/ (or --out):
-    m0_capacity.png   check 3: recall vs number of bindings, RLS vs Hebbian (address -> object; jump)
+    m0_capacity.png   check 3: recall vs number of bindings, RLS vs Hebbian (address -> object; jump);
+                      --hebb-ref adds that run's Hebbian curve, dashed (e.g. the unnormalized W += y x^T of M0)
     m0_rls_delta.png  check 2: online RLS vs the pseudo-inverse as delta shrinks (vs ridge: rounding only)
 """
 
@@ -48,7 +50,8 @@ def per_seed(results: dict, check: str, part: str, key: str, rule: str) -> tuple
     return np.array([r["L"] for r in rows[0]]), np.array([[r[key] for r in rs] for rs in rows], dtype=float)
 
 
-def plot_capacity(data: dict, out: Path, n_h: int, n_s: int):
+def plot_capacity(data: dict, out: Path, n_h: int, n_s: int, ref: dict | None = None,
+                  ref_label: str = "Hebbian, unnormalized (M0)"):
     res = data["results"]
     fig, axes = plt.subplots(1, 2, figsize=(11, 4.2), facecolor=SURFACE)
     panels = [("recall", "address -> object (W_sh): objects drawn with replacement"),
@@ -62,6 +65,9 @@ def plot_capacity(data: dict, out: Path, n_h: int, n_s: int):
                     markeredgecolor=SURFACE, markeredgewidth=2, label=RULES[rule])
             ax.annotate(RULES[rule].split(" ")[0], (L[-1], acc.mean(axis=0)[-1]), xytext=(6, 0),
                         textcoords="offset points", color=TEXT_2, fontsize=9, va="center")
+        if ref is not None:
+            L, acc = per_seed(ref["results"], "capacity", part, "acc", "hebb")
+            ax.plot(L, acc.mean(axis=0), color=SERIES[1], linewidth=1.5, linestyle="--", alpha=0.8, label=ref_label)
         if part == "recall":
             ax.axvline(n_h, color=TEXT_2, linewidth=1, linestyle=":")
             ax.text(n_h, 0.88, f" N_h = {n_h}", color=TEXT_2, fontsize=9)
@@ -111,6 +117,7 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--run-dir", required=True)
     ap.add_argument("--out", default=None)
+    ap.add_argument("--hebb-ref", default=None, help="run dir whose Hebbian capacity curve is drawn dashed")
     args = ap.parse_args()
     run_dir = Path(args.run_dir)
     data = json.loads((run_dir / "results.json").read_text())
@@ -119,7 +126,8 @@ def main():
     out.mkdir(parents=True, exist_ok=True)
     first = data["results"][next(iter(data["results"]))]
     if "capacity" in first:
-        plot_capacity(data, out, model["n_h"], model["n_s"])
+        ref = json.loads((Path(args.hebb_ref) / "results.json").read_text()) if args.hebb_ref else None
+        plot_capacity(data, out, model["n_h"], model["n_s"], ref)
     if "rls" in first:
         plot_rls_delta(data, out)
     print(f"figures in {out}")

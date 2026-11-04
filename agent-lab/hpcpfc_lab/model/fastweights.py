@@ -6,7 +6,8 @@ Online pseudo-inverse (RLS) for input x and target y, per batch element:
 
 After writes (x_1, y_1) ... (x_L, y_L) this is exactly the ridge solution
 W = Y X^T (X X^T + delta I)^{-1}, which tends to the pseudo-inverse Y X^+ as delta -> 0.
-Hebbian switch: W <- W + y x^T (P is not used).
+Hebbian switch: W <- W + y x^T / |x|^2 (P is not used). The normalization sets the scale only (a
+single write reads back y at x); it does not reduce crosstalk (decisions 2026-11-02).
 
 Writes return new tensors (nothing is modified in place), so a gradient can pass through them
 when a later version lets PFC control writing. A write applies only where mask is True.
@@ -57,7 +58,8 @@ def write(fw: FastWeight, x: torch.Tensor, y: torch.Tensor, mask: torch.Tensor) 
     """One write of target y (B, n_out) for input x (B, n_in) where mask (B,) is True."""
     m = mask.to(x.dtype).view(-1, 1, 1)
     if fw.P is None:
-        return FastWeight(fw.W + m * (y.unsqueeze(-1) * x.unsqueeze(-2)), None)
+        xn = x / (x * x).sum(dim=-1, keepdim=True)
+        return FastWeight(fw.W + m * (y.unsqueeze(-1) * xn.unsqueeze(-2)), None)
     Px = torch.matmul(fw.P, x.unsqueeze(-1)).squeeze(-1)                  # (B, n_in); P is symmetric
     k = Px / (1.0 + (x * Px).sum(dim=-1, keepdim=True))
     err = y - fw.read(x)

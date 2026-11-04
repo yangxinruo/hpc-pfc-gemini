@@ -29,7 +29,7 @@ class ModelConfig:
     n_s:              sensory cells (N_s)
     n_items:          objects in the vocabulary; BEGIN, END, FLOOR are appended (V + 3 rows of E)
     beta_clean:       inverse temperature of clean(), the modern Hopfield over the rows of E
-    write_rule:       "rls" (online pseudo-inverse) or "hebb" (W <- W + y x^T)
+    write_rule:       "rls" (online pseudo-inverse) or "hebb" (W <- W + y x^T / |x|^2)
     rls_delta:        RLS starts from P_0 = I / delta
     write_grad:       False: the inputs of a write are detached (spec: the first version needs no
                       gradient through writes); the writes are out of place either way
