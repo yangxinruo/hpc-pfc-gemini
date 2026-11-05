@@ -324,7 +324,7 @@ def plot_stop(stop: dict, m2b_stop: dict | None, out: Path):
     ax.axhline(L + 1, color=MUTED, lw=1, ls="--")
     ax.text(L, L + 1.4, "END (slot L + 1)", ha="right", fontsize=8.5, color=TEXT_2)
     style(ax, "k", "+x moves until the first stop (median)", f"A3, L = {L}: where PFC stops by k (grey: trained k)")
-    _legend(ax, loc="upper left", fontsize=7.5, ncol=2)
+    ax.legend(frameon=False, fontsize=7.5, labelcolor=TEXT_2, loc="upper left", ncol=2)
     fig.tight_layout()
     fig.savefig(out / "m2c_a3_stop.png", dpi=140)
     plt.close(fig)
