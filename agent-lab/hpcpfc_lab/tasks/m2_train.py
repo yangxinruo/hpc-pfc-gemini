@@ -23,6 +23,10 @@ decisions 2026-11-02: object generalization only at L <= 16). The final evaluati
 Random streams (all from the run's seed): training batches make_rng(seed, TRAIN_KEY); evaluation episodes
 make_rng(seed, EVAL_KEY, step); PFC's noise during an evaluation comes from a forked torch generator, so evaluating
 does not change the training run. A run resumed from a checkpoint repeats the uninterrupted run exactly.
+
+M2c: a run may start from another run's trained parameters (train(init=...): parameters only, a fresh optimizer; the
+step count starts at 0), and keeps a params + optimizer checkpoint every `run.keep_every` steps (step000000.pt is
+the starting point) for later diagnostics.
 """
 
 from __future__ import annotations
@@ -38,12 +42,13 @@ import numpy as np
 import torch
 
 from hpcpfc_lab.model.config import ModelConfig, load_json, model_config_from_dict
+from hpcpfc_lab.paths import runs_root
 from hpcpfc_lab.report import jsonable
 from hpcpfc_lab.tasks import curriculum as cur
 from hpcpfc_lab.tasks.curriculum import CurriculumParams, CurriculumState
 from hpcpfc_lab.tasks.mixed import episode_embeddings, merge
 from hpcpfc_lab.tasks.rollout import rollout, score
-from hpcpfc_lab.tasks.seq import SeqParams, make_batch, make_rng
+from hpcpfc_lab.tasks.seq import REPLAY_RULES, SeqParams, make_batch, make_rng
 from hpcpfc_lab.tasks.train import TrainParams, draw_batch, make_optimizer, train_step, trainable
 
 TRAIN_KEY = 40
@@ -84,6 +89,7 @@ class EvalParams:
 class RunParams:
     checkpoint_every: int = 500
     log_every: int = 50
+    keep_every: int | None = None    # M2c: checkpoints/step<N>.pt every keep_every steps, kept (None = none)
 
     @classmethod
     def from_dict(cls, d: dict) -> RunParams:
@@ -98,6 +104,36 @@ def load_train_config(path_or_raw) -> tuple:
             TrainParams.from_dict(raw.get("train", {})), CurriculumParams.from_dict(raw.get("curriculum", {})),
             EvalParams.from_dict(raw.get("eval", {})), RunParams.from_dict(raw.get("run", {})),
             [int(s) for s in raw["seeds"]], raw)
+
+
+# --- starting from another run (M2c) ---------------------------------------------------------------------------
+
+def _strip_docs(d):
+    if isinstance(d, dict):
+        return {k: _strip_docs(v) for k, v in d.items() if not k.startswith("_")}
+    return d
+
+
+def init_source(raw: dict, seed: int) -> dict | None:
+    """The checkpoint a new run of `seed` starts from (config block "init"), after checking that the source run
+    was built with the same model and seq settings; None without an init block."""
+    init = raw.get("init")
+    if not init:
+        return None
+    runs = {str(k): v for k, v in init["runs"].items() if not str(k).startswith("_")}
+    if str(seed) not in runs:
+        raise KeyError(f"config init block has no source run for seed {seed}")
+    src = runs_root() / runs[str(seed)]
+    src_meta = json.loads((src / "run_meta.json").read_text())
+    if int(src_meta["seed"]) != seed:
+        raise ValueError(f"source run {src} has seed {src_meta['seed']}, not {seed}")
+    for block in ("model", "seq"):
+        if _strip_docs(src_meta["config"][block]) != _strip_docs(raw[block]):
+            raise ValueError(f"source run {src} differs from this config in block {block!r}")
+    path = src / "checkpoints" / init.get("checkpoint", "final.pt")
+    ck = torch.load(path, weights_only=False)
+    return {"checkpoint": str(path), "source_run": src.name, "source_step": int(ck["step"]),
+            "source_stop": ck.get("stop"), "source_commit": src_meta["commit"]}
 
 
 # --- evaluation ------------------------------------------------------------------------------------------------
@@ -138,7 +174,9 @@ def run_eval(model, pfc, sp: SeqParams, conds: list[dict], counts: dict, rng: np
     """PFC's own run on fresh episodes of each condition, counts[D] episodes per (condition, D).
 
     Returns one row per (split, L, rule, D): n, correct, cmd_agree (fraction of labelled query steps whose executed
-    command equals the oracle's); with keep_episodes, the A3 rows also carry each episode's k and correctness."""
+    command equals the oracle's). With keep_episodes: A3 rows also carry each episode's k and correctness ("k", "ok"),
+    A2 rows each episode's slot of X and correctness ("x_slot", "ok"), replay rows (A1, A5) the number of episodes
+    right at each answer of the replay, in order ("pos_correct", L + 1 counts)."""
     E_fixed = model.cortex.E.detach().cpu().numpy()
     groups = []
     for ci, c in enumerate(conds):
@@ -174,19 +212,26 @@ def run_eval(model, pfc, sp: SeqParams, conds: list[dict], counts: dict, rng: np
                                        for g in pack])
             ro = rollout(model, pfc, mb, labels=True)
             correct = score(ro, mb)["episode_correct"]
+            scored = (mb.target >= 0) & mb.valid
+            right = (ro.pred == mb.target) & scored
             q = mb.query & mb.valid & mb.aux[None, :]
             agree = ((ro.cmd == ro.lab_cmd) & q).sum(axis=0)
             labelled = q.sum(axis=0)
             for (ci, D, b, _), sl in zip(pack, mb.slices):
                 row = acc.setdefault((ci, D), {**{k: v for k, v in conds[ci].items() if k != "k_range"}, "D": D,
-                                               "n": 0, "correct": 0, "agree": 0, "labelled": 0, "k": [], "ok": []})
+                                               "n": 0, "correct": 0, "agree": 0, "labelled": 0, "k": [], "x_slot": [],
+                                               "ok": [], "pos_correct": None})
                 row["n"] += b.B
                 row["correct"] += int(correct[sl].sum())
                 row["agree"] += int(agree[sl].sum())
                 row["labelled"] += int(labelled[sl].sum())
-                if keep_episodes and b.rule == "A3":
-                    row["k"] += b.k.tolist()
+                if keep_episodes and b.rule in ("A2", "A3"):
+                    row["k" if b.rule == "A3" else "x_slot"] += (b.k if b.rule == "A3" else b.x_slot).tolist()
                     row["ok"] += correct[sl].astype(int).tolist()
+                if keep_episodes and b.rule in REPLAY_RULES:
+                    times = np.flatnonzero(scored[:, sl.start])         # the group's answer steps, in order
+                    pc = right[times][:, sl].sum(axis=1)
+                    row["pos_correct"] = pc if row["pos_correct"] is None else row["pos_correct"] + pc
     rows = []
     for (ci, D), r in sorted(acc.items()):
         out = {k: r[k] for k in ("split", "L", "rule", "region", "items", "D", "n", "correct")}
@@ -194,6 +239,10 @@ def run_eval(model, pfc, sp: SeqParams, conds: list[dict], counts: dict, rng: np
         out["cmd_agree"] = r["agree"] / r["labelled"] if r["labelled"] else None
         if keep_episodes and r["k"]:
             out["k"], out["ok"] = r["k"], r["ok"]
+        if keep_episodes and r["x_slot"]:
+            out["x_slot"], out["ok"] = r["x_slot"], r["ok"]
+        if keep_episodes and r["pos_correct"] is not None:
+            out["pos_correct"] = r["pos_correct"].tolist()
         rows.append(out)
     return rows
 
@@ -290,15 +339,20 @@ def load_params(path: Path, model, pfc, opt=None) -> dict:
 # --- the training loop -----------------------------------------------------------------------------------------
 
 def train(model, pfc, sp: SeqParams, tp: TrainParams, cp: CurriculumParams, ep: EvalParams, rp: RunParams,
-          seed: int, run_dir: Path, resume: bool = False, log=print) -> dict:
+          seed: int, run_dir: Path, resume: bool = False, log=print, init: Path | None = None) -> dict:
     """Train until the curriculum stops (tasks.curriculum.done). Writes run_dir/checkpoints/latest.pt every
-    rp.checkpoint_every steps, a params-only checkpoint at every widening and at the end, and history.json /
-    evals.json next to the checkpoints. Returns {"step", "stop", "curriculum"}."""
+    rp.checkpoint_every steps, a params-only checkpoint at every widening and at the end, step<N>.pt every
+    rp.keep_every steps (if set), and history.json / evals.json next to the checkpoints.
+    init: a checkpoint whose trained parameters a new run starts from (the optimizer starts fresh); ignored on resume,
+    where latest.pt holds everything. Returns {"step", "stop", "curriculum"}."""
     run_dir = Path(run_dir)
     ck_dir = run_dir / "checkpoints"
     opt = make_optimizer(model, pfc, tp)
     rng = make_rng(seed, TRAIN_KEY)
     cstate, history, evals, step = CurriculumState(), new_history(), [], 0
+    if init is not None and not resume:
+        ck = load_params(Path(init), model, pfc)
+        log(f"initialized from {init} (its step {ck['step']}); fresh optimizer")
     if resume:
         ck = load_params(ck_dir / "latest.pt", model, pfc, opt)
         rng.bit_generator.state = ck["numpy_rng"]
@@ -313,6 +367,8 @@ def train(model, pfc, sp: SeqParams, tp: TrainParams, cp: CurriculumParams, ep: 
 
     stop = None
     while True:
+        if rp.keep_every and step % rp.keep_every == 0 and not (ck_dir / f"step{step:06d}.pt").exists():
+            save_checkpoint(ck_dir / f"step{step:06d}.pt", step, model, pfc, opt, None, None)
         if step % ep.every == 0 and (not evals or evals[-1]["step"] != step):
             ev = periodic_eval(model, pfc, sp, tp, ep, seed, step)
             accs = by_condition(ev["rows"])

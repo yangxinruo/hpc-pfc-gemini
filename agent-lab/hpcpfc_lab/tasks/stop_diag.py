@@ -1,13 +1,16 @@
 """When does a controller stop walking? Per-episode measures of one rollout (M2b diagnostic, no training).
 
 A1 and A3 both start the query phase with cue BEGIN + jump and then walk +x; they differ only in when to stop
-(A1 when x_rec reads END, A3 after k moves). walk_stats() runs one group with the controller's own choices and
-records, per episode:
+(A1 when x_rec reads END, A3 after k moves). A5 (M2c) starts on END, where the study ends, and walks -x from query
+step 0 until x_rec reads BEGIN (L + 1 moves). walk_stats() runs one group with the controller's own choices and
+records, per episode (the walking move is +x, or -x for A5):
 
-    moves        +x commands executed in the query phase
-    first_stop   +x commands from query step 1 on until the first other command: where the controller first stops
-                 (it can walk on later; then moves > first_stop and the replay is out of step from first_stop on)
-    margin      logit(stay) - logit(+x) of the command at each query step (the controller walks while it is < 0)
+    moves        walking moves executed in the query phase
+    first_stop   walking moves from the first walking step (query step 1; 0 for A5) until the first other command:
+                 where the controller first stops (it can walk on later; then moves > first_stop and the replay is
+                 out of step from first_stop on)
+    margin      logit(stay) - logit(walking move) at each query step (the controller walks while it is < 0)
+    starts_right A1, A3: the first command is a jump to BEGIN; A5: the first command is -x
     end_slot     the sequence slot after the second-to-last step, read by the last answer (-1: off the sequence)
     answer_slot  the slot of the item answered at the last step (-1: not in the sequence)
 
@@ -22,10 +25,12 @@ import json
 import numpy as np
 import torch
 
-from hpcpfc_lab.model.mec import JUMP, STAY
+from hpcpfc_lab.model.mec import JUMP, STAY, move_index
 from hpcpfc_lab.tasks.oracle import wrap
 from hpcpfc_lab.tasks.rollout import rollout
 from hpcpfc_lab.tasks.seq import PLUS_X
+
+MINUS_X = move_index((-1, 0))
 
 
 def query_slots(b, ro) -> np.ndarray:
@@ -46,12 +51,15 @@ def walk_stats(model, pfc, b, mb, noise_seed: int = 0) -> dict:
     slots = query_slots(b, ro)
     scored = mb.target >= 0
     last = ro.pred[b.T - 1]
-    walking = cmd[1:] == PLUS_X
+    backward = b.rule == "A5"
+    move, w0 = (MINUS_X, 0) if backward else (PLUS_X, 1)
+    walking = cmd[w0:] == move
     first_stop = np.where(walking.all(axis=0), walking.shape[0], walking.argmin(axis=0))
-    return {"moves": (cmd == PLUS_X).sum(axis=0), "first_stop": first_stop,
-            "margin": (ro.cmd_logits[q0:, :, STAY] - ro.cmd_logits[q0:, :, PLUS_X]).cpu().numpy(),
+    starts_right = (cmd[0] == MINUS_X) if backward else (cmd[0] == JUMP) & (slots[0] == 0)
+    return {"moves": (cmd == move).sum(axis=0), "first_stop": first_stop,
+            "margin": (ro.cmd_logits[q0:, :, STAY] - ro.cmd_logits[q0:, :, move]).cpu().numpy(),
             "correct": ((ro.pred == mb.target) | ~scored).all(axis=0),
-            "jump_to_begin_first": (cmd[0] == JUMP) & (slots[0] == 0),
+            "starts_right": starts_right,
             "end_slot": slots[-2],
             "answer_slot": b.slot_of_item(last)}
 

@@ -9,7 +9,11 @@ lengths already learned stay in the mix, drawn uniformly. The curriculum is chec
     done      the last level passed `patience` times in a row, then `consolidate_steps` more steps; or `max_steps`
 
 Episode accuracy: an episode is right when every scored answer is right (A1: the whole replay).
-Once the last level has passed, the stop step is fixed; later dips do not move it.
+Once the last level has passed, the stop step is fixed; later dips do not move it, unless require_pass_at_stop
+(M2c): then training stops at the first step >= that step whose latest evaluation passed (a final checkpoint is never
+taken during a dip, e.g. one of the whole-model collapses seen in M2b), and still at max_steps at the latest.
+
+A single level (M2c: every length from the start) needs no widening: the curriculum is then only the stop rule.
 """
 
 from __future__ import annotations
@@ -24,6 +28,7 @@ class CurriculumParams:
     patience: int = 3
     consolidate_steps: int = 3000
     max_steps: int = 40000
+    require_pass_at_stop: bool = False
 
     @classmethod
     def from_dict(cls, d: dict) -> CurriculumParams:
@@ -47,15 +52,16 @@ class CurriculumState:
     streak: int = 0                      # passes in a row at the current level
     passed_last_at: int | None = None    # step at which the last level passed `patience` times in a row
     events: list = field(default_factory=list)   # {"step", "event", "level", "lengths"}
+    last_pass: bool | None = None        # whether the latest evaluation passed (None before the first)
 
     def to_dict(self) -> dict:
         return {"level": self.level, "streak": self.streak, "passed_last_at": self.passed_last_at,
-                "events": list(self.events)}
+                "events": list(self.events), "last_pass": self.last_pass}
 
     @classmethod
     def from_dict(cls, d: dict) -> CurriculumState:
         return cls(level=int(d["level"]), streak=int(d["streak"]), passed_last_at=d["passed_last_at"],
-                   events=list(d["events"]))
+                   events=list(d["events"]), last_pass=d.get("last_pass"))
 
 
 def check(prm: CurriculumParams, st: CurriculumState, step: int, acc: dict, rules) -> dict:
@@ -68,6 +74,7 @@ def check(prm: CurriculumParams, st: CurriculumState, step: int, acc: dict, rule
         raise KeyError(f"no training-split accuracy for {missing}")
     min_acc = min(acc[c] for c in need)
     ok = min_acc >= prm.criterion
+    st.last_pass = bool(ok)
     st.streak = st.streak + 1 if ok else 0
     event = None
     if st.streak >= prm.patience:
@@ -87,7 +94,8 @@ def check(prm: CurriculumParams, st: CurriculumState, step: int, acc: dict, rule
 def done(prm: CurriculumParams, st: CurriculumState, step: int) -> str | None:
     """Why training stops at `step` ("consolidated" or "max_steps"), or None to go on."""
     if st.passed_last_at is not None and step >= st.passed_last_at + prm.consolidate_steps:
-        return "consolidated"
+        if not prm.require_pass_at_stop or st.last_pass:
+            return "consolidated"
     if step >= prm.max_steps:
         return "max_steps"
     return None

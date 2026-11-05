@@ -1,5 +1,7 @@
 """M2b: A3's training range of k, the curriculum over L, the evaluation conditions, and checkpoint / resume
-(a resumed run repeats the uninterrupted one exactly)."""
+(a resumed run repeats the uninterrupted one exactly). M2c: a single level, the stop waiting for a passing
+evaluation, starting from another run's parameters, kept checkpoints, and the per-episode records of A2 and the
+replay rules in the final evaluation."""
 
 import dataclasses
 
@@ -101,6 +103,30 @@ def test_curriculum_stops_after_consolidation_or_max_steps():
     assert st2 == st
 
 
+def test_single_level_and_stop_waits_for_a_pass():
+    cp = CurriculumParams(levels=((2, 3),), patience=2, consolidate_steps=500, max_steps=2000,
+                          require_pass_at_stop=True)
+    st = CurriculumState()
+    rules = ("A1", "A5")
+    ok = {(r, L): 1.0 for r in rules for L in (2, 3)}
+    bad = {**ok, ("A5", 3): 0.5}
+    assert check(cp, st, 0, ok, rules)["event"] is None
+    assert check(cp, st, 250, ok, rules)["event"] == "last_passed" and st.level == 0 and st.passed_last_at == 250
+    assert check(cp, st, 500, ok, rules)["event"] is None
+    assert done(cp, st, 749) is None
+    check(cp, st, 750, bad, rules)
+    assert st.last_pass is False and done(cp, st, 750) is None and done(cp, st, 999) is None   # waits for a pass
+    check(cp, st, 1000, ok, rules)
+    assert done(cp, st, 1000) == "consolidated"
+    check(cp, st, 1250, bad, rules)
+    assert done(cp, st, 2000) == "max_steps"                                   # the cap still holds
+    # without the switch (M2b) the dip does not matter
+    assert done(dataclasses.replace(cp, require_pass_at_stop=False), st, 1250) == "consolidated"
+    # checkpoints written before the field existed
+    old = {k: v for k, v in st.to_dict().items() if k != "last_pass"}
+    assert CurriculumState.from_dict(old).last_pass is None
+
+
 # --- evaluation conditions -------------------------------------------------------------------------------------
 
 def test_eval_conditions():
@@ -139,6 +165,25 @@ def test_run_eval_rows_and_isolated_noise(model):
     assert set(acc) == {(c["split"], c["rule"], c["L"]) for c in conds}
 
 
+def test_final_eval_records_a2_x_slot_and_replay_positions(model):
+    pfc = make_pfc(model, 0)
+    ep = EvalParams(lengths=(3, 4), splits={"train": {"region": "train", "items": "train", "k": "train"}})
+    conds = eval_conditions(ep, SP, ("A1", "A2", "A5"), 8)
+    rows = run_eval(model, pfc, SP, conds, {0: 5, 5: 4}, make_rng(0, 3), 11, batch_max=6, keep_episodes=True)
+    for r in rows:
+        if r["rule"] == "A2":
+            assert len(r["x_slot"]) == len(r["ok"]) == r["n"] and sum(r["ok"]) == r["correct"]
+            assert set(r["x_slot"]) <= set(range(1, r["L"] + 1))
+            assert "pos_correct" not in r
+        else:
+            pc = r["pos_correct"]
+            assert len(pc) == r["L"] + 1 and all(r["correct"] <= c <= r["n"] for c in pc)
+            assert "x_slot" not in r and "k" not in r
+    plain = run_eval(model, pfc, SP, conds, {0: 5, 5: 4}, make_rng(0, 3), 11, batch_max=6)
+    assert all(set(p) <= set(r) and {k: r[k] for k in p} == p for p, r in zip(plain, rows))
+    assert not any("x_slot" in p or "pos_correct" in p for p in plain)
+
+
 # --- checkpoint and resume -------------------------------------------------------------------------------------
 
 TINY_TP = TrainParams(rules=("A1", "A3"), delays=(0, 5), batch=4, k_max=2)
@@ -153,11 +198,11 @@ TINY_RESAMPLE = (dataclasses.replace(TINY_TP, resample_items=True),
                                                                                   "embeddings": "episode"}}))
 
 
-def _run(run_dir, resume=False, tp=TINY_TP, ep=TINY_EP):
+def _run(run_dir, resume=False, tp=TINY_TP, ep=TINY_EP, rp=TINY_RP, init=None):
     """A fresh model each time: exit 1's P_r is trained in place."""
     model = build_model(ModelConfig(), seed=0)
     pfc = make_pfc(model, 0)
-    res = train(model, pfc, SP, tp, TINY_CP, ep, TINY_RP, 0, run_dir, resume=resume, log=lambda s: None)
+    res = train(model, pfc, SP, tp, TINY_CP, ep, rp, 0, run_dir, resume=resume, log=lambda s: None, init=init)
     ck = torch.load(run_dir / "checkpoints" / "latest.pt", weights_only=False)
     return res, trainable(model, pfc), ck
 
@@ -200,6 +245,48 @@ def test_resume_repeats_the_uninterrupted_run(tmp_path, monkeypatch, tp, ep):
     np.testing.assert_equal(strip(ck_b["history"]), strip(ck_a["history"]))
     drop = lambda evs: [{k: v for k, v in e.items() if k != "seconds"} for e in evs]
     assert drop(ck_b["evals"]) == drop(ck_a["evals"])
+
+
+def test_init_from_a_checkpoint_keeps_checkpoints_and_resumes_exactly(tmp_path, monkeypatch):
+    _run(tmp_path / "src")
+    src = torch.load(tmp_path / "src" / "checkpoints" / "final.pt", weights_only=False)
+    tp = dataclasses.replace(TINY_TP, rules=("A1", "A2", "A3", "A5"))
+    rp = dataclasses.replace(TINY_RP, keep_every=2)
+    init = tmp_path / "src" / "checkpoints" / "final.pt"
+    res_a, params_a, ck_a = _run(tmp_path / "a", tp=tp, rp=rp, init=init)
+    ck_dir = tmp_path / "a" / "checkpoints"
+    assert sorted(p.name for p in ck_dir.glob("step*.pt")) == [f"step{s:06d}.pt" for s in (0, 2, 4, 6)]
+    start = torch.load(ck_dir / "step000000.pt", weights_only=False)
+    assert start["step"] == 0 and set(start["params"]) == set(src["params"])
+    for n, v in src["params"].items():                     # the run starts from the source's parameters
+        assert torch.equal(start["params"][n], v), n
+    assert start["optimizer"]["state"] == {}               # and a fresh optimizer
+    step2 = torch.load(ck_dir / "step000002.pt", weights_only=False)
+    assert not torch.equal(step2["params"]["pfc.gru.weight_ih"], src["params"]["pfc.gru.weight_ih"])
+
+    real = m2_train.train_step
+    calls = {"n": 0}
+
+    def crashing(*a, **kw):
+        calls["n"] += 1
+        if calls["n"] == 5:
+            raise RuntimeError("simulated crash")
+        return real(*a, **kw)
+
+    monkeypatch.setattr(m2_train, "train_step", crashing)
+    with pytest.raises(RuntimeError):
+        _run(tmp_path / "b", tp=tp, rp=rp, init=init)
+    monkeypatch.setattr(m2_train, "train_step", real)
+    res_b, params_b, ck_b = _run(tmp_path / "b", resume=True, tp=tp, rp=rp, init=init)   # init ignored on resume
+    assert res_b == res_a
+    for (n, pa), (_, pb) in zip(params_a, params_b):
+        assert torch.equal(pa, pb), n
+    drop = lambda evs: [{k: v for k, v in e.items() if k != "seconds"} for e in evs]
+    assert drop(ck_b["evals"]) == drop(ck_a["evals"])
+    for name in ("step000004.pt", "step000006.pt"):
+        a = torch.load(ck_dir / name, weights_only=False)["params"]
+        b = torch.load(tmp_path / "b" / "checkpoints" / name, weights_only=False)["params"]
+        assert all(torch.equal(a[n], b[n]) for n in a), name
 
 
 # --- variant mask_unseen_items ---------------------------------------------------------------------------------

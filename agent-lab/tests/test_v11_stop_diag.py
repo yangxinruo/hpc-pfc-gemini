@@ -1,5 +1,6 @@
 """Stop measures (hpcpfc_lab/tasks/stop_diag.py) on the oracles, whose walks are known: A1 walks L + 1 moves and stops
-on END, A3 walks k moves and answers the item of the slot it stopped on."""
+on END, A3 walks k moves and answers the item of the slot it stopped on, A5 walks L + 1 moves back from END and stops
+on BEGIN."""
 
 import numpy as np
 import pytest
@@ -30,10 +31,20 @@ def _group(model, rule, L, k=None, n=8):
 def test_a1_oracle_walks_to_end(model, L):
     b, mb, pfc = _group(model, "A1", L)
     s = walk_stats(model, pfc, b, mb)
-    assert (s["moves"] == L + 1).all() and (s["first_stop"] == L + 1).all() and s["jump_to_begin_first"].all()
+    assert (s["moves"] == L + 1).all() and (s["first_stop"] == L + 1).all() and s["starts_right"].all()
     assert s["correct"].mean() >= 7 / 8
     # oracle logits are one-hot: margin -1 while walking (query steps 1 .. L + 1), +1 once it stays
     assert (s["margin"][1:L + 2] < 0).all() and (s["margin"][L + 2:] > 0).all()
+
+
+@pytest.mark.parametrize("L", [3, 6])
+def test_a5_oracle_walks_back_to_begin(model, L):
+    b, mb, pfc = _group(model, "A5", L)
+    s = walk_stats(model, pfc, b, mb)
+    assert (s["moves"] == L + 1).all() and (s["first_stop"] == L + 1).all() and s["starts_right"].all()
+    assert (s["end_slot"] == 0).all() and s["correct"].mean() >= 7 / 8
+    # -x from query step 0 (MEC is on END when the query starts) through step L, then stay
+    assert (s["margin"][:L + 1] < 0).all() and (s["margin"][L + 1:] > 0).all()
 
 
 @pytest.mark.parametrize("k", [1, 4, 6])
