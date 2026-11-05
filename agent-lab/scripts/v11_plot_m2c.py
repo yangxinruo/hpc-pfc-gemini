@@ -243,7 +243,7 @@ def plot_final(runs, out: Path):
             ax.plot(ux, [oks[xs == x].mean() for x in ux], color=[RAMP4[2], RAMP4[3], SERIES[2]][li], lw=1.6,
                     marker=MARKERS[li], ms=4, label=f"L = {L}, {SPLIT_LABEL[splits[0]]}")
     ax.axvspan(16.5, 24.5, color=GRID, alpha=0.5, lw=0)
-    ax.text(20.5, 0.95, "X beyond\ntrained slots", color=TEXT_2, fontsize=8.5, ha="center", va="top")
+    ax.text(20.5, 0.85, "X beyond\ntrained slots", color=TEXT_2, fontsize=8.5, ha="center", va="top")
     ax.axhline(0.9, color=MUTED, lw=1, ls="--")
     ax.set_ylim(-0.02, 1.02)
     style(ax, "slot of X (L = last object: answer END)", "episode accuracy", "A2 by the position of X (seeds pooled)")
@@ -262,6 +262,7 @@ def plot_final(runs, out: Path):
     _legend(ax, loc="lower left")
     # M2b vs M2c on the old rules, train split
     ax = axes[1, 3]
+    top = 0.0
     for ri, rule in enumerate(("A1", "A3")):
         xs = [L for L in lengths if src_tabs and all(("train", rule, L) in t for t in tabs + src_tabs)]
         if not xs:
@@ -269,10 +270,14 @@ def plot_final(runs, out: Path):
         m2c = np.mean([[t[("train", rule, L)] for L in xs] for t in tabs], axis=0)
         m2b = np.mean([[t[("train", rule, L)] for L in xs] for t in src_tabs], axis=0)
         ax.plot(xs, m2c - m2b, color=SERIES[ri * 2], lw=1.8, marker=MARKERS[ri], ms=5, label=rule)
+        top = max(top, float(np.abs(m2c - m2b).max()))
+    # at least +-0.05, so differences of a few episodes in 600 do not fill the panel
+    lim = max(0.05, 1.2 * top)
+    ax.set_ylim(-lim, lim)
     ax.axhline(0, color=MUTED, lw=1, ls=":")
     ax.set_xticks(lengths)
     style(ax, "sequence length L", "M2c - M2b (episode accuracy)", "old rules after M2c, training split (seed mean)")
-    _legend(ax, loc="lower left")
+    _legend(ax, loc="upper left")
     fig.tight_layout()
     fig.savefig(out / "m2c_final.png", dpi=140)
     plt.close(fig)
