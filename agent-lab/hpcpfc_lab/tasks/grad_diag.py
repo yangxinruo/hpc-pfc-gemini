@@ -23,16 +23,18 @@ readout through which the change reaches PFC (the other two readouts detached at
     d_open = d_open[x_rec] + d_open[r] + d_open[n]
 
 d depends on the backward betas (ModelConfig.beta_clean_bwd for clean, beta_wta for the jump); the forward pass and
-Delta do not.
+Delta do not. query_step mirrors model.step.step on query steps (no real moves, no writes) and adds forced choices,
+leaf one-hots and detached readouts; tests and scripts/v11_m2d_grad_check.py check that it equals step().
 
-Ceiling for any surrogate on the HPC side ("secant", added 2026-11-05 after the first results): HPC exact, PFC
+Reference for surrogates on the HPC side ("secant", added 2026-11-05 after the first results): HPC exact, PFC
 linearized. The open rerun with alternative k gives the true change of every readout PFC reads later; with G_s the
 gradient of L with respect to the readouts after step s (open graph, so it runs through PFC only),
 
     d_secant_k = sum_{s >= q} G_s . (readouts_s(k) - readouts_s(cur))      (split by readout like d_open)
 
-If d_secant does not predict Delta_open, no choice of backward betas can: the loss is not linear in what PFC reads. query_step mirrors model.step.step on query steps (no real moves, no writes) and adds forced choices,
-leaf one-hots and detached readouts; tests and scripts/v11_m2d_grad_check.py check that it equals step().
+If d_secant does not predict Delta_open, the loss is far from linear in what PFC reads, and a surrogate of HPC's
+derivative alone cannot be expected to. It is not a strict bound: it linearizes PFC at the factual readouts over the
+whole (large) readout change, so an infinitesimal derivative can do better on some rows (e.g. keeping a right choice).
 
 A probe is a batch of episodes of one (rule, L) at delay D. With perturb, one query step q* per episode executes a
 wrong command (PerturbPFC's draw: uniform over the other commands, and a random item of the sequence as the cue);
@@ -469,7 +471,7 @@ def readout_grads(model, pfc, mb: MixedBatch, fact: Factual) -> dict:
 
 
 def secant(model, pfc, mb: MixedBatch, fact: Factual, kind: str, G: dict) -> dict:
-    """The ceiling of the module docstring: d_secant (T_q, B, K) per readout, for every alternative of `kind`;
+    """The secant reference of the module docstring: d_secant (T_q, B, K) per readout, for every alternative of `kind`;
     the true readout changes come from open reruns (as Delta_open)."""
     g = mb.groups[0]
     alts = alternatives(mb, kind)

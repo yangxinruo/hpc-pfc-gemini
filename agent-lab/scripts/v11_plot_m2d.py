@@ -10,7 +10,7 @@ pairs (beta_clean_bwd, beta_wta) = (1, 1), (3, 3), (10, 10), (20, 20) and the de
 
 Writes into --out (default <first run>/figures/):
     m2d_pick.png       does the surrogate pick the right command / cue (closed and open), against chance and against
-                       the ceiling of any HPC-side surrogate (secant: HPC exact, PFC linearized; no beta)
+                       the secant reference (HPC exact, PFC linearized; no beta; not a strict bound)
     m2d_sign.png       sign agreement of d and Delta
     m2d_paths.png      d_open split by readout (x_rec, r, n): sign agreement where the path's d is not 0, and size
     m2d_scatter.png    d against Delta for commands (closed), default betas and beta 1
@@ -75,7 +75,7 @@ def curves(rows, seeds, pset, mode, kind, metric, weight, path=None) -> np.ndarr
 
 
 def flat(rows, seeds, pset, variant, kind, metric, weight) -> np.ndarray:
-    """(seeds,) of a pooled rate of a variant without betas (the secant ceiling)."""
+    """(seeds,) of a pooled rate of a variant without betas (the secant reference)."""
     return np.array([pooled(rows, s, pset, variant, kind, metric, weight) for s in seeds])
 
 
@@ -103,7 +103,7 @@ def plot_rate(rows, seeds, metric, chance_metric, weight, ylabel, title, out: Pa
                        "open (later choices fixed)")
             sec = np.nanmean(flat(rows, seeds, pset, "secant", kind, metric, weight))
             ax.plot(x, np.full(len(x), sec), color=SERIES[2], lw=2, ls="-.",
-                    label="ceiling: HPC exact, PFC linearized (open)")
+                    label="reference: HPC exact, PFC linearized (open)")
             if chance_metric is not None:
                 ch = np.nanmean(curves(rows, seeds, pset, "closed", kind, chance_metric, weight), axis=0)
                 ax.plot(x, ch, color=MUTED, lw=1.4, ls=":", label="random choice")
@@ -114,10 +114,11 @@ def plot_rate(rows, seeds, metric, chance_metric, weight, ylabel, title, out: Pa
             ax.set_ylim(-0.02, 1.02)
             _xaxis(ax)
             style(ax, "backward beta (clean / WTA)" if i == 1 else "", ylabel if j == 0 else "",
-                  f"{SET_TITLE[pset]}: {KIND_LABEL[kind]}")
-    _legend(axes[0, 0], loc="lower left")
+                  f"{SET_TITLE[pset]}\n{KIND_LABEL[kind]}")
+    handles, labels = axes[0, 0].get_legend_handles_labels()
+    fig.legend(handles, labels, loc="lower center", ncol=len(labels), frameon=False, fontsize=9.5, labelcolor=TEXT_2)
     fig.suptitle(title, color=TEXT, fontsize=13, x=0.01, ha="left")
-    fig.tight_layout(rect=(0, 0, 1, 0.96))
+    fig.tight_layout(rect=(0, 0.04, 1, 0.96))
     fig.savefig(out, dpi=130, facecolor=SURFACE)
     plt.close(fig)
 
@@ -135,7 +136,7 @@ def plot_paths(rows, seeds, out: Path):
             ax.axhline(0.5, color=MUTED, lw=1.4, ls=":", label="coin flip")
             ax.set_ylim(-0.02, 1.02)
             _xaxis(ax)
-            style(ax, "", "sign agreement (d != 0)" if j == 0 else "", f"{SET_TITLE[pset]}: {KIND_LABEL[kind]}")
+            style(ax, "", "sign agreement (d != 0)" if j == 0 else "", f"{SET_TITLE[pset]}\n{KIND_LABEL[kind]}")
         ax = axes[2, j]
         for c, path in enumerate((None,) + PATHS):
             Y = curves(rows, seeds, pset, "open", "cmd", "median_abs_d", "n_alts", path)
@@ -145,7 +146,7 @@ def plot_paths(rows, seeds, out: Path):
         ax.set_yscale("log")
         _xaxis(ax)
         style(ax, "backward beta (clean / WTA)", "median |d|, commands" if j == 0 else "",
-              f"{SET_TITLE[pset]}: size of d (commands)")
+              f"{SET_TITLE[pset]}\nsize of d (commands)")
     _legend(axes[0, 0], loc="lower left")
     _legend(axes[2, 0], loc="lower left")
     fig.suptitle("d_open split by the readout through which the change reaches PFC (sign agreement with Delta_open, "
@@ -188,7 +189,7 @@ def plot_scatter(runs, out: Path, tau: float):
             ax.axhline(0, color=MUTED, lw=0.8)
             ax.axvline(0, color=MUTED, lw=0.8)
             style(ax, "Delta (true change of the answer loss)", "d (predicted by the gradient)",
-                  f"{SET_TITLE[pset]}, commands, backward beta {bc}/{bw}")
+                  f"{SET_TITLE[pset]}\ncommands, backward beta {bc}/{bw}")
             _legend(ax, loc="upper left", markerscale=3)
     fig.suptitle(f"Every changed command with |Delta| > {tau} (3 seeds, every L)", color=TEXT, fontsize=13, x=0.01,
                  ha="left")
@@ -302,7 +303,8 @@ def report(rows, results, seeds, out: Path):
             lines.append(f"  {pset:14s} {str(path or 'all'):6s} " + "  ".join(f"{a:.2f}/{b:.2f}" for a, b in zip(cm, cu))
                          + f"   [{zc[0]:.2f}/{zu[0]:.2f}]")
     lines.append("")
-    lines.append("ceiling (secant: HPC exact, PFC linearized; compared with Delta_open), mean over seeds:")
+    lines.append("secant reference (HPC exact, PFC linearized at the factual readouts; compared with Delta_open; "
+                 "not a strict bound), mean over seeds:")
     for pset in SETS:
         for kind in ("cmd", "cue"):
             cells = []
