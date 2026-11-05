@@ -32,6 +32,10 @@ TEXT, TEXT_2, MUTED, GRID, SURFACE = "#0b0b0b", "#52514e", "#8a8984", "#e4e3df",
 SPLITS = ("train", "test_region", "test_items", "test_both", "k_extrap")
 SPLIT_LABEL = {"train": "train (region, objects, k <= 8)", "test_region": "test region", "test_items": "test objects",
                "test_both": "test region + objects", "k_extrap": "k > 8 (A3)"}
+# runs with the variant resample_items: train, test_region and k_extrap use fresh object embeddings every episode,
+# the test-object splits the fixed E's rows 80-99 (never shown in training)
+RESAMPLE_LABEL = {"train": "train (region, fresh objects, k <= 8)", "test_region": "test region (fresh objects)",
+                  "test_items": "fixed E, objects 80-99", "test_both": "test region + fixed E 80-99"}
 MARKERS = ["o", "s", "^", "D", "v"]
 TERMS = ("answer", "cmd", "cue")
 TERM_LABEL = {"answer": "answer CE", "cmd": "command CE (aux)", "cue": "cue CE (aux)"}
@@ -286,6 +290,8 @@ def main():
     ap.add_argument("--window", type=int, default=200, help="rolling-mean window (training steps)")
     args = ap.parse_args()
     runs = sorted([load_run(Path(d)) for d in args.runs], key=lambda r: r["seed"])
+    if runs[0]["config"]["train"].get("resample_items"):
+        SPLIT_LABEL.update(RESAMPLE_LABEL)
     out = Path(args.out) if args.out else runs[0]["dir"] / "figures"
     out.mkdir(parents=True, exist_ok=True)
     plot_training(runs, out, args.window)
