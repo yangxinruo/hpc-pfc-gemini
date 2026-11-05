@@ -47,6 +47,14 @@ def _margin_axes(ax, title, L):
     style(ax, "query step q", "logit(stay) - logit(+x), median", title + "; walks while < 0")
 
 
+def run_label(run) -> str:
+    """Short name of a training run: its rules, and whether L is widened or stays at the first level."""
+    rules = run["config"]["train"]["rules"]
+    levels = run["config"]["curriculum"]["levels"]
+    fixed = f"L <= {max(levels[0])} only" if len(levels) == 1 else "L curriculum"
+    return f"{' + '.join(rules)}, {fixed}"
+
+
 def _label(r, with_L=True):
     return f"step {r['step']}" + (f" (trained L <= {r['trained_L']})" if with_L else "")
 
@@ -121,9 +129,9 @@ def plot_a3(a3, out: Path, show=(2, 5, 8, 10, 12, 14, 18)):
             ax.plot(np.arange(len(m)), m, color=cols[i], lw=2, label=f"k = {k}" + (" (trained)" if k <= 8 else ""))
     ax.axhline(0, color=MUTED, lw=1, ls=":")
     ax.set_ylim(-33, 24)
+    v0 = "resample_items" if first[min(first)]["resample_items"] else "mask_unseen_items"
     style(ax, "query step q", "logit(stay) - logit(+x), median",
-          f"A3, L = {L}, {runs[0]}: stop margin by k (walks while < 0)")
-    ax.title.set_fontsize(9.5)
+          f"A3, L = {L}, {v0} seed {first[min(first)]['seed']}: stop margin by k (walks while < 0)")
     _legend(ax, loc="upper center", ncol=4)
     ax = axes[1]
     variant = {run: "resample_items" if next(r for r in a3 if r["run"] == run)["resample_items"]
@@ -156,7 +164,7 @@ def plot_a3(a3, out: Path, show=(2, 5, 8, 10, 12, 14, 18)):
 def plot_controls(a1, timeline, controls, out: Path):
     if not controls:
         return
-    runs = [("A1 + A3 (" + timeline["dir"].name + ")", timeline)] + [(c["dir"].name, c) for c in controls]
+    runs = [(run_label(r), r) for r in [timeline] + controls]
     end = max(c["evals"][-1]["step"] for _, c in runs[1:]) + 250
     fig, axes = plt.subplots(1, 3, figsize=(17, 4.9), facecolor=SURFACE)
     for ai, L in enumerate((L_A1, 16)):
@@ -166,8 +174,11 @@ def plot_controls(a1, timeline, controls, out: Path):
             pts = [(s, a) for s, a in pts if a is not None and s <= end]
             ax.plot(*zip(*pts), color=SERIES[i], lw=1.5, marker="os^D"[i % 4], ms=3.5, label=name)
         ax.set_ylim(-0.02, 1.02)
-        style(ax, "training step", "episode accuracy (periodic evaluation)", f"A1, L = {L}, training split")
-        _legend(ax, loc="lower left")
+        style(ax, "training step", "episode accuracy (periodic evaluation)",
+              f"A1, L = {L}, training split, seed {timeline['seed']}")
+    handles, labels = axes[0].get_legend_handles_labels()
+    fig.legend(handles, labels, loc="upper center", bbox_to_anchor=(0.34, 1.0), ncol=len(runs), frameon=False,
+               fontsize=9, labelcolor=TEXT_2)
     ax = axes[2]
     for i, (name, run) in enumerate(runs[1:], start=1):
         fam = run_family(run["config"], run["seed"])
@@ -176,14 +187,15 @@ def plot_controls(a1, timeline, controls, out: Path):
             m = r["margin_median"]
             ax.plot(np.arange(len(m)), m, color=SERIES[i], lw=2, label=f"{name}, step {r['step']}")
     fam = run_family(timeline["config"], timeline["seed"])
-    ref = [r for r in a1 if r["family"] == fam and r["L"] == L_A1 and r["trained_L"] == 4]
+    ref = sorted((r for r in a1 if r["family"] == fam and r["L"] == L_A1
+                  and r["trained_L"] == max(timeline["config"]["curriculum"]["levels"][0])), key=lambda r: r["step"])
     if ref:
         r = ref[-1]
         ax.plot(np.arange(len(r["margin_median"])), r["margin_median"], color=SERIES[0], lw=2,
-                label=f"A1 + A3, step {r['step']}")
+                label=f"{runs[0][0]}, step {r['step']} (trained L <= {r['trained_L']})")
     _margin_axes(ax, f"A1, L = {L_A1}: stop margin", L_A1)
     _legend(ax, loc="upper left")
-    fig.tight_layout()
+    fig.tight_layout(rect=(0, 0, 1, 0.93))
     fig.savefig(out / "a1_controls.png", dpi=140)
     plt.close(fig)
 
