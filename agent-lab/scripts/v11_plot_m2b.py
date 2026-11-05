@@ -156,9 +156,7 @@ def plot_curriculum(runs, out: Path):
         steps = [ev["step"] for ev in run["evals"]]
         vals = [ev["curriculum"]["min_acc"] for ev in run["evals"]]
         ax.plot(steps, vals, color=SERIES[j], lw=1.4, marker=MARKERS[j], ms=3.5, label=f"seed {run['seed']}")
-    ax.axhline(0.9, color=MUTED, lw=1, ls="--")
-    ax.text(0.98, 0.8, "dashed: criterion 0.9 (3 evaluations in a row)", transform=ax.transAxes, color=TEXT_2,
-            fontsize=8.5, ha="right", va="top")
+    ax.axhline(0.9, color=MUTED, lw=1, ls="--", label="criterion 0.9 (3 evaluations in a row)")
     ax.set_ylim(-0.02, 1.02)
     style(ax, "training step", "min over current (rule, L)", "curriculum check: weakest trained condition, training split")
     _legend(ax, loc="lower right")
