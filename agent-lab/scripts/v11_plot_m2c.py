@@ -213,8 +213,10 @@ def plot_final(runs, out: Path):
         ax.set_xticks(lengths)
         ax.set_ylim(-0.02, 1.02)
         style(ax, "sequence length L", "episode accuracy" if ri == 0 else "", f"{RULE_TITLE[rule]}: final evaluation")
+    # one legend for the row, in the empty middle of the A1 panel (the A3 panel has every split)
     handles, labels = axes[0, 2].get_legend_handles_labels()
-    axes[0, 1].legend(handles, labels, frameon=False, fontsize=8.5, labelcolor=TEXT_2, loc="lower left")
+    axes[0, 0].legend(handles, labels, frameon=False, fontsize=8.5, labelcolor=TEXT_2, loc="center left",
+                      bbox_to_anchor=(0.02, 0.45))
     finals = [r["final"] for r in runs]
     # A3 by k, M2b vs M2c (train split k <= 8 and k_extrap pooled)
     ax = axes[1, 0]
@@ -241,11 +243,11 @@ def plot_final(runs, out: Path):
             ax.plot(ux, [oks[xs == x].mean() for x in ux], color=[RAMP4[2], RAMP4[3], SERIES[2]][li], lw=1.6,
                     marker=MARKERS[li], ms=4, label=f"L = {L}, {SPLIT_LABEL[splits[0]]}")
     ax.axvspan(16.5, 24.5, color=GRID, alpha=0.5, lw=0)
-    ax.text(20.5, 0.03, "X beyond trained slots", color=TEXT_2, fontsize=8.5, ha="center")
+    ax.text(20.5, 0.95, "X beyond\ntrained slots", color=TEXT_2, fontsize=8.5, ha="center", va="top")
     ax.axhline(0.9, color=MUTED, lw=1, ls="--")
     ax.set_ylim(-0.02, 1.02)
     style(ax, "slot of X (L = last object: answer END)", "episode accuracy", "A2 by the position of X (seeds pooled)")
-    _legend(ax, loc="lower left")
+    _legend(ax, loc="center left")
     # replay rules by answer
     ax = axes[1, 2]
     for ri, rule in enumerate(("A1", "A5")):
@@ -289,7 +291,10 @@ def plot_stop(stop: dict, m2b_stop: dict | None, out: Path):
             ax = axes[ri, li]
             for j, seed in enumerate(seeds):
                 rs = [r for r in walk if r["rule"] == rule and r["L"] == L and r["seed"] == seed]
-                rs = [r for r in rs if r["checkpoint"] != "final.pt"] + [r for r in rs if r["checkpoint"] == "final.pt"]
+                kept = [r for r in rs if r["checkpoint"] != "final.pt"]
+                # final.pt repeats the kept checkpoint of its step, if there is one
+                steps = {k["step"] for k in kept}
+                rs = kept + [r for r in rs if r["checkpoint"] == "final.pt" and r["step"] not in steps]
                 if not rs:
                     continue
                 xs = [r["step"] for r in rs]
