@@ -23,7 +23,15 @@ readout through which the change reaches PFC (the other two readouts detached at
     d_open = d_open[x_rec] + d_open[r] + d_open[n]
 
 d depends on the backward betas (ModelConfig.beta_clean_bwd for clean, beta_wta for the jump); the forward pass and
-Delta do not. query_step mirrors model.step.step on query steps (no real moves, no writes) and adds forced choices,
+Delta do not.
+
+Ceiling for any surrogate on the HPC side ("secant", added 2026-11-05 after the first results): HPC exact, PFC
+linearized. The open rerun with alternative k gives the true change of every readout PFC reads later; with G_s the
+gradient of L with respect to the readouts after step s (open graph, so it runs through PFC only),
+
+    d_secant_k = sum_{s >= q} G_s . (readouts_s(k) - readouts_s(cur))      (split by readout like d_open)
+
+If d_secant does not predict Delta_open, no choice of backward betas can: the loss is not linear in what PFC reads. query_step mirrors model.step.step on query steps (no real moves, no writes) and adds forced choices,
 leaf one-hots and detached readouts; tests and scripts/v11_m2d_grad_check.py check that it equals step().
 
 A probe is a batch of episodes of one (rule, L) at delay D. With perturb, one query step q* per episode executes a
@@ -336,9 +344,10 @@ def factual(model, pfc, mb: MixedBatch, st0: State, probe: Probe, rng: np.random
 # --- the true change Delta ---------------------------------------------------------------------------------------
 
 @torch.no_grad()
-def rerun(model, pfc, mb: MixedBatch, fact: Factual, q0: int, cmd_q0, cue_q0, mode: str) -> np.ndarray:
+def rerun(model, pfc, mb: MixedBatch, fact: Factual, q0: int, cmd_q0, cue_q0, mode: str, readouts: list | None = None):
     """(B,) answer cross-entropy when query step q0 executes cmd_q0, cue_q0 (B,) and the episode runs on:
-    closed, PFC's own later choices (the perturbation kept); open, the factual later choices."""
+    closed, PFC's own later choices (the perturbation kept); open, the factual later choices.
+    readouts (a list): gets the State after each step q0 .. T_q - 1."""
     g = mb.groups[0]
     dt, dev = model.cfg.torch_dtype, model.cortex.E.device
     st, ys = fact.states[q0], list(fact.ys[:q0])
@@ -351,6 +360,8 @@ def rerun(model, pfc, mb: MixedBatch, fact: Factual, q0: int, cmd_q0, cue_q0, mo
             fc, fu = fact.cmd_force[q], fact.cue_force[q]
         st, o = query_step(model, pfc, st, mb.step_input(g.t_query + q, dt, dev), fc, fu)
         ys.append(o.y)
+        if readouts is not None:
+            readouts.append(st)
     return answer_ce(mb, ys).cpu().numpy()
 
 
@@ -378,10 +389,11 @@ def true_changes(model, pfc, mb: MixedBatch, fact: Factual, kind: str, mode: str
 # --- the surrogate d ---------------------------------------------------------------------------------------------
 
 def forward_query(model, pfc, mb: MixedBatch, fact: Factual, mode: str, detach: tuple = (),
-                  q_value: int | None = None, cmd_value: torch.Tensor | None = None):
+                  q_value: int | None = None, cmd_value: torch.Tensor | None = None, states: list | None = None):
     """The query phase again, in the graph: closed (straight-through, the perturbation forced) or open (every
     choice a leaf at its factual value; with q_value, cmd_value is the command vector of step q_value).
-    Returns the one-hots, logits and answer logits of every step; checks that the trajectory is the factual one."""
+    Returns the one-hots, logits and answer logits of every step (states, a list: gets the State after each step);
+    checks that the trajectory is the factual one."""
     g = mb.groups[0]
     dt, dev = model.cfg.torch_dtype, model.cortex.E.device
     st = fact.states[0]
@@ -397,6 +409,8 @@ def forward_query(model, pfc, mb: MixedBatch, fact: Factual, mode: str, detach: 
                 and np.array_equal(o.cue_idx.cpu().numpy(), fact.cue[q])):
             raise RuntimeError(f"the {mode} forward pass left the factual trajectory at query step {q}")
         outs.append(o)
+        if states is not None:
+            states.append(st)
     return outs
 
 
@@ -442,6 +456,38 @@ def surrogate(model, pfc, mb: MixedBatch, fact: Factual, mode: str, detach: tupl
     return res
 
 
+def readout_grads(model, pfc, mb: MixedBatch, fact: Factual) -> dict:
+    """G: dL/d(readout after query step s) in the open graph (later choices fixed, so it runs through PFC only),
+    for L the summed per-episode answer cross-entropy: x_rec (T_q, B, N_s), r (T_q, B, d_r), n (T_q, B)."""
+    states = []
+    outs = forward_query(model, pfc, mb, fact, "open", states=states)
+    ce = answer_ce(mb, [o.y for o in outs])
+    ten = [getattr(st, k) for k in READOUTS for st in states]
+    got = _grads_or_zero(ce.sum(), ten, retain=False)
+    T_q = len(states)
+    return {k: torch.stack(got[i * T_q:(i + 1) * T_q]).cpu().numpy() for i, k in enumerate(READOUTS)}
+
+
+def secant(model, pfc, mb: MixedBatch, fact: Factual, kind: str, G: dict) -> dict:
+    """The ceiling of the module docstring: d_secant (T_q, B, K) per readout, for every alternative of `kind`;
+    the true readout changes come from open reruns (as Delta_open)."""
+    g = mb.groups[0]
+    alts = alternatives(mb, kind)
+    out = {k: np.zeros((g.T_q, g.B, alts.shape[1])) for k in READOUTS}
+    base = {k: np.stack([getattr(st, k).cpu().numpy() for st in fact.states[1:]]) for k in READOUTS}
+    for q0 in range(g.T_q):
+        for j in range(alts.shape[1]):
+            cmd_q0 = alts[:, j] if kind == "cmd" else fact.cmd[q0]
+            cue_q0 = alts[:, j] if kind == "cue" else fact.cue[q0]
+            got = []
+            rerun(model, pfc, mb, fact, q0, cmd_q0, cue_q0, "open", readouts=got)
+            for k in READOUTS:
+                new = np.stack([getattr(st, k).cpu().numpy() for st in got])
+                diff = (new - base[k][q0:]) * G[k][q0:]
+                out[k][q0, :, j] = diff.reshape(diff.shape[0], diff.shape[1], -1).sum(axis=(0, 2))
+    return out
+
+
 def edge(grad: np.ndarray, cur: np.ndarray, alts: np.ndarray) -> np.ndarray:
     """d (T_q, B, K) = grad[alternative] - grad[executed] from dL/dc (T_q, B, C), executed (T_q, B), alternatives (B, K)."""
     take = lambda idx: np.take_along_axis(grad, idx, axis=-1)
@@ -461,7 +507,9 @@ def agreement(d: np.ndarray, delta: np.ndarray, cur: np.ndarray, alts: np.ndarra
     """How well d predicts Delta, over probe rows (episode, step) where some alternative changes the loss by > tau.
 
     d, delta (N, K); cur (N,) executed index, alts (N, K) alternative indices (the executed one is excluded).
-    sign:   fraction of alternatives with |Delta| > tau whose d has the sign of Delta
+    sign:   fraction of alternatives with |Delta| > tau whose d has the sign of Delta (d = 0 counts as wrong);
+            sign_nz the same over the alternatives with d != 0 (a single readout path is exactly 0 where it has no
+            route, e.g. a cue's x_rec and r paths on steps without a jump), frac_d_zero the rest
     pick:   the surrogate's recommendation (the alternative with the most negative d, or the executed choice if every
             d >= 0) is within tau of the best option (the executed choice counts as Delta = 0)
     chance: the same for a uniformly random option (the executed choice or an alternative)
@@ -475,6 +523,10 @@ def agreement(d: np.ndarray, delta: np.ndarray, cur: np.ndarray, alts: np.ndarra
         return out
     d, delta, valid, rel = d[use], delta[use], valid[use], rel[use]
     out["sign"] = float((np.sign(d[rel]) == np.sign(delta[rel])).mean())
+    nz = rel & (d != 0)
+    out["frac_d_zero"] = float(1 - nz.sum() / rel.sum())
+    out["n_nz"] = int(nz.sum())
+    out["sign_nz"] = float((np.sign(d[nz]) == np.sign(delta[nz])).mean()) if nz.any() else None
     dm = np.where(valid, d, np.inf)
     k = dm.argmin(axis=1)
     r = np.arange(len(k))
@@ -556,6 +608,12 @@ def run_probe(model, pfc, sp: SeqParams, dp: DiagParams, probe: Probe, rng: np.r
                 got = surrogate(model, pfc, mb, fact, "open", detach=tuple(x for x in READOUTS if x != path))
                 for kind in KINDS:
                     arrays[f"d_{key}_{kind}"] = edge(got[kind], cur[kind], alts[kind])
+    G = readout_grads(model, pfc, mb, fact)
+    for kind in KINDS:
+        sec = secant(model, pfc, mb, fact, kind, G)
+        arrays[f"d_secant_{kind}"] = sum(sec.values())
+        for path in READOUTS:
+            arrays[f"d_secant[{path}]_{kind}"] = sec[path]
     log(f"  {probe.name}: d done")
     return {"arrays": arrays, "param_norms": norms, "accuracy": float(fact.correct.mean()),
             "n_jump_steps": int((fact.cmd == JUMP).sum())}

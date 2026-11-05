@@ -96,6 +96,18 @@ def test_open_paths_add_up_and_match_finite_differences(setup):
     assert np.allclose(fd, d[q, :, k], rtol=1e-5, atol=1e-8)
 
 
+def test_secant_zero_at_executed(setup):
+    model, pfc, mb, fact = _probe(setup, gd.Probe("A2", 3, perturb=True))
+    G = gd.readout_grads(model, pfc, mb, fact)
+    assert G["x_rec"].shape == (mb.groups[0].T_q, mb.B, model.n_s) and np.abs(G["n"]).sum() > 0
+    for kind in gd.KINDS:
+        sec = gd.secant(model, pfc, mb, fact, kind, G)
+        alts = gd.alternatives(mb, kind)
+        cur = fact.cmd if kind == "cmd" else fact.cue
+        at_cur = np.broadcast_to(alts, (len(cur),) + alts.shape) == cur[..., None]
+        assert all(np.all(v[at_cur] == 0) for v in sec.values())
+
+
 def test_agreement_metric():
     # two rows, three alternatives (index 0 is the executed choice)
     alts = np.array([[0, 1, 2], [0, 1, 2]])
