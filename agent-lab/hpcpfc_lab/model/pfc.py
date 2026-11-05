@@ -97,11 +97,13 @@ class GRUPFC(nn.Module):
     def n_neurons(self) -> int:
         return self.cfg.n_z
 
-    def item_logits(self, head: nn.Linear, z: torch.Tensor) -> torch.Tensor:
-        """(B, V + 3): beta E_j . U z when tied, else a plain linear head."""
-        if self.cfg.tie_item_heads:
+    def item_logits(self, head: nn.Linear, z: torch.Tensor, E_ep: torch.Tensor | None = None) -> torch.Tensor:
+        """(B, V + 3): beta E_j . U z when tied (E_ep: the episode's own embedding), else a plain linear head."""
+        if not self.cfg.tie_item_heads:
+            return head(z)
+        if E_ep is None:
             return self.cfg.head_beta * head(z) @ self.E.T
-        return head(z)
+        return self.cfg.head_beta * torch.einsum("bn,bvn->bv", head(z), E_ep)
 
     def forward(self, st, inp) -> PFCOut:
         B = st.g.shape[0]
@@ -114,5 +116,6 @@ class GRUPFC(nn.Module):
         z = self.gru(x, z_prev)
         if self.cfg.noise_sigma > 0:
             z = z + self.cfg.noise_sigma * torch.randn_like(z)
-        y = torch.cat([self.item_logits(self.U_y, z), self.W_y(z)], dim=-1)
-        return PFCOut(self.W_cmd(z), self.item_logits(self.U_c, z), y, z)
+        E_ep = getattr(inp, "E", None)
+        y = torch.cat([self.item_logits(self.U_y, z, E_ep), self.W_y(z)], dim=-1)
+        return PFCOut(self.W_cmd(z), self.item_logits(self.U_c, z, E_ep), y, z)

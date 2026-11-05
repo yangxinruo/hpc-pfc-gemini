@@ -40,6 +40,8 @@ class GroupOracles:
     def __init__(self, mb: MixedBatch, model, scan_threshold: float | None = None):
         self.mb = mb
         self.slices = mb.slices
+        self.E = None if mb.E is None else torch.as_tensor(mb.E, dtype=model.cfg.torch_dtype,
+                                                            device=model.cortex.E.device)
         self.oracles = [SeqOracle(g, model, s or "compare", scan_threshold) for g, s in zip(mb.groups, mb.strategies)]
 
     def label(self, t: int, st) -> Labels:
@@ -48,7 +50,8 @@ class GroupOracles:
         lab = Labels(cmd=np.full(B, STAY), cue=np.zeros(B, dtype=np.int64), cue_used=np.zeros(B, dtype=bool),
                      answer=np.full(B, -1))
         for sl, orc in zip(self.slices, self.oracles):
-            got = orc.label(t, SimpleNamespace(g=st.g[sl], x_rec=st.x_rec[sl], n=st.n[sl]))
+            E = None if self.E is None else self.E[sl]
+            got = orc.label(t, SimpleNamespace(g=st.g[sl], x_rec=st.x_rec[sl], n=st.n[sl], E=E))
             if got is None:
                 continue
             lab.cmd[sl], lab.cue[sl], lab.cue_used[sl], lab.answer[sl] = got.cmd, got.cue, got.cue_used, got.answer

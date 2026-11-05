@@ -13,6 +13,9 @@ over the delays. A split fixes the region, the object set and A3's range of k:
     test_both     test region and test objects
     k_extrap      A3 only, L > k_max: k in (k_max, L], otherwise as train
 
+A split may also set "embeddings": "episode" (every episode draws fresh object embeddings, variant resample_items;
+drawn from the evaluation stream right after the group's episodes) or "fixed" (the model's E; the default).
+
 A split with objects that cannot fill a sequence of L distinct objects is skipped at that L (the 20 test objects;
 decisions 2026-11-02: object generalization only at L <= 16). The final evaluation runs the same conditions with
 `eval.final_n` episodes per (rule, L, D, split) and keeps each A3 episode's k.
@@ -38,7 +41,7 @@ from hpcpfc_lab.model.config import ModelConfig, load_json, model_config_from_di
 from hpcpfc_lab.report import jsonable
 from hpcpfc_lab.tasks import curriculum as cur
 from hpcpfc_lab.tasks.curriculum import CurriculumParams, CurriculumState
-from hpcpfc_lab.tasks.mixed import merge
+from hpcpfc_lab.tasks.mixed import episode_embeddings, merge
 from hpcpfc_lab.tasks.rollout import rollout, score
 from hpcpfc_lab.tasks.seq import SeqParams, make_batch, make_rng
 from hpcpfc_lab.tasks.train import TrainParams, draw_batch, make_optimizer, train_step, trainable
@@ -104,6 +107,9 @@ def eval_conditions(ep: EvalParams, sp: SeqParams, rules, k_max: int | None) -> 
     out = []
     for split, spec in ep.splits.items():
         lo, hi = sp.item_sets[spec["items"]]
+        emb = spec.get("embeddings", "fixed")
+        if emb not in ("fixed", "episode"):
+            raise ValueError(f"unknown embeddings setting {emb!r} in split {split!r}")
         for L in ep.lengths:
             if hi - lo < L:
                 continue
@@ -117,7 +123,7 @@ def eval_conditions(ep: EvalParams, sp: SeqParams, rules, k_max: int | None) -> 
                 else:
                     raise ValueError(f"unknown k setting {spec['k']!r} in split {split!r}")
                 out.append({"split": split, "L": int(L), "rule": rule, "region": spec["region"],
-                            "items": spec["items"], "k_range": k_range})
+                            "items": spec["items"], "k_range": k_range, "embeddings": emb})
     return out
 
 
@@ -133,16 +139,19 @@ def run_eval(model, pfc, sp: SeqParams, conds: list[dict], counts: dict, rng: np
 
     Returns one row per (split, L, rule, D): n, correct, cmd_agree (fraction of labelled query steps whose executed
     command equals the oracle's); with keep_episodes, the A3 rows also carry each episode's k and correctness."""
+    E_fixed = model.cortex.E.detach().cpu().numpy()
     groups = []
     for ci, c in enumerate(conds):
         for D, n in counts.items():
             left = int(n)
             while left > 0:
-                b = min(left, batch_max)
-                groups.append((ci, int(D), make_batch(c["rule"], c["L"], int(D), b, rng, model.cfg.n_items,
-                                                      model.mec.grid.side, sp.regions[c["region"]],
-                                                      sp.item_sets[c["items"]], sp.query_slack, c["k_range"])))
-                left -= b
+                b = make_batch(c["rule"], c["L"], int(D), min(left, batch_max), rng, model.cfg.n_items,
+                               model.mec.grid.side, sp.regions[c["region"]], sp.item_sets[c["items"]],
+                               sp.query_slack, c["k_range"])
+                E = (episode_embeddings(E_fixed, model.cfg.n_items, b.B, rng)
+                     if c.get("embeddings", "fixed") == "episode" else None)
+                groups.append((ci, int(D), b, E))
+                left -= b.B
     # pack groups of similar length together (less padding)
     groups.sort(key=lambda g: g[2].T)
     packs, cur_pack, size = [], [], 0
@@ -160,12 +169,15 @@ def run_eval(model, pfc, sp: SeqParams, conds: list[dict], counts: dict, rng: np
         torch.manual_seed(int(noise_seed))
         for pack in packs:
             mb = merge([g[2] for g in pack], None, sp.k_scale)
+            if any(g[3] is not None for g in pack):
+                mb.E = np.concatenate([np.broadcast_to(E_fixed, (g[2].B,) + E_fixed.shape) if g[3] is None else g[3]
+                                       for g in pack])
             ro = rollout(model, pfc, mb, labels=True)
             correct = score(ro, mb)["episode_correct"]
             q = mb.query & mb.valid & mb.aux[None, :]
             agree = ((ro.cmd == ro.lab_cmd) & q).sum(axis=0)
             labelled = q.sum(axis=0)
-            for (ci, D, b), sl in zip(pack, mb.slices):
+            for (ci, D, b, _), sl in zip(pack, mb.slices):
                 row = acc.setdefault((ci, D), {**{k: v for k, v in conds[ci].items() if k != "k_range"}, "D": D,
                                                "n": 0, "correct": 0, "agree": 0, "labelled": 0, "k": [], "ok": []})
                 row["n"] += b.B

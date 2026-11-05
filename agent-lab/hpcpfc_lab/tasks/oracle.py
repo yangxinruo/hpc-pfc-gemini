@@ -135,7 +135,7 @@ class SeqOracle:
             return None
         B, rows = b.B, np.arange(b.B)
         pos = positions(self.model, st.g)
-        item = self.model.cortex.nearest(st.x_rec).cpu().numpy()
+        item = self.model.cortex.nearest(st.x_rec, getattr(st, "E", None)).cpu().numpy()
         n = st.n.detach().cpu().numpy()
         answer = np.where(self.held >= 0, self.held, -1)
 
@@ -278,7 +278,7 @@ class HPCAlonePFC:
         if q < 0:
             return _out(B, n_vocab, self.n_ans, dt, dev)
         cmd = np.full(B, JUMP if q == 0 else move_index((1, 0)))
-        item = self.model.cortex.nearest(st.x_rec).cpu().numpy()
+        item = self.model.cortex.nearest(st.x_rec, getattr(inp, "E", None)).cpu().numpy()
         return _out(B, n_vocab, self.n_ans, dt, dev, cmd, np.full(B, self.BEGIN), item)
 
 

@@ -147,20 +147,25 @@ TINY_EP = EvalParams(lengths=(2, 3), splits={"train": {"region": "train", "items
                                              "k_extrap": {"region": "train", "items": "train", "k": "extrap"}},
                      every=2, n=2, final_n=1, batch_max=8)
 TINY_RP = RunParams(checkpoint_every=2, log_every=2)
+# variant resample_items: fresh object embeddings in training and in the "train" evaluation split
+TINY_RESAMPLE = (dataclasses.replace(TINY_TP, resample_items=True),
+                 dataclasses.replace(TINY_EP, splits={**TINY_EP.splits, "train": {**TINY_EP.splits["train"],
+                                                                                  "embeddings": "episode"}}))
 
 
-def _run(run_dir, resume=False):
+def _run(run_dir, resume=False, tp=TINY_TP, ep=TINY_EP):
     """A fresh model each time: exit 1's P_r is trained in place."""
     model = build_model(ModelConfig(), seed=0)
     pfc = make_pfc(model, 0)
-    res = train(model, pfc, SP, TINY_TP, TINY_CP, TINY_EP, TINY_RP, 0, run_dir, resume=resume, log=lambda s: None)
+    res = train(model, pfc, SP, tp, TINY_CP, ep, TINY_RP, 0, run_dir, resume=resume, log=lambda s: None)
     ck = torch.load(run_dir / "checkpoints" / "latest.pt", weights_only=False)
     return res, trainable(model, pfc), ck
 
 
-def test_resume_repeats_the_uninterrupted_run(tmp_path, monkeypatch):
+@pytest.mark.parametrize("tp, ep", [(TINY_TP, TINY_EP), TINY_RESAMPLE], ids=["fixed_E", "resample_items"])
+def test_resume_repeats_the_uninterrupted_run(tmp_path, monkeypatch, tp, ep):
     # uninterrupted: widen at step 0, last level passed at step 2, stop at 2 + 4 = 6
-    res_a, params_a, ck_a = _run(tmp_path / "a")
+    res_a, params_a, ck_a = _run(tmp_path / "a", tp=tp, ep=ep)
     assert res_a["step"] == 6 and res_a["stop"] == "consolidated"
     assert [e["event"] for e in res_a["curriculum"]["events"]] == ["widen", "last_passed"]
     assert [e["step"] for e in ck_a["evals"]] == [0, 2, 4, 6]
@@ -180,12 +185,12 @@ def test_resume_repeats_the_uninterrupted_run(tmp_path, monkeypatch):
 
     monkeypatch.setattr(m2_train, "train_step", crashing)
     with pytest.raises(RuntimeError):
-        _run(tmp_path / "b")
+        _run(tmp_path / "b", tp=tp, ep=ep)
     monkeypatch.setattr(m2_train, "train_step", real)
     mid = torch.load(tmp_path / "b" / "checkpoints" / "latest.pt", weights_only=False)
     assert mid["step"] == 4 and [e["step"] for e in mid["evals"]] == [0, 2]
 
-    res_b, params_b, ck_b = _run(tmp_path / "b", resume=True)
+    res_b, params_b, ck_b = _run(tmp_path / "b", resume=True, tp=tp, ep=ep)
     assert res_b == res_a
     assert [n for n, _ in params_a] == [n for n, _ in params_b]
     for (n, pa), (_, pb) in zip(params_a, params_b):

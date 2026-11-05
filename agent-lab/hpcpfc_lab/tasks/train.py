@@ -17,7 +17,7 @@ import numpy as np
 import torch
 
 from hpcpfc_lab.model.pfc import GRUPFC
-from hpcpfc_lab.tasks.mixed import TOKEN_DIM, MixedBatch, restrict_items, sample_mixed
+from hpcpfc_lab.tasks.mixed import TOKEN_DIM, MixedBatch, resample_items, restrict_items, sample_mixed
 from hpcpfc_lab.tasks.rollout import losses, rollout, score
 from hpcpfc_lab.tasks.seq import BINARY, SeqParams
 
@@ -28,7 +28,9 @@ class TrainParams:
     region, items: names in SeqParams.regions / item_sets. lambda_aux: weight of the imitation terms.
     k_max: A3's k is drawn from [1, min(L, k_max)] in training batches (task spec 5: k <= 8); None = [1, L].
     mask_unseen_items: variant (M2b): objects outside the training set are not classes of the answer and cue losses in
-    training batches (tasks.mixed.restrict_items); evaluation always scores over every class."""
+    training batches (tasks.mixed.restrict_items); evaluation always scores over every class.
+    resample_items: variant (M2b, user 2026-11-04): every training episode draws fresh object embeddings, the markers
+    stay (tasks.mixed.resample_items); drawn from the batch's random stream after the episodes."""
 
     rules: tuple = ("A1", "A3")
     lengths: tuple = (2, 3, 4)
@@ -41,6 +43,7 @@ class TrainParams:
     lambda_aux: float = 1.0
     k_max: int | None = None
     mask_unseen_items: bool = False
+    resample_items: bool = False
 
     @classmethod
     def from_dict(cls, d: dict) -> TrainParams:
@@ -73,7 +76,11 @@ def draw_batch(model, sp: SeqParams, prm: TrainParams, rng: np.random.Generator)
     k_range = None if prm.k_max is None else (1, prm.k_max)
     mb = sample_mixed(rng, prm.combos(), prm.batch, model.cfg.n_items, model.mec.grid.side, sp, prm.region,
                       prm.items, k_range)
-    return restrict_items(mb, sp.item_sets[prm.items]) if prm.mask_unseen_items else mb
+    if prm.mask_unseen_items:
+        restrict_items(mb, sp.item_sets[prm.items])
+    if prm.resample_items:
+        resample_items(mb, model.cortex.E.detach().cpu().numpy(), rng)
+    return mb
 
 
 def train_step(model, pfc, opt: torch.optim.Optimizer, mb: MixedBatch, prm: TrainParams) -> dict:

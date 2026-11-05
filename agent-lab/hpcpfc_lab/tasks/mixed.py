@@ -60,6 +60,7 @@ class MixedBatch:
     legal: np.ndarray        # (B, n_answers) bool, the rule's legal answer classes
     aux: np.ndarray          # (B,) bool, the rule gets the auxiliary (imitation) loss
     cue_legal: np.ndarray | None = None   # (B, n_items + 3) bool, cue classes in the cue loss; None = all
+    E: np.ndarray | None = None           # (B, n_items + 3, N_s) per-episode embedding (resample_items); None = fixed
 
     @property
     def B(self) -> int:
@@ -85,7 +86,8 @@ class MixedBatch:
         def ten(a, dt):
             return torch.as_tensor(a, dtype=dt, device=device)
         return StepInput(t, ten(self.obs[t], torch.long), ten(self.move[t], torch.long), ten(self.write[t], torch.bool),
-                         ten(self.token[t], dtype), ten(self.query[t], torch.bool))
+                         ten(self.token[t], dtype), ten(self.query[t], torch.bool),
+                         None if self.E is None else ten(self.E, dtype))
 
 
 def merge(groups: list[SeqBatch], strategies: list[str | None] | None = None, k_scale: float = 24) -> MixedBatch:
@@ -136,6 +138,24 @@ def restrict_items(mb: MixedBatch, item_set: tuple) -> MixedBatch:
     cue = np.ones((mb.B, mb.n_items + 3), dtype=bool) if mb.cue_legal is None else mb.cue_legal
     cue[:, :mb.n_items] &= ~unseen
     mb.cue_legal = cue
+    return mb
+
+
+def episode_embeddings(E: np.ndarray, n_items: int, B: int, rng: np.random.Generator) -> np.ndarray:
+    """(B, n_items + 3, N_s): fresh object rows +-1/sqrt(N_s) for every episode (the fixed E's distribution), the
+    three markers (BEGIN, END, FLOOR) kept from E."""
+    E = np.asarray(E)
+    n_s = E.shape[1]
+    out = np.empty((B, n_items + 3, n_s))
+    out[:, :n_items] = (2.0 * rng.integers(0, 2, size=(B, n_items, n_s)) - 1.0) / np.sqrt(n_s)
+    out[:, n_items:] = E[n_items:n_items + 3]
+    return out
+
+
+def resample_items(mb: MixedBatch, E: np.ndarray, rng: np.random.Generator) -> MixedBatch:
+    """Variant resample_items (M2b, user 2026-11-04): every episode gets its own object embeddings
+    (episode_embeddings), so PFC cannot tie an answer to a particular object vector. In place; returns mb."""
+    mb.E = episode_embeddings(E, mb.n_items, mb.B, rng)
     return mb
 
 

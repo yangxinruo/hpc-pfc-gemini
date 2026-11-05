@@ -5,7 +5,7 @@ layer -> MEC moves (a real move overrides PFC's command) or jumps -> CA3 address
 and mismatch -> S deep layer (x_rec) -> one-shot writes -> exit 1 for the next step.
 
     cmd    = st_onehot(cmd_logits)                       +x, -x, +y, -y, stay, jump
-    cue    = st_onehot(cue_logits);  x_cue = E^T cue
+    cue    = st_onehot(cue_logits);  x_cue = E^T cue       (E: the episode's own if inp.E is given)
     g      = shift(g, move)                              real move
            = sum_k cmd_k shift(g, k) + cmd_jump WTA(W_gh relu(W_hs x_cue))   otherwise
     h      = relu(W_hg g - theta)
@@ -128,6 +128,7 @@ class StepInput:
     write: torch.Tensor      # (B,) bool, write where an item is observed
     token: torch.Tensor | None = None
     query: torch.Tensor | None = None   # (B,) bool, query phase (where lesions apply); None = nowhere
+    E: torch.Tensor | None = None       # (B, V + 3, N_s) per-episode embedding (variant resample_items); None = fixed E
 
     @classmethod
     def make(cls, t: int, batch: int, obs=-1, move=-1, write=False, token=None, query=False) -> StepInput:
@@ -170,8 +171,8 @@ def step(model: HPCModel, pfc, st: State, inp: StepInput, relaxed: bool = False)
 
     # 2. S, superficial layer
     seen = inp.obs >= 0
-    x_perc = cortex.perc(inp.obs)
-    x_cue = cortex.cue(cue)
+    x_perc = cortex.perc(inp.obs, inp.E)
+    x_cue = cortex.cue(cue, inp.E)
 
     # 3. MEC: a real move overrides PFC's command
     has_move = inp.move >= 0
@@ -193,7 +194,7 @@ def step(model: HPCModel, pfc, st: State, inp: StepInput, relaxed: bool = False)
     # 5. CA1: prediction and mismatch; exit 2 into the deep layer
     s_hat = st.W_sh.read(h)
     e, n = compare(s_hat, torch.where(seen.unsqueeze(-1), x_perc, x_cue))
-    x_rec = cortex.clean(s_hat)
+    x_rec = cortex.clean(s_hat, inp.E)
 
     # 6. one-shot writes where an item is observed and writing is on
     W_sh, W_hs = st.W_sh, st.W_hs

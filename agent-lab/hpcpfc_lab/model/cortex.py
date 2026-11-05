@@ -5,6 +5,9 @@
     x_rec  = clean(s_hat)    what HPC sends back;  clean(x) = sum_j softmax_j(beta_s E_j . x) E_j
 
 E (V + 3 rows: the objects, then BEGIN, END, FLOOR) is fixed, random +-1/sqrt(N_s) by default.
+
+Every method takes an optional per-episode embedding E_ep (B, V + 3, N_s) in place of the fixed E (variant
+resample_items, M2b: each episode draws fresh object rows, so objects have no identity across episodes).
 """
 
 from __future__ import annotations
@@ -33,19 +36,27 @@ class Cortex(nn.Module):
     def n_vocab(self) -> int:
         return self.E.shape[0]
 
-    def perc(self, obs: torch.Tensor) -> torch.Tensor:
+    def perc(self, obs: torch.Tensor, E_ep: torch.Tensor | None = None) -> torch.Tensor:
         """x_perc (B, N_s) for item indices obs (B,); -1 means no observation (x_perc = 0)."""
         seen = (obs >= 0).unsqueeze(-1).to(self.E.dtype)
-        return self.E[obs.clamp(min=0)] * seen
+        idx = obs.clamp(min=0)
+        if E_ep is None:
+            return self.E[idx] * seen
+        return E_ep[torch.arange(len(idx), device=idx.device), idx] * seen
 
-    def cue(self, c: torch.Tensor) -> torch.Tensor:
+    def cue(self, c: torch.Tensor, E_ep: torch.Tensor | None = None) -> torch.Tensor:
         """x_cue = E^T c for (straight-through) one-hot cues c (B, V + 3)."""
-        return c @ self.E
+        return c @ self.E if E_ep is None else torch.einsum("bv,bvn->bn", c, E_ep)
 
-    def clean(self, x: torch.Tensor) -> torch.Tensor:
+    def overlaps(self, x: torch.Tensor, E_ep: torch.Tensor | None = None) -> torch.Tensor:
+        """E_j . x for every row j, (B, V + 3)."""
+        return x @ self.E.T if E_ep is None else torch.einsum("bn,bvn->bv", x, E_ep)
+
+    def clean(self, x: torch.Tensor, E_ep: torch.Tensor | None = None) -> torch.Tensor:
         """Modern Hopfield cleanup onto the rows of E, (B, N_s)."""
-        return torch.softmax(self.beta_clean * (x @ self.E.T), dim=-1) @ self.E
+        w = torch.softmax(self.beta_clean * self.overlaps(x, E_ep), dim=-1)
+        return w @ self.E if E_ep is None else torch.einsum("bv,bvn->bn", w, E_ep)
 
-    def nearest(self, x: torch.Tensor) -> torch.Tensor:
+    def nearest(self, x: torch.Tensor, E_ep: torch.Tensor | None = None) -> torch.Tensor:
         """Row of E with the largest overlap with each x (evaluation: the item a pattern decodes to)."""
-        return torch.argmax(x @ self.E.T, dim=-1)
+        return torch.argmax(self.overlaps(x, E_ep), dim=-1)
