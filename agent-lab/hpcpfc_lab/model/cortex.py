@@ -3,6 +3,7 @@
     x_perc = m E[o]          what is seen this step (m = 1 with an observation)
     x_cue  = E^T c           the item PFC cues (c is a one-hot over the V + 3 rows)
     x_rec  = clean(s_hat)    what HPC sends back;  clean(x) = sum_j softmax_j(beta_s E_j . x) E_j
+                             (backward pass optionally at another beta_s: ModelConfig.beta_clean_bwd)
 
 E (V + 3 rows: the objects, then BEGIN, END, FLOOR) is fixed, random +-1/sqrt(N_s) by default.
 
@@ -52,9 +53,17 @@ class Cortex(nn.Module):
         """E_j . x for every row j, (B, V + 3)."""
         return x @ self.E.T if E_ep is None else torch.einsum("bn,bvn->bv", x, E_ep)
 
-    def clean(self, x: torch.Tensor, E_ep: torch.Tensor | None = None) -> torch.Tensor:
-        """Modern Hopfield cleanup onto the rows of E, (B, N_s)."""
-        w = torch.softmax(self.beta_clean * self.overlaps(x, E_ep), dim=-1)
+    def clean(self, x: torch.Tensor, E_ep: torch.Tensor | None = None, beta_bwd: float | None = None) -> torch.Tensor:
+        """Modern Hopfield cleanup onto the rows of E, (B, N_s). beta_bwd (not None): the forward value is unchanged,
+        the backward pass is the gradient of the cleanup at inverse temperature beta_bwd (a surrogate gradient)."""
+        out = self._soft_clean(x, E_ep, self.beta_clean)
+        if beta_bwd is None:
+            return out
+        soft = self._soft_clean(x, E_ep, float(beta_bwd))
+        return out.detach() + (soft - soft.detach())   # exactly the beta_clean value in the forward pass
+
+    def _soft_clean(self, x: torch.Tensor, E_ep: torch.Tensor | None, beta: float) -> torch.Tensor:
+        w = torch.softmax(beta * self.overlaps(x, E_ep), dim=-1)
         return w @ self.E if E_ep is None else torch.einsum("bv,bvn->bn", w, E_ep)
 
     def nearest(self, x: torch.Tensor, E_ep: torch.Tensor | None = None) -> torch.Tensor:

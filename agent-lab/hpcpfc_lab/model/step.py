@@ -10,7 +10,7 @@ and mismatch -> S deep layer (x_rec) -> one-shot writes -> exit 1 for the next s
            = sum_k cmd_k shift(g, k) + cmd_jump WTA(W_gh relu(W_hs x_cue))   otherwise
     h      = relu(W_hg g - theta)
     s_hat  = W_sh h;  x = x_perc if observed else x_cue;  e = x - s_hat;  n = ||e||^2 / N_s
-    x_rec  = clean(s_hat)
+    x_rec  = clean(s_hat)                                 backward at cfg.beta_clean_bwd if set (M2d)
     write  W_sh <- (h -> E[o]),  W_hs <- (E[o] -> h)     where observed and write is on
     r      = P h
 
@@ -194,7 +194,7 @@ def step(model: HPCModel, pfc, st: State, inp: StepInput, relaxed: bool = False)
     # 5. CA1: prediction and mismatch; exit 2 into the deep layer
     s_hat = st.W_sh.read(h)
     e, n = compare(s_hat, torch.where(seen.unsqueeze(-1), x_perc, x_cue))
-    x_rec = cortex.clean(s_hat, inp.E)
+    x_rec = cortex.clean(s_hat, inp.E, cfg.beta_clean_bwd)
 
     # 6. one-shot writes where an item is observed and writing is on
     W_sh, W_hs = st.W_sh, st.W_hs

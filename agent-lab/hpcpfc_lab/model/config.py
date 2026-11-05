@@ -30,6 +30,9 @@ class ModelConfig:
     n_s:              sensory cells (N_s)
     n_items:          objects in the vocabulary; BEGIN, END, FLOOR are appended (V + 3 rows of E)
     beta_clean:       inverse temperature of clean(), the modern Hopfield over the rows of E
+    beta_clean_bwd:   None: clean's backward pass is the exact gradient of the forward softmax (beta_clean);
+                      a number: the forward value stays clean() at beta_clean, the backward pass is the gradient of
+                      clean() at this beta (straight-through style surrogate; M2d's backward-beta diagnostic)
     write_rule:       "rls" (online pseudo-inverse) or "hebb" (W <- W + y x^T / |x|^2)
     rls_delta:        RLS starts from P_0 = I / delta
     write_grad:       False: the inputs of a write are detached (spec: the first version needs no
@@ -65,6 +68,7 @@ class ModelConfig:
     n_s: int = 128
     n_items: int = 100
     beta_clean: float = 20.0
+    beta_clean_bwd: float | None = None
     write_rule: str = "rls"
     rls_delta: float = 0.01
     write_grad: bool = False
@@ -93,6 +97,8 @@ class ModelConfig:
             raise ValueError(f"unknown dtype {self.dtype!r}; expected one of {tuple(DTYPES)}")
         if self.lesion not in LESIONS:
             raise ValueError(f"unknown lesion {self.lesion!r}; expected one of {LESIONS}")
+        if self.beta_clean_bwd is not None and self.beta_clean_bwd <= 0:
+            raise ValueError(f"beta_clean_bwd must be > 0 or None, got {self.beta_clean_bwd}")
         if self.noise_sigma < 0 or self.activity_cost < 0:
             raise ValueError("noise_sigma and activity_cost must be >= 0")
 
