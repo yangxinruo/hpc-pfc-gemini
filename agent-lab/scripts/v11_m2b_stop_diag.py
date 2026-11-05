@@ -1,7 +1,8 @@
 """M2b diagnostic: when does a trained PFC stop walking? No training; reads checkpoints.
 
 A1 and A3 both start the query phase with cue BEGIN + jump and then walk +x; they differ only in when to stop
-(A1 when x_rec reads END, A3 after k moves). Per episode, with PFC's own choices: the +x moves, the stop margin
+(A1 when x_rec reads END, A3 after k moves). Per episode, with PFC's own choices: the +x moves until PFC first
+stops and in all, the stop margin
 logit(stay) - logit(+x) at each query step (PFC walks while it is < 0), and for A3 whether the answer is the item
 of the slot PFC stopped on (hpcpfc_lab/tasks/stop_diag.py).
 
@@ -61,11 +62,11 @@ def load_run(d: Path):
 
 
 def summary(rule: str, L: int, k, s: dict) -> dict:
-    moves = s["moves"]
-    vals, counts = np.unique(moves, return_counts=True)
+    moves, first = s["moves"], s["first_stop"]
     out = {"rule": rule, "L": L, "k": k, "n": int(len(moves)), "acc": float(s["correct"].mean()),
-           "jump_to_begin_first": float(s["jump_to_begin_first"].mean()), "moves": moves.tolist(),
-           "moves_median": float(np.median(moves)), "moves_mode": int(vals[counts.argmax()]),
+           "jump_to_begin_first": float(s["jump_to_begin_first"].mean()),
+           "first_stop": first.tolist(), "first_stop_median": float(np.median(first)),
+           "moves": moves.tolist(), "moves_median": float(np.median(moves)),
            "margin_median": np.median(s["margin"], axis=1).tolist()}
     if rule == "A3":
         out["answer_is_end_slot"] = float(np.mean(s["answer_slot"] == s["end_slot"]))
@@ -85,8 +86,9 @@ def a1_part(d: Path, lengths, n: int) -> list[dict]:
         for L in lengths:
             b, mb = episodes(model, sp, tp, "A1", L, n, seed)
             rows.append({**base, **summary("A1", L, None, walk_stats(model, pfc, b, mb, seed))})
-        print(f"  {d.name} {ck_path.name}: step {step}, trained L <= {base['trained_L']}; A1 moves median "
-              + ", ".join(f"L{r['L']} {r['moves_median']:.0f} (acc {r['acc']:.2f})" for r in rows[-len(lengths):]),
+        print(f"  {d.name} {ck_path.name}: step {step}, trained L <= {base['trained_L']}; A1 first stop median "
+              + ", ".join(f"L{r['L']} {r['first_stop_median']:.0f} (acc {r['acc']:.2f})"
+                          for r in rows[-len(lengths):]),
               flush=True)
     return rows
 
@@ -100,21 +102,25 @@ def a3_part(d: Path, L: int, n: int) -> list[dict]:
     for k in range(1, L + 1):
         b, mb = episodes(model, sp, tp, "A3", L, n, seed, k=k)
         rows.append({**base, **summary("A3", L, k, walk_stats(model, pfc, b, mb, seed))})
-    print(f"  {d.name}: A3 L {L} moves median by k: " + " ".join(f"{r['k']}:{r['moves_median']:.0f}" for r in rows),
+    print(f"  {d.name}: A3 L {L} first stop median by k: "
+          + " ".join(f"{r['k']}:{r['first_stop_median']:.0f}" for r in rows),
           flush=True)
     return rows
 
 
 def report(a1: list[dict], a3: list[dict]) -> list[str]:
-    out = ["A1: +x moves before stopping (median, range) and episode accuracy; needed = L + 1"]
+    out = ["A1: +x moves until the first stop (median, range), +x moves in all (median), episode accuracy; "
+           "needed = L + 1"]
     for r in a1:
         out.append(f"  {r['run']:>44} {r['checkpoint']:>26} step {r['step']:>5} trained L <= {r['trained_L']:>2}"
-                   f"  L {r['L']:>2}: moves {r['moves_median']:>4.0f} ({min(r['moves'])}-{max(r['moves'])}),"
+                   f"  L {r['L']:>2}: first stop {r['first_stop_median']:>4.0f} ({min(r['first_stop'])}-"
+                   f"{max(r['first_stop'])}), in all {r['moves_median']:>4.0f},"
                    f" acc {r['acc']:.2f}")
-    out.append("A3 (final.pt): +x moves before stopping (median) by k; correct = k")
+    out.append("A3 (final.pt): +x moves until the first stop (median) by k; correct = k")
     for run in dict.fromkeys(r["run"] for r in a3):
         rs = [r for r in a3 if r["run"] == run]
-        out.append(f"  {run:>44} L {rs[0]['L']}: " + " ".join(f"{r['k']}:{r['moves_median']:.0f}" for r in rs))
+        out.append(f"  {run:>44} L {rs[0]['L']}: " + " ".join(f"{r['k']}:{r['first_stop_median']:.0f}" for r in rs))
+        out.append(f"  {'':>44} in all: " + " ".join(f"{r['k']}:{r['moves_median']:.0f}" for r in rs))
         out.append(f"  {'':>44} acc: " + " ".join(f"{r['k']}:{r['acc']:.2f}" for r in rs))
         out.append(f"  {'':>44} answer = slot PFC stopped on: "
                    + " ".join(f"{r['k']}:{r['answer_is_end_slot']:.2f}" for r in rs))

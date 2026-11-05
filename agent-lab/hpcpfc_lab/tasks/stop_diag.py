@@ -5,7 +5,9 @@ A1 and A3 both start the query phase with cue BEGIN + jump and then walk +x; the
 records, per episode:
 
     moves        +x commands executed in the query phase
-    margin       logit(stay) - logit(+x) of the command at each query step (the controller walks while it is < 0)
+    first_stop   +x commands from query step 1 on until the first other command: where the controller first stops
+                 (it can walk on later; then moves > first_stop and the replay is out of step from first_stop on)
+    margin      logit(stay) - logit(+x) of the command at each query step (the controller walks while it is < 0)
     end_slot     the sequence slot after the second-to-last step, read by the last answer (-1: off the sequence)
     answer_slot  the slot of the item answered at the last step (-1: not in the sequence)
 
@@ -44,7 +46,9 @@ def walk_stats(model, pfc, b, mb, noise_seed: int = 0) -> dict:
     slots = query_slots(b, ro)
     scored = mb.target >= 0
     last = ro.pred[b.T - 1]
-    return {"moves": (cmd == PLUS_X).sum(axis=0),
+    walking = cmd[1:] == PLUS_X
+    first_stop = np.where(walking.all(axis=0), walking.shape[0], walking.argmin(axis=0))
+    return {"moves": (cmd == PLUS_X).sum(axis=0), "first_stop": first_stop,
             "margin": (ro.cmd_logits[q0:, :, STAY] - ro.cmd_logits[q0:, :, PLUS_X]).cpu().numpy(),
             "correct": ((ro.pred == mb.target) | ~scored).all(axis=0),
             "jump_to_begin_first": (cmd[0] == JUMP) & (slots[0] == 0),

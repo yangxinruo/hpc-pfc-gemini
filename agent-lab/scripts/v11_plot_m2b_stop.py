@@ -4,7 +4,7 @@
                                margin by query step while only L <= 4 is trained and as longer L enter training,
                                where PFC stops, and the run's periodic A1 / A3 accuracy
     a3_stop_by_k.png           A3 at L = 24 from final checkpoints: the stop margin by k (first run) and the moves
-                               before stopping vs k (every run)
+                               until the first stop vs k (every run)
     a1_controls.png            A1 at L = 16 and 24 over training, the timeline run vs --controls (periodic
                                evaluation), and the controls' stop margin at their final checkpoint
 
@@ -72,7 +72,7 @@ def plot_a1_timeline(a1, timeline, out: Path):
     ax = axes[2]
     jitter = np.random.default_rng(0)
     for r in rows:
-        mv = np.asarray(r["moves"])
+        mv = np.asarray(r["first_stop"])
         ax.scatter(r["step"] + jitter.uniform(-60, 60, len(mv)), mv, s=9, color=SERIES[0], alpha=0.35, lw=0)
         ax.plot([r["step"]], [np.median(mv)], marker="o", ms=7, color=SERIES[0], mec=SURFACE, mew=1.5, zorder=3)
     levels = timeline["config"]["curriculum"]["levels"]
@@ -83,7 +83,7 @@ def plot_a1_timeline(a1, timeline, out: Path):
             label="moves needed at the longest trained L")
     ax.axhline(L_A1 + 1, color=MUTED, lw=1, ls="--", label=f"moves needed at L = {L_A1}")
     ax.set_ylim(0, L_A1 + 3)
-    style(ax, "training step", f"+x moves before stopping (A1, L = {L_A1})",
+    style(ax, "training step", f"+x moves until the first stop (A1, L = {L_A1})",
           "where PFC stops (dots: episodes; circle: median)")
     _legend(ax, loc="lower right")
     ax = axes[3]
@@ -135,18 +135,18 @@ def plot_a3(a3, out: Path, show=(2, 5, 8, 10, 12, 14, 18)):
         v = variant[run]
         lab = None if v in seen else f"{v} ({count[v]} seeds)"
         seen.add(v)
-        ax.plot([r["k"] for r in rs], [r["moves_median"] for r in rs], color=SERIES[v == "resample_items"],
+        ax.plot([r["k"] for r in rs], [r["first_stop_median"] for r in rs], color=SERIES[v == "resample_items"],
                 lw=1.4, marker="o", ms=3.5, alpha=0.85, label=lab)
     ax.plot([0, L], [0, L], color=MUTED, lw=1, ls=":", label="moves = k (correct)")
     ax.axvspan(0.5, 8.5, color=GRID, alpha=0.6, lw=0)
     ax.text(4.5, L + 2, "trained k", ha="center", fontsize=8.5, color=TEXT_2)
     ax.axhline(L + 1, color=MUTED, lw=1, ls="--")
     ax.text(L, L + 1.4, "END (slot L + 1)", ha="right", fontsize=8.5, color=TEXT_2)
-    t_max = max(max(r["moves"]) for r in a3)
+    t_max = max(max(r["first_stop"]) for r in a3)
     ax.text(L, t_max + 0.6, f"{t_max} = walks on every remaining step (never stops)", ha="right", fontsize=8.5,
             color=TEXT_2, va="bottom")
     ax.set_ylim(0, t_max + 3)
-    style(ax, "k", "+x moves before stopping (median)", f"A3, L = {L}: moves vs k, final checkpoints")
+    style(ax, "k", "+x moves until the first stop (median)", f"A3, L = {L}: moves vs k, final checkpoints")
     _legend(ax, loc="lower right")
     fig.tight_layout()
     fig.savefig(out / "a3_stop_by_k.png", dpi=140)

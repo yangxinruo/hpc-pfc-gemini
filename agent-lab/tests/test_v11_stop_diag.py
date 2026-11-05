@@ -30,7 +30,7 @@ def _group(model, rule, L, k=None, n=8):
 def test_a1_oracle_walks_to_end(model, L):
     b, mb, pfc = _group(model, "A1", L)
     s = walk_stats(model, pfc, b, mb)
-    assert (s["moves"] == L + 1).all() and s["jump_to_begin_first"].all()
+    assert (s["moves"] == L + 1).all() and (s["first_stop"] == L + 1).all() and s["jump_to_begin_first"].all()
     assert s["correct"].mean() >= 7 / 8
     # oracle logits are one-hot: margin -1 while walking (query steps 1 .. L + 1), +1 once it stays
     assert (s["margin"][1:L + 2] < 0).all() and (s["margin"][L + 2:] > 0).all()
@@ -40,7 +40,7 @@ def test_a1_oracle_walks_to_end(model, L):
 def test_a3_oracle_stops_after_k(model, k):
     b, mb, pfc = _group(model, "A3", 6, k=k)
     s = walk_stats(model, pfc, b, mb)
-    assert (s["moves"] == k).all()
+    assert (s["moves"] == k).all() and (s["first_stop"] == k).all()
     assert (s["end_slot"] == k).all()
     assert np.mean(s["answer_slot"] == s["end_slot"]) >= 7 / 8
 
