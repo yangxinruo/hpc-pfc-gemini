@@ -15,9 +15,10 @@ taken during a dip, e.g. one of the whole-model collapses seen in M2b), and stil
 
 A single level (M2c: every length from the start) needs no widening: the curriculum is then only the stop rule.
 
-fail_check (M2e, agreed with the user 2026-11-05 before training): {"rule", "step", "below"}. At the first evaluation
-at or after `step`, if `rule`'s training-split accuracy averaged over the current level's lengths is below `below`,
-training stops ("failed") so that the fallback can be discussed; the check runs once.
+fail_check (M2e, agreed with the user 2026-11-05): conditions {"rule", "step", "below", optional "lengths"} (one dict
+or a list). At the first evaluation at or after its `step`, a condition averages `rule`'s training-split accuracy over
+the current level's lengths (only those in `lengths`, if given); below `below`, training stops ("failed") so that the
+fallback can be discussed. Each condition is checked once.
 """
 
 from __future__ import annotations
@@ -33,15 +34,21 @@ class CurriculumParams:
     consolidate_steps: int = 3000
     max_steps: int = 40000
     require_pass_at_stop: bool = False
-    fail_check: dict | None = None
+    fail_check: tuple | None = None     # conditions; a single dict is accepted
+
+    def __post_init__(self):
+        fc = self.fail_check
+        if isinstance(fc, dict):
+            fc = (fc,)
+        if fc is not None:
+            fc = tuple({k: v for k, v in c.items() if not k.startswith("_")} for c in fc)
+        object.__setattr__(self, "fail_check", fc)
 
     @classmethod
     def from_dict(cls, d: dict) -> CurriculumParams:
         kw = {k: v for k, v in d.items() if not k.startswith("_")}
         if "levels" in kw:
             kw["levels"] = tuple(tuple(int(L) for L in lv) for lv in kw["levels"])
-        if kw.get("fail_check") is not None:
-            kw["fail_check"] = {k: v for k, v in kw["fail_check"].items() if not k.startswith("_")}
         return cls(**kw)
 
     def lengths(self, level: int) -> tuple:
@@ -60,8 +67,8 @@ class CurriculumState:
     passed_last_at: int | None = None    # step at which the last level passed `patience` times in a row
     events: list = field(default_factory=list)   # {"step", "event", "level", "lengths"}
     last_pass: bool | None = None        # whether the latest evaluation passed (None before the first)
-    fail_checked: bool = False           # fail_check has run
-    failed: bool = False                 # fail_check found the rule below its threshold
+    fail_checked: list = field(default_factory=list)   # indices of the fail_check conditions already checked
+    failed: bool = False                 # a fail_check condition found its rule below the threshold
 
     def to_dict(self) -> dict:
         return {"level": self.level, "streak": self.streak, "passed_last_at": self.passed_last_at,
@@ -71,14 +78,21 @@ class CurriculumState:
     @classmethod
     def from_dict(cls, d: dict) -> CurriculumState:
         return cls(level=int(d["level"]), streak=int(d["streak"]), passed_last_at=d["passed_last_at"],
-                   events=list(d["events"]), last_pass=d.get("last_pass"), fail_checked=d.get("fail_checked", False),
+                   events=list(d["events"]), last_pass=d.get("last_pass"), fail_checked=_checked(d.get("fail_checked")),
                    failed=d.get("failed", False))
+
+
+def _checked(v) -> list:
+    """fail_checked of a saved state: a list of condition indices (a bool from before the list form: condition 0)."""
+    if isinstance(v, bool):
+        return [0] if v else []
+    return list(v or [])
 
 
 def check(prm: CurriculumParams, st: CurriculumState, step: int, acc: dict, rules) -> dict:
     """Update st with one evaluation. acc maps (rule, L) -> episode accuracy on the training split; it must cover
     every (rule, L) of the current level. Returns {"pass", "min_acc", "event"} (event: "widen", "last_passed",
-    "failed" or None; with fail_check also "fail_mean", the checked rule's mean, at the check)."""
+    "failed" or None; at a fail_check also "fail_checks": [{"rule", "lengths", "mean", "below", "failed"}])."""
     need = [(r, L) for r in rules for L in prm.lengths(st.level)]
     missing = [c for c in need if c not in acc]
     if missing:
@@ -100,16 +114,21 @@ def check(prm: CurriculumParams, st: CurriculumState, step: int, acc: dict, rule
         st.events.append({"step": int(step), "event": event, "level": st.level,
                           "lengths": list(prm.lengths(st.level))})
     out = {"pass": ok, "min_acc": float(min_acc), "event": event}
-    fc = prm.fail_check
-    if fc is not None and not st.fail_checked and step >= int(fc["step"]):
-        st.fail_checked = True
-        mean = float(sum(acc[(fc["rule"], L)] for L in prm.lengths(st.level)) / len(prm.lengths(st.level)))
-        out["fail_mean"] = mean
-        if mean < float(fc["below"]):
+    for i, fc in enumerate(prm.fail_check or ()):
+        if i in st.fail_checked or step < int(fc["step"]):
+            continue
+        st.fail_checked.append(i)
+        Ls = [L for L in prm.lengths(st.level) if fc.get("lengths") is None or L in fc["lengths"]]
+        mean = float(sum(acc[(fc["rule"], L)] for L in Ls) / len(Ls))
+        bad = mean < float(fc["below"])
+        out.setdefault("fail_checks", []).append({"rule": fc["rule"], "lengths": Ls, "mean": mean,
+                                                  "below": float(fc["below"]), "failed": bad})
+        if bad:
             st.failed = True
             out["event"] = "failed"
             st.events.append({"step": int(step), "event": "failed", "level": st.level,
-                              "lengths": list(prm.lengths(st.level)), "rule": fc["rule"], "mean": mean})
+                              "lengths": list(prm.lengths(st.level)), "rule": fc["rule"], "checked_lengths": Ls,
+                              "mean": mean})
     return out
 
 

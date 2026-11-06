@@ -199,16 +199,32 @@ def test_trajectory_stats_on_the_oracles(model, strategy):
 def test_fail_check_runs_once_at_its_step():
     cp = CurriculumParams(levels=((2, 4),), criterion=0.9, patience=3, consolidate_steps=10, max_steps=100,
                           fail_check={"rule": "A4", "step": 4, "below": 0.7})
-    acc = lambda a4: {("A1", 2): 1.0, ("A1", 4): 1.0, ("A4", 2): a4, ("A4", 4): a4}
+    assert cp.fail_check == ({"rule": "A4", "step": 4, "below": 0.7},)
+    acc = lambda a4, a4_long=None: {("A1", 2): 1.0, ("A1", 4): 1.0, ("A4", 2): a4,
+                                    ("A4", 4): a4 if a4_long is None else a4_long}
     st = CurriculumState()
-    assert "fail_mean" not in check(cp, st, 2, acc(0.5), ("A1", "A4")) and done(cp, st, 2) is None
+    assert "fail_checks" not in check(cp, st, 2, acc(0.5), ("A1", "A4")) and done(cp, st, 2) is None
     out = check(cp, st, 4, acc(0.6), ("A1", "A4"))
-    assert out["event"] == "failed" and out["fail_mean"] == pytest.approx(0.6) and done(cp, st, 4) == "failed"
+    assert out["event"] == "failed" and out["fail_checks"][0]["mean"] == pytest.approx(0.6)
+    assert done(cp, st, 4) == "failed"
     st = CurriculumState()
     out = check(cp, st, 4, acc(0.8), ("A1", "A4"))
-    assert out["event"] is None and st.fail_checked and not st.failed and done(cp, st, 4) is None
-    assert "fail_mean" not in check(cp, st, 6, acc(0.1), ("A1", "A4")) and done(cp, st, 6) is None
+    assert out["event"] is None and st.fail_checked == [0] and not st.failed and done(cp, st, 4) is None
+    assert "fail_checks" not in check(cp, st, 6, acc(0.1), ("A1", "A4")) and done(cp, st, 6) is None
     assert CurriculumState.from_dict(st.to_dict()) == st
+    assert CurriculumState.from_dict({**st.to_dict(), "fail_checked": True}).fail_checked == [0]   # old bool form
+
+
+def test_fail_check_on_long_lengths_only():
+    """user 2026-11-05: at the check, A4's mean over L >= 8 must also reach the threshold."""
+    cp = CurriculumParams(levels=((2, 4),), criterion=0.9, patience=3, consolidate_steps=10, max_steps=100,
+                          fail_check=[{"rule": "A4", "step": 4, "below": 0.7},
+                                      {"rule": "A4", "step": 4, "below": 0.7, "lengths": [4]}])
+    acc = {("A1", 2): 1.0, ("A1", 4): 1.0, ("A4", 2): 1.0, ("A4", 4): 0.6}    # mean 0.8, long L 0.6
+    st = CurriculumState()
+    out = check(cp, st, 4, acc, ("A1", "A4"))
+    assert [(c["lengths"], c["failed"]) for c in out["fail_checks"]] == [([2, 4], False), ([4], True)]
+    assert out["event"] == "failed" and done(cp, st, 4) == "failed" and st.fail_checked == [0, 1]
 
 
 # --- a REINFORCE run: init with the optimizer state, resume ------------------------------------------------------

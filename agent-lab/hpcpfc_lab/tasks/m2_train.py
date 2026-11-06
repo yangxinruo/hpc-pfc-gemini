@@ -419,10 +419,9 @@ def train(model, pfc, sp: SeqParams, tp: TrainParams, cp: CurriculumParams, ep: 
                 log(f"curriculum: level {cstate.level}, lengths {cp.lengths(cstate.level)}")
             elif chk["event"] == "last_passed":
                 log(f"curriculum: last level passed at step {step}; stop at step {step + cp.consolidate_steps}")
-            if "fail_mean" in chk:
-                fc = cp.fail_check
-                log(f"fail check at step {step}: {fc['rule']} training-split mean {chk['fail_mean']:.3f} "
-                    f"({'below' if cstate.failed else 'not below'} {fc['below']})")
+            for fc in chk.get("fail_checks", []):
+                log(f"fail check at step {step}: {fc['rule']} training-split mean over L {fc['lengths']} "
+                    f"{fc['mean']:.3f} ({'below' if fc['failed'] else 'not below'} {fc['below']})")
         stop = cur.done(cp, cstate, step)
         if stop is not None:
             break

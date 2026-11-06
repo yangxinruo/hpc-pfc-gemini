@@ -109,7 +109,7 @@
     "lr_warmup": 500
   },
   "curriculum": {
-    "_doc": "CurriculumParams (tasks/curriculum.py): a single level with every L <= 16 for every rule (user 2026-11-05). 'Stable': every (rule, L) >= criterion on the training split at `patience` evaluations in a row, then consolidate_steps more steps; require_pass_at_stop: the stop also waits for an evaluation that passes (agent 2026-11-05: M2b saw whole-model collapses with loss spikes); max_steps caps it. Every rule including A4 has to pass (user 2026-11-05: criterion 0.9 as for the other rules). fail_check (user 2026-11-05): at step 10000, if A4's training-split accuracy averaged over L is below 0.7, stop and discuss the fallback (the comparison oracle supervising A4, then removed)",
+    "_doc": "CurriculumParams (tasks/curriculum.py): a single level with every L <= 16 for every rule (user 2026-11-05). 'Stable': every (rule, L) >= criterion on the training split at `patience` evaluations in a row, then consolidate_steps more steps; require_pass_at_stop: the stop also waits for an evaluation that passes (agent 2026-11-05: M2b saw whole-model collapses with loss spikes); max_steps caps it. Every rule including A4 has to pass (user 2026-11-05: criterion 0.9 as for the other rules). fail_check (user 2026-11-05): at step 10000, if A4's training-split accuracy averaged over L is below 0.7, or averaged over L 8, 12, 16 is below 0.7 (added at step 3000 of the first runs: L 2-4 pass from PFC's own memory), stop and discuss the fallback (the comparison oracle supervising A4, then removed)",
     "levels": [
       [
         2,
@@ -126,11 +126,23 @@
     "consolidate_steps": 3000,
     "max_steps": 40000,
     "require_pass_at_stop": true,
-    "fail_check": {
-      "rule": "A4",
-      "step": 10000,
-      "below": 0.7
-    }
+    "fail_check": [
+      {
+        "rule": "A4",
+        "step": 10000,
+        "below": 0.7
+      },
+      {
+        "rule": "A4",
+        "step": 10000,
+        "below": 0.7,
+        "lengths": [
+          8,
+          12,
+          16
+        ]
+      }
+    ]
   },
   "eval": {
     "_doc": "EvalParams (tasks/m2_train.py): every `every` steps, n episodes per (rule, L, split) spread over D; final: final_n per (rule, L, D, split). k: 'train' = k <= k_max, 'extrap' = k in (k_max, L] (A3, L > k_max); embeddings: 'episode' = fresh object embeddings per episode, 'fixed' = the model's E (rows 80-99 for the test objects). A4 rows also record what PFC does (tasks/reinforce.py trajectory_stats)",
