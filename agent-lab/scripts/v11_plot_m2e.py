@@ -26,19 +26,24 @@ import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt  # noqa: E402
 import numpy as np  # noqa: E402
-from matplotlib.ticker import FormatStrFormatter, NullFormatter  # noqa: E402
+from matplotlib.ticker import FormatStrFormatter, LogLocator, NullFormatter  # noqa: E402
 
 from scripts.v11_plot_m2b import (MARKERS, MUTED, RAMP4, RESAMPLE_LABEL, SERIES, SPLIT_LABEL, SURFACE,  # noqa: E402
-                                  TEXT_2, _legend, acc_table, load_run, rolling, style)
+                                  TEXT_2, acc_table, load_run, rolling, style)
 from hpcpfc_lab.paths import runs_root  # noqa: E402
 
 RULES = ("A4", "A1", "A2", "A3", "A5")
 OLD_RULES = ("A1", "A2", "A3", "A5")
 RULE_TITLE = {"A1": "A1 forward replay", "A2": "A2 item after X", "A3": "A3 k-th item", "A4": "A4 X or Y first",
               "A5": "A5 backward replay"}
-STRATEGIES = ("compare", "scan_x", "scan_y", "scan_begin", "other")
+STRATEGIES = ("compare", "scan_x", "scan_y", "scan_begin", "other")       # tasks.reinforce.STRATEGIES
+# per-episode records (final evaluation) also split "other" into episodes without any jump and the rest
+DETAIL = ("compare", "scan_x", "scan_y", "scan_begin", "no_jump", "other")
+DETAIL_COLOR = SERIES[:5] + [MUTED]        # "other" in the muted neutral
+DETAIL_MARKER = MARKERS[:5] + ["P"]
 STRATEGY_LABEL = {"compare": "compare (jump to X and to Y)", "scan_x": "scan from X (+x)",
-                  "scan_y": "scan from Y (+x)", "scan_begin": "scan from BEGIN (+x)", "other": "other"}
+                  "scan_y": "scan from Y (+x)", "scan_begin": "scan from BEGIN (+x)",
+                  "no_jump": "no jump (PFC's own memory)", "other": "other"}
 SPLIT_LABEL.update(RESAMPLE_LABEL)
 FINAL_SPLITS = ("train", "test_region", "test_items", "test_both")
 
@@ -56,6 +61,10 @@ def source_final(run) -> dict | None:
     return None
 
 
+def _legend(ax, fontsize=8.5, **kw):
+    ax.legend(frameon=False, fontsize=fontsize, labelcolor=TEXT_2, **kw)
+
+
 def stop_info(run) -> tuple:
     """(step at which the criterion first held `patience` times in a row or None, steps trained, stop reason)."""
     passed = next((ev["step"] for ev in run["evals"] if (ev.get("curriculum") or {}).get("event") == "last_passed"),
@@ -66,6 +75,7 @@ def stop_info(run) -> tuple:
 
 def _log_y(ax):
     ax.set_yscale("log")
+    ax.yaxis.set_major_locator(LogLocator(base=10, subs=(1.0, 2.0, 5.0)))
     ax.yaxis.set_major_formatter(FormatStrFormatter("%g"))
     ax.yaxis.set_minor_formatter(NullFormatter())
 
@@ -82,8 +92,7 @@ def plot_training(runs, out: Path, window: int):
     ax.axhline(0.5, color=MUTED, lw=1, ls=":", label="chance")
     ax.axhline(0.9, color=MUTED, lw=1, ls="--")
     ax.set_ylim(-0.02, 1.02)
-    style(ax, "training step", "reward (answer right)",
-          f"A4 reward in training batches, sampled choices (rolling {window}; star: criterion held)")
+    style(ax, "training step", "reward (answer right)", f"A4 reward, sampled (rolling {window}; star: criterion)")
     _legend(ax, loc="lower right")
     ax = axes[0, 1]
     for j, run in enumerate(runs):
@@ -91,7 +100,7 @@ def plot_training(runs, out: Path, window: int):
             x, y = rolling(run["history"][key], window)
             ax.plot(x, y, color=SERIES[j], lw=1.4, ls=ls,
                     label=f"seed {run['seed']} {'command' if key == 'entropy_cmd' else 'cue (where it matters)'}")
-    style(ax, "training step", "entropy (nats, mean over query steps)", "A4: entropy of PFC's choices")
+    style(ax, "training step", "entropy (nats, mean over query steps)", "A4 entropy of PFC's choices")
     _legend(ax, ncol=2, fontsize=7.5)
     ax = axes[0, 2]
     for j, run in enumerate(runs):
@@ -223,7 +232,12 @@ def _a4_episodes(finals, split, L=None) -> dict:
                 out[k] += r[k]
             for k in ("last_active", "n_jumps", "strategy"):
                 out[k] += r["traj"][k]
-    return {k: np.asarray(v) for k, v in out.items()}
+    e = {k: np.asarray(v) for k, v in out.items()}
+    if len(e["strategy"]):          # index into DETAIL: "other" without any jump becomes "no_jump"
+        name = np.asarray(STRATEGIES)[e["strategy"]]
+        name = np.where((name == "other") & (e["n_jumps"] == 0), "no_jump", name)
+        e["strategy"] = np.array([DETAIL.index(n) for n in name])
+    return e
 
 
 def plot_final(runs, out: Path):
@@ -248,12 +262,12 @@ def plot_final(runs, out: Path):
 
     ax = axes[0, 1]
     for si, split in enumerate(("train", "test_region")):
-        for k, s in enumerate(STRATEGIES):
+        for k, s in enumerate(DETAIL):
             fr = []
             for L in lengths:
                 e = _a4_episodes(finals, split, L)
                 fr.append(np.mean(e["strategy"] == k) if len(e["strategy"]) else np.nan)
-            ax.plot(lengths, fr, color=SERIES[k], lw=1.6, ls="-" if si == 0 else "--", marker=MARKERS[k], ms=4,
+            ax.plot(lengths, fr, color=DETAIL_COLOR[k], lw=1.6, ls="-" if si == 0 else "--", marker=DETAIL_MARKER[k], ms=4,
                     label=f"{STRATEGY_LABEL[s]}" if si == 0 else None)
     ax.set_xscale("log", base=2)
     ax.set_xticks(lengths, [str(L) for L in lengths])
@@ -277,18 +291,20 @@ def plot_final(runs, out: Path):
     _legend(ax, fontsize=7.5)
 
     ax = axes[1, 0]
-    e = _a4_episodes(finals, "train")
+    e = _a4_episodes(finals, "train", 16)
     if len(e["L"]):
         d = e["y_slot"] - e["x_slot"]
         ds = np.arange(d.min(), d.max() + 1)
-        for k, s in enumerate(STRATEGIES):
+        for k, s in enumerate(DETAIL):
             m = e["strategy"] == k
             if m.sum() < 20:
                 continue
             xs = [x for x in ds if (m & (d == x)).sum() >= 5]
-            ax.plot(xs, [e["last_active"][m & (d == x)].mean() for x in xs], color=SERIES[k], lw=1.4,
-                    marker=MARKERS[k], ms=3, label=f"{STRATEGY_LABEL[s]} ({m.mean():.2f})")
-    style(ax, "slot of Y - slot of X", "query steps PFC uses", "A4 steps vs the order distance (training region, all L)")
+            ax.plot(xs, [e["last_active"][m & (d == x)].mean() for x in xs], color=DETAIL_COLOR[k], lw=1.4,
+                    marker=DETAIL_MARKER[k], ms=3, label=f"{STRATEGY_LABEL[s]} ({m.mean():.2f})")
+    ax.axvline(0, color=MUTED, lw=1)
+    style(ax, "slot of Y - slot of X  (> 0: X first)", "query steps PFC uses",
+          "A4 steps vs the order distance (training region, L = 16)")
     _legend(ax, fontsize=7.5)
 
     ax = axes[1, 1]
@@ -297,14 +313,14 @@ def plot_final(runs, out: Path):
         if not len(e["L"]):
             continue
         accs = [e["ok"][e["strategy"] == k].mean() if (e["strategy"] == k).sum() >= 20 else np.nan
-                for k in range(len(STRATEGIES))]
-        x = np.arange(len(STRATEGIES)) + (si - 0.5) * 0.36
+                for k in range(len(DETAIL))]
+        x = np.arange(len(DETAIL)) + (si - 0.5) * 0.36
         ax.bar(x, accs, width=0.34, color=SERIES[si], label=SPLIT_LABEL[split])
-    ax.set_xticks(np.arange(len(STRATEGIES)), list(STRATEGIES), fontsize=8)
+    ax.set_xticks(np.arange(len(DETAIL)), [d.replace('_', ' ') for d in DETAIL], fontsize=8)
     ax.axhline(0.5, color=MUTED, lw=1, ls=":")
     ax.set_ylim(0, 1.02)
     style(ax, "strategy", "accuracy", "A4 accuracy by strategy (>= 20 episodes; all L)")
-    _legend(ax, loc="lower right", fontsize=7.5)
+    _legend(ax, loc="upper left", fontsize=7.5)
 
     ax = axes[1, 2]
     for ri, rule in enumerate(OLD_RULES):
@@ -357,7 +373,7 @@ def report(runs, out: Path):
             if not len(e["L"]):
                 continue
             parts = []
-            for k, s in enumerate(STRATEGIES):
+            for k, s in enumerate(DETAIL):
                 m = e["strategy"] == k
                 if m.any():
                     parts.append(f"{s} {m.mean():.3f} (acc {e['ok'][m].mean():.3f}, steps {e['last_active'][m].mean():.1f})")
