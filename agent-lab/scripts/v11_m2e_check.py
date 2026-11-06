@@ -18,6 +18,8 @@ with the baseline are unit tests (tests/test_v11_reinforce.py).
 
 Run from agent-lab/:
     .venv/bin/python -m scripts.v11_m2e_check --config configs/v11/m2e_train.json --seeds 0 1 2
+    .venv/bin/python -m scripts.v11_m2e_check --config configs/v11/m2e_train.json --seeds 0 --skip a   # elsewhere
+(check a compares with M2c's own run bit for bit, so it only holds on the machine type M2c ran on.)
 
 Writes $HPC_PFC_RUNS/lab/<stamp>_v11_m2e_check/ with run_meta.json, report.txt and results.json.
 """
@@ -239,6 +241,7 @@ def main():
     ap.add_argument("--start-n", type=int, default=12, help="A4 episodes per (L, D) for check c")
     ap.add_argument("--ceiling-n", type=int, default=100, help="episodes per (strategy, region, L) for check d")
     ap.add_argument("--timing-steps", type=int, default=5, help="0: skip check e")
+    ap.add_argument("--skip", nargs="*", default=[], choices=list("abcde"), help="checks to skip")
     args = ap.parse_args()
     torch.set_num_threads(args.threads)
     raw = json.loads(Path(args.config).read_text())
@@ -254,42 +257,47 @@ def main():
 
     ok = True
     for seed in seeds:
-        r = {}
-        r["a"] = check_rerun(raw, seed, args.rerun_steps, run_dir / f"rerun_s{seed}")
-        a_ok = not r["a"]["history_differ"] and not r["a"]["eval_differ"]
-        say(f"seed {seed} a  M2c repeats ({r['a']['m2c_run']}): first {r['a']['steps']} steps, "
-            f"{len(r['a']['history_keys'])} history keys, differ {r['a']['history_differ']}; step-0 evaluation "
-            f"{r['a']['eval_rows']} rows, differ {r['a']['eval_differ']} ({r['a']['seconds']:.0f} s): "
-            f"{'pass' if a_ok else 'FAIL'}")
-        r["b"] = b = check_cut(raw, seed)
-        b_ok = (b["same_forward"] and b["a4_cmd_grad_max_cut"] == 0 and b["a4_cue_grad_max_cut"] == 0
-                and b["a4_cmd_grad_max_uncut"] > 0 and b["other_cmd_grad_max_diff"] <= 1e-14 * max(1.0, b["other_cmd_grad_max"])
-                and b["other_cue_grad_max_diff"] <= 1e-14 * max(1.0, b["other_cmd_grad_max"])
-                and b["a4_answer_to_W_cmd_cut"] == 0)
-        say(f"seed {seed} b  cut ({b['a4_rows']} A4 rows of {b['B']}): same forward {b['same_forward']}; A4 "
-            f"|d answer / d logits| max cut {b['a4_cmd_grad_max_cut']:.3g} / {b['a4_cue_grad_max_cut']:.3g} (cmd / cue), "
-            f"uncut {b['a4_cmd_grad_max_uncut']:.3g} / {b['a4_cue_grad_max_uncut']:.3g}; other rows max diff "
-            f"{b['other_cmd_grad_max_diff']:.3g} / {b['other_cue_grad_max_diff']:.3g} (max {b['other_cmd_grad_max']:.3g}); "
-            f"|A4 answer -> W_cmd| uncut {b['a4_answer_to_W_cmd_uncut']:.3g}, cut {b['a4_answer_to_W_cmd_cut']:.3g}: "
-            f"{'pass' if b_ok else 'FAIL'}")
-        r["c"] = c = check_start(raw, seed, args.start_n)
-        for mode in ("greedy", "sampled"):
-            m = c[mode]
-            st = m["trajectory"]["strategy"]
-            say(f"seed {seed} c  A4 start, {mode} ({c['n']} episodes): reward {m['reward']:.3f} "
-                f"(by L {', '.join(f'{L}: {v:.2f}' for L, v in sorted(m['reward_by_L'].items()))}); "
-                f"top cmd p q10/q25/q50 {', '.join(f'{x:.3f}' for x in m['cmd_top_p_quantiles'])}, top cue p "
-                f"{', '.join(f'{x:.3f}' for x in m['cue_top_p_quantiles'])}; off argmax cmd {m['cmd_off_argmax']:.3f} "
-                f"cue {m['cue_off_argmax']:.3f}, episodes with one {m['episodes_with_a_deviation']:.2f}; "
-                f"jumps {m['trajectory']['mean_n_jumps']:.2f}, steps used {m['trajectory']['mean_last_active']:.1f}; "
-                f"strategies {', '.join(f'{s} {st[s]:.2f}' for s in STRATEGIES)}")
-        r["d"] = d = check_ceiling(raw, seed, args.ceiling_n)
-        for strategy in ("compare", "scan"):
-            for region in ("train", "test"):
-                accs = [d[k]["acc"] for k in d if k.startswith(f"{strategy} {region} ")]
-                say(f"seed {seed} d  ceiling {strategy} {region}: min acc over L {min(accs):.3f} "
-                    f"({', '.join(f'{d[k]['acc']:.2f}' for k in d if k.startswith(f'{strategy} {region} '))})")
-        if args.timing_steps > 0:
+        r, a_ok, b_ok = {}, True, True
+        if "a" not in args.skip:
+            r["a"] = check_rerun(raw, seed, args.rerun_steps, run_dir / f"rerun_s{seed}")
+            a_ok = not r["a"]["history_differ"] and not r["a"]["eval_differ"]
+            say(f"seed {seed} a  M2c repeats ({r['a']['m2c_run']}): first {r['a']['steps']} steps, "
+                f"{len(r['a']['history_keys'])} history keys, differ {r['a']['history_differ']}; step-0 evaluation "
+                f"{r['a']['eval_rows']} rows, differ {r['a']['eval_differ']} ({r['a']['seconds']:.0f} s): "
+                f"{'pass' if a_ok else 'FAIL'}")
+        if "b" not in args.skip:
+            r["b"] = b = check_cut(raw, seed)
+            b_ok = (b["same_forward"] and b["a4_cmd_grad_max_cut"] == 0 and b["a4_cue_grad_max_cut"] == 0
+                    and b["a4_cmd_grad_max_uncut"] > 0 and b["other_cmd_grad_max_diff"] <= 1e-14 * max(1.0, b["other_cmd_grad_max"])
+                    and b["other_cue_grad_max_diff"] <= 1e-14 * max(1.0, b["other_cmd_grad_max"])
+                    and b["a4_answer_to_W_cmd_cut"] == 0)
+            say(f"seed {seed} b  cut ({b['a4_rows']} A4 rows of {b['B']}): same forward {b['same_forward']}; A4 "
+                f"|d answer / d logits| max cut {b['a4_cmd_grad_max_cut']:.3g} / {b['a4_cue_grad_max_cut']:.3g} (cmd / cue), "
+                f"uncut {b['a4_cmd_grad_max_uncut']:.3g} / {b['a4_cue_grad_max_uncut']:.3g}; other rows max diff "
+                f"{b['other_cmd_grad_max_diff']:.3g} / {b['other_cue_grad_max_diff']:.3g} (max {b['other_cmd_grad_max']:.3g}); "
+                f"|A4 answer -> W_cmd| uncut {b['a4_answer_to_W_cmd_uncut']:.3g}, cut {b['a4_answer_to_W_cmd_cut']:.3g}: "
+                f"{'pass' if b_ok else 'FAIL'}")
+        if "c" not in args.skip:
+            r["c"] = c = check_start(raw, seed, args.start_n)
+            for mode in ("greedy", "sampled"):
+                m = c[mode]
+                st = m["trajectory"]["strategy"]
+                say(f"seed {seed} c  A4 start, {mode} ({c['n']} episodes): reward {m['reward']:.3f} "
+                    f"(by L {', '.join(f'{L}: {v:.2f}' for L, v in sorted(m['reward_by_L'].items()))}); "
+                    f"top cmd p q10/q25/q50 {', '.join(f'{x:.3f}' for x in m['cmd_top_p_quantiles'])}, top cue p "
+                    f"{', '.join(f'{x:.3f}' for x in m['cue_top_p_quantiles'])}; off argmax cmd "
+                    f"{m['cmd_off_argmax']:.3f} cue {m['cue_off_argmax']:.3f}, episodes with one "
+                    f"{m['episodes_with_a_deviation']:.2f}; jumps {m['trajectory']['mean_n_jumps']:.2f}, steps used "
+                    f"{m['trajectory']['mean_last_active']:.1f}; "
+                    f"strategies {', '.join(f'{s} {st[s]:.2f}' for s in STRATEGIES)}")
+        if "d" not in args.skip:
+            r["d"] = d = check_ceiling(raw, seed, args.ceiling_n)
+            for strategy in ("compare", "scan"):
+                for region in ("train", "test"):
+                    keys = [k for k in d if k.startswith(f"{strategy} {region} ")]
+                    say(f"seed {seed} d  ceiling {strategy} {region}: min acc over L "
+                        f"{min(d[k]['acc'] for k in keys):.3f} ({', '.join(f'{d[k]['acc']:.2f}' for k in keys)})")
+        if args.timing_steps > 0 and "e" not in args.skip:
             r["e"] = e = check_timing(raw, seed, args.timing_steps)
             say(f"seed {seed} e  timing: {e['sec_per_step']:.2f} s per training step (mean of {e['steps']}), "
                 f"periodic evaluation {e['eval_seconds']:.0f} s")
