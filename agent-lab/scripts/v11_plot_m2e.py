@@ -30,7 +30,7 @@ from matplotlib.ticker import FormatStrFormatter, NullFormatter  # noqa: E402
 
 from scripts.v11_plot_m2b import (MARKERS, MUTED, RAMP4, RESAMPLE_LABEL, SERIES, SPLIT_LABEL, SURFACE,  # noqa: E402
                                   TEXT_2, _legend, acc_table, load_run, rolling, style)
-from scripts.v11_plot_m2c import source_final  # noqa: E402
+from hpcpfc_lab.paths import runs_root  # noqa: E402
 
 RULES = ("A4", "A1", "A2", "A3", "A5")
 OLD_RULES = ("A1", "A2", "A3", "A5")
@@ -41,6 +41,19 @@ STRATEGY_LABEL = {"compare": "compare (jump to X and to Y)", "scan_x": "scan fro
                   "scan_y": "scan from Y (+x)", "scan_begin": "scan from BEGIN (+x)", "other": "other"}
 SPLIT_LABEL.update(RESAMPLE_LABEL)
 FINAL_SPLITS = ("train", "test_region", "test_items", "test_both")
+
+
+def source_final(run) -> dict | None:
+    """Final evaluation of the M2c run this run started from, looked up by name under $HPC_PFC_RUNS/lab (so runs
+    copied back from another machine find it too), else at the recorded checkpoint path."""
+    init = json.loads((run["dir"] / "run_meta.json").read_text()).get("init")
+    if not init:
+        return None
+    for p in (runs_root() / "lab" / init["source_run"] / "final_eval.json",
+              Path(init["checkpoint"]).parent.parent / "final_eval.json"):
+        if p.exists():
+            return json.loads(p.read_text())
+    return None
 
 
 def stop_info(run) -> tuple:
