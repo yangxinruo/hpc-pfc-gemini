@@ -1,9 +1,10 @@
 """M2e: REINFORCE for A4's commands and cues. The choice function (hard rows, sampled rows), the cut of the answer
 gradient on REINFORCE rows, the estimator against the exact gradient of a bandit, the baseline, the batch with A4 on
 top, the A4 trajectory statistics on the oracles, the fail check, and a resumed REINFORCE run repeating the
-uninterrupted one exactly."""
+uninterrupted one exactly. M2e-cue: the steps whose cue is labelled with Y, the loss, and L_rl without those cues."""
 
 import dataclasses
+import json
 
 import numpy as np
 import pytest
@@ -17,7 +18,8 @@ from hpcpfc_lab.tasks import m2_train
 from hpcpfc_lab.tasks.curriculum import CurriculumParams, CurriculumState, check, done
 from hpcpfc_lab.tasks.m2_train import EvalParams, RunParams, train
 from hpcpfc_lab.tasks.mixed import mark_rl, merge
-from hpcpfc_lab.tasks.reinforce import STRATEGIES, Baseline, _logp_entropy, rl_losses, trajectory_stats
+from hpcpfc_lab.tasks.reinforce import (STRATEGIES, Baseline, _logp_entropy, cue_label_loss, cue_label_steps, masks,
+                                        rl_losses, trajectory_stats, y_items)
 from hpcpfc_lab.tasks.rollout import MixedOraclePFC, losses, rollout
 from hpcpfc_lab.tasks.seq import SeqParams, make_batch, make_rng
 from hpcpfc_lab.tasks.train import TrainParams, draw_batch, make_pfc, trainable
@@ -192,6 +194,55 @@ def test_trajectory_stats_on_the_oracles(model, strategy):
         walk = np.where(b.y_slot > b.x_slot, b.y_slot, b.L + 1) - b.x_slot
         assert np.array_equal(s["n_plus_x"], walk)
         assert np.array_equal(s["last_active"], 2 + walk)
+    # both oracles jump on query step 1 (Y shown), so steps 2 .. T_q - 1 are compared unless they jump; the compare
+    # oracle cues Y on them all, the scan oracle on its +x steps only (then it stays with another cue)
+    compared = b.T_q - 2 - (s["n_jumps"] - 1)
+    assert np.allclose(s["cue_y"], 1.0 if strategy == "compare" else s["n_plus_x"] / compared)
+
+
+# --- M2e-cue: the cue of the REINFORCE rows labelled with Y --------------------------------------------------------
+
+def test_cue_label_steps_targets_and_loss(model):
+    mb = mark_rl(_a4_a2_batch(model, L=6), ("A4",))
+    torch.manual_seed(4)
+    ro = rollout(model, make_pfc(model, 3), mb, labels=False, sample=True)
+    g = mb.groups[0]
+    y = y_items(mb)
+    assert np.array_equal(y[:3], g.tokens[np.arange(3), g.y_slot]) and (y[3:] == -1).all()
+    m = cue_label_steps(ro, mb)
+    q = mb.query & mb.valid & mb.rl[None, :]
+    assert m.any() and not m[:, 3:].any()
+    assert np.array_equal(m, q & (mb.obs < 0) & (ro.cmd != JUMP))
+    assert np.array_equal(masks(ro, mb, cue_labelled=True)[1], q & (ro.cmd == JUMP))
+    # a perfect cue: loss ~0, agreement 1; uniform logits: log(n classes)
+    n_vocab = ro.cue_logits.shape[-1]
+    perfect = 50.0 * torch.nn.functional.one_hot(torch.as_tensor(np.maximum(y, 0)), n_vocab).to(ro.cue_logits.dtype)
+    ro_y = dataclasses.replace(ro, cue_logits=perfect.expand_as(ro.cue_logits),
+                               cue=np.broadcast_to(np.maximum(y, 0)[None, :], ro.cue.shape))
+    out = cue_label_loss(ro_y, mb)
+    assert float(out["cue_label"]) < 1e-15 and out["cue_label_agree"] == 1.0
+    flat = dataclasses.replace(ro, cue_logits=torch.zeros_like(ro.cue_logits))
+    assert float(cue_label_loss(flat, mb)["cue_label"]) == pytest.approx(np.log(n_vocab))
+    # the gradient reaches exactly the labelled steps' cue logits
+    leaf = ro.cue_logits.detach().clone().requires_grad_(True)
+    gq, = torch.autograd.grad(cue_label_loss(dataclasses.replace(ro, cue_logits=leaf), mb)["cue_label"], leaf)
+    nz = (gq != 0).any(dim=-1).numpy()
+    assert np.array_equal(nz, m)
+
+
+def test_rl_loss_leaves_the_labelled_cues_out(model):
+    mb = mark_rl(_a4_a2_batch(model, L=6), ("A4",))
+    torch.manual_seed(4)
+    ro = rollout(model, make_pfc(model, 3), mb, labels=False, sample=True)
+    leaf = ro.cue_logits.detach().clone().requires_grad_(True)
+    ro2 = dataclasses.replace(ro, cue_logits=leaf)
+    adv = np.array([0.5, -0.5, 0.25, 0.0, 0.0, 0.0])
+    g_all, = torch.autograd.grad(rl_losses(ro2, mb, adv)["rl"], leaf)
+    g_jump, = torch.autograd.grad(rl_losses(ro2, mb, adv, cue_labelled=True)["rl"], leaf)
+    m = torch.as_tensor(cue_label_steps(ro, mb))
+    assert (g_all[m] != 0).any() and (g_jump[m] == 0).all()
+    jumps = torch.as_tensor(masks(ro, mb, cue_labelled=True)[1])
+    assert torch.equal(g_jump[jumps], g_all[jumps])
 
 
 # --- fail check ---------------------------------------------------------------------------------------------------
@@ -286,3 +337,17 @@ def test_reinforce_run_starts_from_the_optimizer_state_and_resumes_exactly(tmp_p
     assert ck_a["optimizer"]["param_groups"][0]["lr"] == TP.lr                  # warmup over after 4 steps
     step2 = torch.load(tmp_path / "a" / "checkpoints" / "step000002.pt", weights_only=False)
     assert step2["optimizer"]["param_groups"][0]["lr"] == pytest.approx(TP.lr * 2 / 4)   # set before step 1
+
+
+def test_cue_label_run_records_the_cue_loss(tmp_path):
+    model = build_model(ModelConfig(), seed=0)
+    pfc = make_pfc(model, 0)
+    lines = []
+    tp = dataclasses.replace(TP, rl_cue_label=1.0)
+    train(model, pfc, SP, tp, CP, EP, RP, 0, tmp_path, log=lines.append)
+    hist = torch.load(tmp_path / "checkpoints" / "latest.pt", weights_only=False)["history"]
+    assert np.isfinite(hist["cue_label"]).all() and np.isfinite(hist["cue_label_agree"]).all()
+    assert any("cue label" in s for s in lines) and any("train A4 cue Y" in s for s in lines)
+    evals = json.loads((tmp_path / "evals.json").read_text())
+    cue = m2_train.a4_cue_y(evals[-1]["rows"], "train")
+    assert set(cue) == {2, 3} and all(0.0 <= v <= 1.0 for v in cue.values())

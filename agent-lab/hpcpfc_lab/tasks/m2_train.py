@@ -32,6 +32,9 @@ M2e: rules trained by REINFORCE (TrainParams.rl_rules, A4; tasks.reinforce) keep
 so a resumed run repeats the uninterrupted one exactly (the sampled choices come from torch's generator, saved too).
 The init block may also load the source run's optimizer state ("optimizer": true). Evaluations record what PFC does
 on A4 (tasks.reinforce.trajectory_stats): a summary per row ("a4"), and per episode in the final evaluation.
+
+M2e-cue: with TrainParams.rl_cue_label > 0 the history also keeps the cue label loss and agreement; the log shows
+A4's fraction of compared steps cueing Y per L at every evaluation (a4_cue_y).
 """
 
 from __future__ import annotations
@@ -62,7 +65,8 @@ EVAL_KEY = 41
 FINAL_KEY = 42
 
 HISTORY_KEYS = ("step", "level", "total", "answer", "cmd", "cue", "activity", "episode_acc", "answer_acc",
-                "cmd_agree", "cue_agree", "grad_norm", "sec", "T", "rl", "entropy_cmd", "entropy_cue", "rl_reward")
+                "cmd_agree", "cue_agree", "grad_norm", "sec", "T", "rl", "entropy_cmd", "entropy_cue", "rl_reward",
+                "cue_label", "cue_label_agree")
 
 
 @dataclass(frozen=True)
@@ -311,7 +315,25 @@ def format_eval(ev: dict, ep: EvalParams, rules) -> list[str]:
                 continue
             lines.append(f"{split + ' ' + rule:>18s}" + "".join(f"{c:7.3f}" if c is not None else f"{'-':>7s}"
                                                                  for c in cells))
+    cue = a4_cue_y(ev["rows"], ep.curriculum_split)
+    if cue:
+        lines.append(f"{ep.curriculum_split + ' A4 cue Y':>18s}" + "".join(
+            f"{cue[L]:7.3f}" if L in cue else f"{'-':>7s}" for L in ep.lengths))
     return lines
+
+
+def a4_cue_y(rows: list[dict], split: str) -> dict:
+    """A4's fraction of compared steps (nothing observed, no jump) on which PFC cues Y, per L on one split: the mean
+    over the episodes that have such steps, pooled over the delays."""
+    tot = {}
+    for r in rows:
+        a = r.get("a4")
+        if r["split"] != split or a is None or a.get("mean_cue_y") is None:
+            continue
+        t = tot.setdefault(r["L"], [0.0, 0])
+        t[0] += a["mean_cue_y"] * a["n_cue_y"]
+        t[1] += a["n_cue_y"]
+    return {L: s / n for L, (s, n) in tot.items() if n}
 
 
 # --- checkpoints -----------------------------------------------------------------------------------------------
@@ -447,6 +469,9 @@ def train(model, pfc, sp: SeqParams, tp: TrainParams, cp: CurriculumParams, ep: 
                 mr = {k: float(np.nanmean(history[k][w])) for k in ("rl", "entropy_cmd", "entropy_cue", "rl_reward")}
                 rl_msg = (f"  rl {mr['rl']:.4f}  {'/'.join(tp.rl_rules)} reward {mr['rl_reward']:.3f}  "
                           f"H cmd {mr['entropy_cmd']:.3f} cue {mr['entropy_cue']:.3f}")
+                if tp.rl_cue_label > 0:
+                    mc = {k: float(np.nanmean(history[k][w])) for k in ("cue_label", "cue_label_agree")}
+                    rl_msg += f"  cue label {mc['cue_label']:.4f} on Y {mc['cue_label_agree']:.3f}"
             log(f"step {step:6d}  level {cstate.level}  total {m['total']:.4f}  answer {m['answer']:.4f}  "
                 f"cmd {m['cmd']:.4f}  cue {m['cue']:.4f}  batch episode acc {m['episode_acc']:.3f}  "
                 f"cmd agree {m['cmd_agree']:.3f}  |grad| {m['grad_norm']:.3g}  {m['sec']:.2f} s/step{rl_msg}")
@@ -464,8 +489,8 @@ def train(model, pfc, sp: SeqParams, tp: TrainParams, cp: CurriculumParams, ep: 
 def config_summary(cfg: ModelConfig, tp: TrainParams, cp: CurriculumParams, ep: EvalParams) -> str:
     warm = f", lr warmup {tp.lr_warmup} steps" if tp.lr_warmup else ""
     rl = (f"; REINFORCE {tp.rl_rules} x {tp.rl_batch} on top, weight {tp.rl_weight}, entropy cmd {tp.rl_entropy_cmd} "
-          f"cue {tp.rl_entropy_cue}, baseline decay {tp.rl_baseline_decay} init {tp.rl_baseline_init}, fail check "
-          f"{cp.fail_check}" if tp.rl_rules else "")
+          f"cue {tp.rl_entropy_cue}, baseline decay {tp.rl_baseline_decay} init {tp.rl_baseline_init}, cue label "
+          f"{tp.rl_cue_label}, fail check {cp.fail_check}" if tp.rl_rules else "")
     return (f"rules {tp.rules}, delays {tp.delays}, k_max {tp.k_max}, batch {tp.batch}, lr {tp.lr}, "
             f"lambda_aux {tp.lambda_aux}, sigma {cfg.noise_sigma}, lambda_z {cfg.activity_cost}; curriculum levels "
             f"{cp.levels}, criterion {cp.criterion} x {cp.patience}, consolidate {cp.consolidate_steps}, max "

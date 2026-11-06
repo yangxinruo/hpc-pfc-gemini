@@ -18,6 +18,11 @@ Q_b: b's query steps. c_t: the cue matters at step t, i.e. the command is a jump
 compares s_hat with the cue and the mismatch n depends on it). The log-probabilities use the raw logits, the
 distribution the choices were drawn from. Dividing by |Q_b| makes every episode weigh the same, as the other loss
 terms (tasks.rollout).
+
+M2e-cue (user 2026-11-06, after M2e's readout diagnostic: PFC walked the stretch that decides A4 but seldom cued Y
+there, so CA1's mismatch did not mark Y's slot): with TrainParams.rl_cue_label > 0, on the REINFORCE rows' query
+steps with nothing observed and no jump (CA1 compares the recall with the cue) the cue is trained by a cross-entropy
+toward Y (cue_label_loss) instead; then c_t = the command is a jump, so L_rl keeps the commands and the jumps' cues.
 """
 
 from __future__ import annotations
@@ -27,7 +32,7 @@ import torch
 
 from hpcpfc_lab.model.mec import JUMP, STAY
 from hpcpfc_lab.tasks.mixed import MixedBatch
-from hpcpfc_lab.tasks.rollout import Rollout
+from hpcpfc_lab.tasks.rollout import Rollout, _episode_mean, _masked_ce
 from hpcpfc_lab.tasks.seq import PLUS_X, SeqBatch
 
 STRATEGIES = ("compare", "scan_x", "scan_y", "scan_begin", "other")
@@ -67,13 +72,49 @@ def episode_lengths(mb: MixedBatch) -> np.ndarray:
     return np.concatenate([np.full(g.B, g.L) for g in mb.groups])
 
 
-def masks(ro: Rollout, mb: MixedBatch) -> tuple[np.ndarray, np.ndarray]:
-    """(T, B) bool: the REINFORCE rows' query steps Q, and the steps of Q where the cue matters."""
+def masks(ro: Rollout, mb: MixedBatch, cue_labelled: bool = False) -> tuple[np.ndarray, np.ndarray]:
+    """(T, B) bool: the REINFORCE rows' query steps Q, and the steps of Q whose cue is in L_rl: where the cue matters
+    (a jump, or nothing observed); with cue_labelled (M2e-cue) only the jumps."""
     if mb.rl is None:
         z = np.zeros_like(mb.valid)
         return z, z
     q = mb.query & mb.valid & mb.rl[None, :]
-    return q, q & ((mb.obs < 0) | (ro.cmd == JUMP))
+    jump = ro.cmd == JUMP
+    return q, q & (jump if cue_labelled else (mb.obs < 0) | jump)
+
+
+def cue_label_steps(ro: Rollout, mb: MixedBatch) -> np.ndarray:
+    """(T, B) bool, M2e-cue: the REINFORCE rows' query steps with nothing observed and no jump."""
+    q, _ = masks(ro, mb)
+    return q & (mb.obs < 0) & (ro.cmd != JUMP)
+
+
+def y_items(mb: MixedBatch) -> np.ndarray:
+    """(B,) the object Y of each REINFORCE row (A4), -1 on the other rows."""
+    out = np.full(mb.B, -1, dtype=np.int64)
+    if mb.rl is None:
+        return out
+    for g, sl in zip(mb.groups, mb.slices):
+        if not mb.rl[sl].any():
+            continue
+        if (g.y_slot < 0).any():
+            raise ValueError(f"REINFORCE rows of rule {g.rule} have no Y to cue")
+        out[sl] = g.tokens[np.arange(g.B), g.y_slot]
+    return out
+
+
+def cue_label_loss(ro: Rollout, mb: MixedBatch) -> dict:
+    """M2e-cue: 'cue_label', the mean over the REINFORCE rows with cue_label_steps of their mean cross-entropy of the
+    cue logits toward Y (over MixedBatch.cue_legal's classes if set; zero without such rows), and
+    'cue_label_agree', the fraction of those steps whose executed cue is Y (None without such steps)."""
+    m = cue_label_steps(ro, mb)
+    tgt = np.broadcast_to(y_items(mb)[None, :], m.shape)
+    logits = ro.cue_logits
+    if mb.cue_legal is not None:
+        logits = logits.masked_fill(~torch.as_tensor(mb.cue_legal, device=logits.device).unsqueeze(0), -torch.inf)
+    per_ep, has = _episode_mean(_masked_ce(logits, tgt, m), m)
+    loss = per_ep[torch.as_tensor(has, device=per_ep.device)].mean() if has.any() else logits.sum() * 0
+    return {"cue_label": loss, "cue_label_agree": float((ro.cue == tgt)[m].mean()) if m.any() else None}
 
 
 def _logp_entropy(logits: torch.Tensor, chosen: np.ndarray) -> tuple[torch.Tensor, torch.Tensor]:
@@ -82,9 +123,9 @@ def _logp_entropy(logits: torch.Tensor, chosen: np.ndarray) -> tuple[torch.Tenso
     return lsm.gather(-1, idx).squeeze(-1), -(lsm.exp() * lsm).sum(dim=-1)
 
 
-def episode_terms(ro: Rollout, mb: MixedBatch) -> dict:
+def episode_terms(ro: Rollout, mb: MixedBatch, cue_labelled: bool = False) -> dict:
     """Per-episode S_b, H_b, Hc_b of the module docstring ((B,) tensors) and the rows that have them ((B,) bool)."""
-    q, c = masks(ro, mb)
+    q, c = masks(ro, mb, cue_labelled)
     lp_cmd, h_cmd = _logp_entropy(ro.cmd_logits, ro.cmd)
     lp_cue, h_cue = _logp_entropy(ro.cue_logits, ro.cue)
     dev, dt = ro.cmd_logits.device, ro.cmd_logits.dtype
@@ -95,9 +136,10 @@ def episode_terms(ro: Rollout, mb: MixedBatch) -> dict:
             "has": q.any(axis=0)}
 
 
-def rl_losses(ro: Rollout, mb: MixedBatch, advantage: np.ndarray) -> dict:
-    """Batch means over the REINFORCE rows: 'rl' (L_rl), 'entropy_cmd', 'entropy_cue' (tensors, zero without rows)."""
-    t = episode_terms(ro, mb)
+def rl_losses(ro: Rollout, mb: MixedBatch, advantage: np.ndarray, cue_labelled: bool = False) -> dict:
+    """Batch means over the REINFORCE rows: 'rl' (L_rl), 'entropy_cmd', 'entropy_cue' (tensors, zero without rows).
+    cue_labelled (M2e-cue): only the jumps' cues are in L_rl and the cue entropy."""
+    t = episode_terms(ro, mb, cue_labelled)
     has = torch.as_tensor(t["has"], device=ro.cmd_logits.device)
     zero = ro.cmd_logits.sum() * 0
     if not t["has"].any():
@@ -118,6 +160,8 @@ def trajectory_stats(ro: Rollout, b: SeqBatch, sl: slice) -> dict:
     jump1, jump2                 slot where the first / second jump lands (-1: off the sequence, -2: no such jump)
     strategy                     index into STRATEGIES: a jump lands on X and one on Y (compare); else a jump lands on
                                  X / Y / BEGIN and PFC moves +x afterwards (scan_x / scan_y / scan_begin); else other
+    cue_y                        fraction of the query steps with nothing observed and no jump (CA1 compares the
+                                 recall with the cue) on which PFC cues Y; NaN without such steps
     """
     tq = slice(b.t_query, b.t_query + b.T_q)
     cmd = ro.cmd[tq, sl]                                   # (T_q, B)
@@ -131,6 +175,10 @@ def trajectory_stats(ro: Rollout, b: SeqBatch, sl: slice) -> dict:
     last_active = np.where(acting, steps, 0).max(axis=0)
 
     B = cmd.shape[1]
+    compared = (b.obs[tq] < 0) & ~jump
+    n_compared = compared.sum(axis=0)
+    cue_is_y = (ro.cue[tq, sl] == b.tokens[np.arange(B), b.y_slot][None, :]) & compared
+    cue_y = np.where(n_compared > 0, cue_is_y.sum(axis=0) / np.maximum(n_compared, 1), np.nan)
     jump1, jump2 = np.full(B, -2), np.full(B, -2)
     landed = np.where(jump, slot, -3)                      # -3: not a jump step
     strategy = np.zeros(B, dtype=np.int64)
@@ -157,12 +205,15 @@ def trajectory_stats(ro: Rollout, b: SeqBatch, sl: slice) -> dict:
         else:
             strategy[i] = STRATEGIES.index("other")
     return {"n_jumps": jump.sum(axis=0), "n_moves": (cmd < STAY).sum(axis=0), "n_plus_x": plus_x.sum(axis=0),
-            "last_active": last_active, "jump1": jump1, "jump2": jump2, "strategy": strategy}
+            "last_active": last_active, "jump1": jump1, "jump2": jump2, "strategy": strategy, "cue_y": cue_y}
 
 
 def summarize_stats(stats: list[dict]) -> dict:
-    """Means of the counts and the fraction of each strategy over the episodes of several groups."""
+    """Means of the counts and the fraction of each strategy over the episodes of several groups; mean_cue_y over the
+    n_cue_y episodes that have compared steps (None without any)."""
     cat = {k: np.concatenate([s[k] for s in stats]) for k in stats[0]}
     n = len(cat["strategy"])
+    has = np.isfinite(cat["cue_y"])
     return {"n": n, **{f"mean_{k}": float(cat[k].mean()) for k in ("n_jumps", "n_moves", "n_plus_x", "last_active")},
-            "strategy": {s: float((cat["strategy"] == i).mean()) for i, s in enumerate(STRATEGIES)}}
+            "strategy": {s: float((cat["strategy"] == i).mean()) for i, s in enumerate(STRATEGIES)},
+            "mean_cue_y": float(cat["cue_y"][has].mean()) if has.any() else None, "n_cue_y": int(has.sum())}

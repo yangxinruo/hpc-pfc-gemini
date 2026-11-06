@@ -9,6 +9,7 @@ The curriculum (widening L), periodic evaluation and checkpoints are in tasks.cu
 
 M2e: rules in rl_rules (A4) are trained by REINFORCE (tasks.reinforce): rl_batch episodes of them are drawn on top of
 the `batch` episodes of the other rules, their choices are sampled and carry no straight-through gradient.
+M2e-cue: rl_cue_label > 0 trains their cue toward Y where CA1 compares it with the recall (no jump, nothing observed).
 """
 
 from __future__ import annotations
@@ -21,7 +22,7 @@ import torch
 
 from hpcpfc_lab.model.pfc import GRUPFC
 from hpcpfc_lab.tasks.mixed import TOKEN_DIM, MixedBatch, mark_rl, resample_items, restrict_items, sample_mixed
-from hpcpfc_lab.tasks.reinforce import Baseline, episode_lengths, rl_losses
+from hpcpfc_lab.tasks.reinforce import Baseline, cue_label_loss, episode_lengths, rl_losses
 from hpcpfc_lab.tasks.rollout import losses, rollout, score
 from hpcpfc_lab.tasks.seq import BINARY, SeqParams
 
@@ -43,7 +44,10 @@ class TrainParams:
     rl_entropy_cmd, rl_entropy_cue: weights of the entropy bonuses. rl_baseline_decay, rl_baseline_init: the
     per-L moving-average baseline.
     lr_warmup (M2e): the learning rate rises linearly over the first lr_warmup steps of a run, lr * (step + 1) /
-    lr_warmup, then stays at lr (0: none; set in tasks.m2_train.train from the step, so a resume repeats it)."""
+    lr_warmup, then stays at lr (0: none; set in tasks.m2_train.train from the step, so a resume repeats it).
+    rl_cue_label (M2e-cue, user 2026-11-06): weight of the cross-entropy pulling the REINFORCE rows' cue toward Y on
+    their query steps with nothing observed and no jump (tasks.reinforce.cue_label_loss); those cues leave L_rl
+    (0: none, M2e)."""
 
     rules: tuple = ("A1", "A3")
     lengths: tuple = (2, 3, 4)
@@ -65,6 +69,7 @@ class TrainParams:
     rl_baseline_decay: float = 0.9
     rl_baseline_init: float = 0.5
     lr_warmup: int = 0
+    rl_cue_label: float = 0.0
 
     @classmethod
     def from_dict(cls, d: dict) -> TrainParams:
@@ -114,7 +119,8 @@ def train_step(model, pfc, opt: torch.optim.Optimizer, mb: MixedBatch, prm: Trai
                baseline: Baseline | None = None) -> dict:
     """One optimizer step on mb. Returns the loss terms, accuracy, label agreement, gradient norm and timings.
     With REINFORCE rows (mb.rl), baseline (updated in place after the step) gives their advantages; the result
-    then also has 'rl', 'entropy_cmd', 'entropy_cue', and 'rl_reward' (the rows' mean reward)."""
+    then also has 'rl', 'entropy_cmd', 'entropy_cue', and 'rl_reward' (the rows' mean reward); with
+    prm.rl_cue_label > 0 also 'cue_label' and 'cue_label_agree' (tasks.reinforce.cue_label_loss)."""
     t0 = time.perf_counter()
     opt.zero_grad(set_to_none=True)
     rl_rows = mb.rl is not None and bool(mb.rl.any())
@@ -129,10 +135,16 @@ def train_step(model, pfc, opt: torch.optim.Optimizer, mb: MixedBatch, prm: Trai
         keys = episode_lengths(mb)
         reward = sc["episode_correct"].astype(float)
         adv = np.where(mb.rl, reward - baseline.get(keys), 0.0)
-        rl = rl_losses(ro, mb, adv)
+        cue_labelled = prm.rl_cue_label > 0
+        rl = rl_losses(ro, mb, adv, cue_labelled)
         loss["total"] = (loss["total"] + prm.rl_weight * rl["rl"] - prm.rl_entropy_cmd * rl["entropy_cmd"]
                          - prm.rl_entropy_cue * rl["entropy_cue"])
         loss.update(rl)
+        if cue_labelled:
+            cl = cue_label_loss(ro, mb)
+            loss["total"] = loss["total"] + prm.rl_cue_label * cl["cue_label"]
+            loss["cue_label"] = cl["cue_label"]
+            extra["cue_label_agree"] = cl["cue_label_agree"]
         extra["rl_reward"] = float(reward[mb.rl].mean())
     loss["total"].backward()
     params = [p for _, p in trainable(model, pfc)]
