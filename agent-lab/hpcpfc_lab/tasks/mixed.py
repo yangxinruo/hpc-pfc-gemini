@@ -11,6 +11,10 @@ Token (M2, agent's choice; handoff 2026-11-04_v11-m2a-pfc):
 
 The rule and k are given on every query step and are zero before; k is 0 for rules without k. k is a scalar so that
 k beyond the training range lies on a direction PFC has seen (a one-hot of k cannot extrapolate by construction).
+
+REINFORCE rows (M2e): MixedBatch.rl marks the episodes whose commands and cues are trained by REINFORCE (A4). On
+those rows every step's command and cue are one-hots without the straight-through gradient, and with sampling on
+(training) they are drawn from PFC's softmax on query steps (model.step.StepInput.hard / .sample).
 """
 
 from __future__ import annotations
@@ -61,6 +65,7 @@ class MixedBatch:
     aux: np.ndarray          # (B,) bool, the rule gets the auxiliary (imitation) loss
     cue_legal: np.ndarray | None = None   # (B, n_items + 3) bool, cue classes in the cue loss; None = all
     E: np.ndarray | None = None           # (B, n_items + 3, N_s) per-episode embedding (resample_items); None = fixed
+    rl: np.ndarray | None = None          # (B,) bool, REINFORCE rows (M2e; mark_rl); None = none
 
     @property
     def B(self) -> int:
@@ -82,12 +87,18 @@ class MixedBatch:
         """(B,) index of each episode's group."""
         return np.concatenate([np.full(g.B, i) for i, g in enumerate(self.groups)])
 
-    def step_input(self, t: int, dtype=torch.float64, device=None) -> StepInput:
+    def step_input(self, t: int, dtype=torch.float64, device=None, sample: bool = False) -> StepInput:
+        """Step t's input. REINFORCE rows (rl) are hard on every step; with sample, drawn on their query steps."""
         def ten(a, dt):
             return torch.as_tensor(a, dtype=dt, device=device)
+        hard = drawn = None
+        if self.rl is not None and self.rl.any():
+            hard = ten(self.rl, torch.bool)
+            if sample:
+                drawn = ten(self.rl & self.query[t], torch.bool)
         return StepInput(t, ten(self.obs[t], torch.long), ten(self.move[t], torch.long), ten(self.write[t], torch.bool),
                          ten(self.token[t], dtype), ten(self.query[t], torch.bool),
-                         None if self.E is None else ten(self.E, dtype))
+                         None if self.E is None else ten(self.E, dtype), hard, drawn)
 
 
 def merge(groups: list[SeqBatch], strategies: list[str | None] | None = None, k_scale: float = 24) -> MixedBatch:
@@ -159,13 +170,23 @@ def resample_items(mb: MixedBatch, E: np.ndarray, rng: np.random.Generator) -> M
     return mb
 
 
+def mark_rl(mb: MixedBatch, rules) -> MixedBatch:
+    """Mark the episodes of `rules` as REINFORCE rows (MixedBatch.rl). In place; returns mb."""
+    mb.rl = np.concatenate([np.full(g.B, g.rule in tuple(rules)) for g in mb.groups])
+    return mb
+
+
 def sample_mixed(rng: np.random.Generator, combos: list[tuple], B: int, n_items: int, side: int, sp: SeqParams,
-                 region: str = "train", items: str = "train", k_range: tuple | None = None) -> MixedBatch:
+                 region: str = "train", items: str = "train", k_range: tuple | None = None,
+                 parts: list[tuple] | None = None) -> MixedBatch:
     """B fresh episodes, each with a (rule, L, D) drawn uniformly from `combos`, grouped by combination.
     A4 groups use the "compare" oracle (their labels are not used: A4 gets no auxiliary loss).
-    k_range: A3's range of k (seq.make_batch)."""
-    counts = np.bincount(rng.integers(len(combos), size=B), minlength=len(combos))
+    k_range: A3's range of k (seq.make_batch).
+    parts (M2e): further (combos, B) pairs, each drawn the same way and stacked after the first part (e.g. a fixed
+    number of A4 episodes on top of the others). Without parts the random numbers are those of a single draw."""
+    all_parts = [(list(combos), int(B))] + [(list(c), int(n)) for c, n in (parts or [])]
+    counts = [np.bincount(rng.integers(len(c), size=n), minlength=len(c)) for c, n in all_parts]
     groups = [make_batch(rule, L, D, int(n), rng, n_items, side, sp.regions[region], sp.item_sets[items],
                          sp.query_slack, k_range)
-              for (rule, L, D), n in zip(combos, counts) if n > 0]
+              for (c, _), cnt in zip(all_parts, counts) for (rule, L, D), n in zip(c, cnt) if n > 0]
     return merge(groups, ["compare" if g.rule == "A4" else None for g in groups], sp.k_scale)

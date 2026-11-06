@@ -27,6 +27,11 @@ does not change the training run. A run resumed from a checkpoint repeats the un
 M2c: a run may start from another run's trained parameters (train(init=...): parameters only, a fresh optimizer; the
 step count starts at 0), and keeps a params + optimizer checkpoint every `run.keep_every` steps (step000000.pt is
 the starting point) for later diagnostics.
+
+M2e: rules trained by REINFORCE (TrainParams.rl_rules, A4; tasks.reinforce) keep their per-L baseline in latest.pt,
+so a resumed run repeats the uninterrupted one exactly (the sampled choices come from torch's generator, saved too).
+The init block may also load the source run's optimizer state ("optimizer": true). Evaluations record what PFC does
+on A4 (tasks.reinforce.trajectory_stats): a summary per row ("a4"), and per episode in the final evaluation.
 """
 
 from __future__ import annotations
@@ -47,6 +52,7 @@ from hpcpfc_lab.report import jsonable
 from hpcpfc_lab.tasks import curriculum as cur
 from hpcpfc_lab.tasks.curriculum import CurriculumParams, CurriculumState
 from hpcpfc_lab.tasks.mixed import episode_embeddings, merge
+from hpcpfc_lab.tasks.reinforce import Baseline, summarize_stats, trajectory_stats
 from hpcpfc_lab.tasks.rollout import rollout, score
 from hpcpfc_lab.tasks.seq import REPLAY_RULES, SeqParams, make_batch, make_rng
 from hpcpfc_lab.tasks.train import TrainParams, draw_batch, make_optimizer, train_step, trainable
@@ -56,7 +62,7 @@ EVAL_KEY = 41
 FINAL_KEY = 42
 
 HISTORY_KEYS = ("step", "level", "total", "answer", "cmd", "cue", "activity", "episode_acc", "answer_acc",
-                "cmd_agree", "cue_agree", "grad_norm", "sec", "T")
+                "cmd_agree", "cue_agree", "grad_norm", "sec", "T", "rl", "entropy_cmd", "entropy_cue", "rl_reward")
 
 
 @dataclass(frozen=True)
@@ -133,7 +139,8 @@ def init_source(raw: dict, seed: int) -> dict | None:
     path = src / "checkpoints" / init.get("checkpoint", "final.pt")
     ck = torch.load(path, weights_only=False)
     return {"checkpoint": str(path), "source_run": src.name, "source_step": int(ck["step"]),
-            "source_stop": ck.get("stop"), "source_commit": src_meta["commit"]}
+            "source_stop": ck.get("stop"), "source_commit": src_meta["commit"],
+            "optimizer": bool(init.get("optimizer", False))}
 
 
 # --- evaluation ------------------------------------------------------------------------------------------------
@@ -174,9 +181,11 @@ def run_eval(model, pfc, sp: SeqParams, conds: list[dict], counts: dict, rng: np
     """PFC's own run on fresh episodes of each condition, counts[D] episodes per (condition, D).
 
     Returns one row per (split, L, rule, D): n, correct, cmd_agree (fraction of labelled query steps whose executed
-    command equals the oracle's). With keep_episodes: A3 rows also carry each episode's k and correctness ("k", "ok"),
+    command equals the oracle's). A4 rows also carry "a4", a summary of what PFC did (tasks.reinforce.summarize_stats).
+    With keep_episodes: A3 rows also carry each episode's k and correctness ("k", "ok"),
     A2 rows each episode's slot of X and correctness ("x_slot", "ok"), replay rows (A1, A5) the number of episodes
-    right at each answer of the replay, in order ("pos_correct", L + 1 counts)."""
+    right at each answer of the replay, in order ("pos_correct", L + 1 counts), A4 rows each episode's slots of X and
+    Y, correctness and trajectory statistics ("x_slot", "y_slot", "ok", "traj": {name: list})."""
     E_fixed = model.cortex.E.detach().cpu().numpy()
     groups = []
     for ci, c in enumerate(conds):
@@ -220,7 +229,7 @@ def run_eval(model, pfc, sp: SeqParams, conds: list[dict], counts: dict, rng: np
             for (ci, D, b, _), sl in zip(pack, mb.slices):
                 row = acc.setdefault((ci, D), {**{k: v for k, v in conds[ci].items() if k != "k_range"}, "D": D,
                                                "n": 0, "correct": 0, "agree": 0, "labelled": 0, "k": [], "x_slot": [],
-                                               "ok": [], "pos_correct": None})
+                                               "y_slot": [], "ok": [], "pos_correct": None, "traj": []})
                 row["n"] += b.B
                 row["correct"] += int(correct[sl].sum())
                 row["agree"] += int(agree[sl].sum())
@@ -228,6 +237,12 @@ def run_eval(model, pfc, sp: SeqParams, conds: list[dict], counts: dict, rng: np
                 if keep_episodes and b.rule in ("A2", "A3"):
                     row["k" if b.rule == "A3" else "x_slot"] += (b.k if b.rule == "A3" else b.x_slot).tolist()
                     row["ok"] += correct[sl].astype(int).tolist()
+                if b.rule == "A4":
+                    row["traj"].append(trajectory_stats(ro, b, sl))
+                    if keep_episodes:
+                        row["x_slot"] += b.x_slot.tolist()
+                        row["y_slot"] += b.y_slot.tolist()
+                        row["ok"] += correct[sl].astype(int).tolist()
                 if keep_episodes and b.rule in REPLAY_RULES:
                     times = np.flatnonzero(scored[:, sl.start])         # the group's answer steps, in order
                     pc = right[times][:, sl].sum(axis=1)
@@ -243,6 +258,11 @@ def run_eval(model, pfc, sp: SeqParams, conds: list[dict], counts: dict, rng: np
             out["x_slot"], out["ok"] = r["x_slot"], r["ok"]
         if keep_episodes and r["pos_correct"] is not None:
             out["pos_correct"] = r["pos_correct"].tolist()
+        if r["traj"]:
+            out["a4"] = summarize_stats(r["traj"])
+            if keep_episodes:
+                out["x_slot"], out["y_slot"], out["ok"] = r["x_slot"], r["y_slot"], r["ok"]
+                out["traj"] = {k: np.concatenate([t[k] for t in r["traj"]]).tolist() for k in r["traj"][0]}
         rows.append(out)
     return rows
 
@@ -339,27 +359,38 @@ def load_params(path: Path, model, pfc, opt=None) -> dict:
 # --- the training loop -----------------------------------------------------------------------------------------
 
 def train(model, pfc, sp: SeqParams, tp: TrainParams, cp: CurriculumParams, ep: EvalParams, rp: RunParams,
-          seed: int, run_dir: Path, resume: bool = False, log=print, init: Path | None = None) -> dict:
+          seed: int, run_dir: Path, resume: bool = False, log=print, init: Path | None = None,
+          init_optimizer: bool = False) -> dict:
     """Train until the curriculum stops (tasks.curriculum.done). Writes run_dir/checkpoints/latest.pt every
     rp.checkpoint_every steps, a params-only checkpoint at every widening and at the end, step<N>.pt every
     rp.keep_every steps (if set), and history.json / evals.json next to the checkpoints.
-    init: a checkpoint whose trained parameters a new run starts from (the optimizer starts fresh); ignored on resume,
-    where latest.pt holds everything. Returns {"step", "stop", "curriculum"}."""
+    init: a checkpoint whose trained parameters a new run starts from (the optimizer starts fresh unless
+    init_optimizer, M2e: then it also takes the checkpoint's optimizer state); ignored on resume, where latest.pt
+    holds everything. Returns {"step", "stop", "curriculum"}."""
     run_dir = Path(run_dir)
     ck_dir = run_dir / "checkpoints"
     opt = make_optimizer(model, pfc, tp)
     rng = make_rng(seed, TRAIN_KEY)
     cstate, history, evals, step = CurriculumState(), new_history(), [], 0
+    baseline = Baseline(tp.rl_baseline_decay, tp.rl_baseline_init) if tp.rl_rules else None
     if init is not None and not resume:
-        ck = load_params(Path(init), model, pfc)
-        log(f"initialized from {init} (its step {ck['step']}); fresh optimizer")
+        ck = load_params(Path(init), model, pfc, opt if init_optimizer else None)
+        log(f"initialized from {init} (its step {ck['step']}); "
+            f"{'its optimizer state' if init_optimizer else 'fresh optimizer'}")
     if resume:
         ck = load_params(ck_dir / "latest.pt", model, pfc, opt)
         rng.bit_generator.state = ck["numpy_rng"]
         torch.set_rng_state(ck["torch_rng"])
         cstate = CurriculumState.from_dict(ck["curriculum"])
         history, evals, step = ck["history"], ck["evals"], ck["step"]
+        for k in HISTORY_KEYS:
+            history.setdefault(k, [float("nan")] * len(history["step"]))
+        if baseline is not None:
+            baseline = Baseline.from_dict(ck["rl_baseline"])
         log(f"resumed from step {step} (level {cstate.level}, lengths {cp.lengths(cstate.level)})")
+
+    def rl_extra() -> dict:
+        return {} if baseline is None else {"rl_baseline": baseline.to_dict()}
 
     def dump():
         (run_dir / "history.json").write_text(json.dumps(history, default=jsonable))
@@ -388,13 +419,17 @@ def train(model, pfc, sp: SeqParams, tp: TrainParams, cp: CurriculumParams, ep: 
                 log(f"curriculum: level {cstate.level}, lengths {cp.lengths(cstate.level)}")
             elif chk["event"] == "last_passed":
                 log(f"curriculum: last level passed at step {step}; stop at step {step + cp.consolidate_steps}")
+            if "fail_mean" in chk:
+                fc = cp.fail_check
+                log(f"fail check at step {step}: {fc['rule']} training-split mean {chk['fail_mean']:.3f} "
+                    f"({'below' if cstate.failed else 'not below'} {fc['below']})")
         stop = cur.done(cp, cstate, step)
         if stop is not None:
             break
         tpl = dataclasses.replace(tp, lengths=cp.lengths(cstate.level))
         mb = draw_batch(model, sp, tpl, rng)
         t0 = time.perf_counter()
-        r = train_step(model, pfc, opt, mb, tpl)
+        r = train_step(model, pfc, opt, mb, tpl, baseline)
         sec = time.perf_counter() - t0
         rec = {**r, "step": step, "level": cstate.level, "sec": sec, "T": mb.T}
         for k in HISTORY_KEYS:
@@ -405,13 +440,19 @@ def train(model, pfc, sp: SeqParams, tp: TrainParams, cp: CurriculumParams, ep: 
             w = slice(-rp.log_every, None)
             m = {k: float(np.nanmean(history[k][w])) for k in ("total", "answer", "cmd", "cue", "episode_acc",
                                                                  "cmd_agree", "grad_norm", "sec")}
+            rl_msg = ""
+            if baseline is not None:
+                mr = {k: float(np.nanmean(history[k][w])) for k in ("rl", "entropy_cmd", "entropy_cue", "rl_reward")}
+                rl_msg = (f"  rl {mr['rl']:.4f}  {'/'.join(tp.rl_rules)} reward {mr['rl_reward']:.3f}  "
+                          f"H cmd {mr['entropy_cmd']:.3f} cue {mr['entropy_cue']:.3f}")
             log(f"step {step:6d}  level {cstate.level}  total {m['total']:.4f}  answer {m['answer']:.4f}  "
                 f"cmd {m['cmd']:.4f}  cue {m['cue']:.4f}  batch episode acc {m['episode_acc']:.3f}  "
-                f"cmd agree {m['cmd_agree']:.3f}  |grad| {m['grad_norm']:.3g}  {m['sec']:.2f} s/step")
+                f"cmd agree {m['cmd_agree']:.3f}  |grad| {m['grad_norm']:.3g}  {m['sec']:.2f} s/step{rl_msg}")
         if step % rp.checkpoint_every == 0:
-            save_checkpoint(ck_dir / "latest.pt", step, model, pfc, opt, rng, cstate, history, evals)
+            save_checkpoint(ck_dir / "latest.pt", step, model, pfc, opt, rng, cstate, history, evals, rl_extra())
             dump()
-    save_checkpoint(ck_dir / "latest.pt", step, model, pfc, opt, rng, cstate, history, evals, {"stop": stop})
+    save_checkpoint(ck_dir / "latest.pt", step, model, pfc, opt, rng, cstate, history, evals,
+                    {"stop": stop, **rl_extra()})
     save_checkpoint(ck_dir / "final.pt", step, model, pfc, opt, None, None, extra={"stop": stop})
     dump()
     log(f"stopped at step {step}: {stop}")
@@ -419,7 +460,10 @@ def train(model, pfc, sp: SeqParams, tp: TrainParams, cp: CurriculumParams, ep: 
 
 
 def config_summary(cfg: ModelConfig, tp: TrainParams, cp: CurriculumParams, ep: EvalParams) -> str:
+    rl = (f"; REINFORCE {tp.rl_rules} x {tp.rl_batch} on top, weight {tp.rl_weight}, entropy cmd {tp.rl_entropy_cmd} "
+          f"cue {tp.rl_entropy_cue}, baseline decay {tp.rl_baseline_decay} init {tp.rl_baseline_init}, fail check "
+          f"{cp.fail_check}" if tp.rl_rules else "")
     return (f"rules {tp.rules}, delays {tp.delays}, k_max {tp.k_max}, batch {tp.batch}, lr {tp.lr}, "
             f"lambda_aux {tp.lambda_aux}, sigma {cfg.noise_sigma}, lambda_z {cfg.activity_cost}; curriculum levels "
             f"{cp.levels}, criterion {cp.criterion} x {cp.patience}, consolidate {cp.consolidate_steps}, max "
-            f"{cp.max_steps}; eval every {ep.every}, n {ep.n}, splits {list(ep.splits)}")
+            f"{cp.max_steps}; eval every {ep.every}, n {ep.n}, splits {list(ep.splits)}{rl}")

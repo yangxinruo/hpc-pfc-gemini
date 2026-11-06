@@ -6,6 +6,7 @@ and mismatch -> S deep layer (x_rec) -> one-shot writes -> exit 1 for the next s
 
     cmd    = st_onehot(cmd_logits)                       +x, -x, +y, -y, stay, jump
     cue    = st_onehot(cue_logits);  x_cue = E^T cue       (E: the episode's own if inp.E is given)
+             on rows inp.hard: a one-hot without gradient, drawn from the softmax on rows inp.sample (M2e)
     g      = shift(g, move)                              real move
            = sum_k cmd_k shift(g, k) + cmd_jump WTA(W_gh relu(W_hs x_cue))   otherwise
     h      = relu(W_hg g - theta)
@@ -38,7 +39,7 @@ from hpcpfc_lab.model.cortex import Cortex
 from hpcpfc_lab.model.fastweights import FastWeight
 from hpcpfc_lab.model.mec import JUMP, MEC, N_MOVES
 from hpcpfc_lab.model.pfc import PFCOut
-from hpcpfc_lab.model.st import st_onehot
+from hpcpfc_lab.model.st import choose
 
 
 class HPCModel(nn.Module):
@@ -129,6 +130,8 @@ class StepInput:
     token: torch.Tensor | None = None
     query: torch.Tensor | None = None   # (B,) bool, query phase (where lesions apply); None = nowhere
     E: torch.Tensor | None = None       # (B, V + 3, N_s) per-episode embedding (variant resample_items); None = fixed E
+    hard: torch.Tensor | None = None    # (B,) bool, command and cue are one-hots without gradient (REINFORCE, M2e)
+    sample: torch.Tensor | None = None  # (B,) bool, subset of hard: command and cue drawn from their softmax
 
     @classmethod
     def make(cls, t: int, batch: int, obs=-1, move=-1, write=False, token=None, query=False) -> StepInput:
@@ -166,8 +169,8 @@ def step(model: HPCModel, pfc, st: State, inp: StepInput, relaxed: bool = False)
 
     # 1. PFC reads last step's readouts and issues commands
     out = pfc(without_hpc(st, inp.query) if pfc_alone else st, inp)
-    cmd = st_onehot(out.cmd_logits, relaxed)
-    cue = st_onehot(out.cue_logits, relaxed)
+    cmd = choose(out.cmd_logits, inp.hard, inp.sample, relaxed)
+    cue = choose(out.cue_logits, inp.hard, inp.sample, relaxed)
 
     # 2. S, superficial layer
     seen = inp.obs >= 0

@@ -6,6 +6,9 @@ Every step runs a fresh mixed batch (or a fixed one, for the overfit check) with
 labels (tasks.rollout). Optimizer: Adam with global gradient-norm clipping (spec 8's starting point).
 
 The curriculum (widening L), periodic evaluation and checkpoints are in tasks.curriculum and tasks.m2_train (M2b).
+
+M2e: rules in rl_rules (A4) are trained by REINFORCE (tasks.reinforce): rl_batch episodes of them are drawn on top of
+the `batch` episodes of the other rules, their choices are sampled and carry no straight-through gradient.
 """
 
 from __future__ import annotations
@@ -17,7 +20,8 @@ import numpy as np
 import torch
 
 from hpcpfc_lab.model.pfc import GRUPFC
-from hpcpfc_lab.tasks.mixed import TOKEN_DIM, MixedBatch, resample_items, restrict_items, sample_mixed
+from hpcpfc_lab.tasks.mixed import TOKEN_DIM, MixedBatch, mark_rl, resample_items, restrict_items, sample_mixed
+from hpcpfc_lab.tasks.reinforce import Baseline, episode_lengths, rl_losses
 from hpcpfc_lab.tasks.rollout import losses, rollout, score
 from hpcpfc_lab.tasks.seq import BINARY, SeqParams
 
@@ -30,7 +34,14 @@ class TrainParams:
     mask_unseen_items: variant (M2b): objects outside the training set are not classes of the answer and cue losses in
     training batches (tasks.mixed.restrict_items); evaluation always scores over every class.
     resample_items: variant (M2b, user 2026-11-04): every training episode draws fresh object embeddings, the markers
-    stay (tasks.mixed.resample_items); drawn from the batch's random stream after the episodes."""
+    stay (tasks.mixed.resample_items); drawn from the batch's random stream after the episodes.
+
+    REINFORCE (M2e, tasks.reinforce; no effect while rl_rules is empty):
+    rl_rules: rules whose commands and cues are trained by REINFORCE (their choices are sampled in training and carry
+    no straight-through gradient). rl_batch: episodes of rl_rules per batch, drawn uniformly over their (L, D) on top
+    of the `batch` episodes of the other rules (0: every rule shares `batch`). rl_weight: weight of L_rl.
+    rl_entropy_cmd, rl_entropy_cue: weights of the entropy bonuses. rl_baseline_decay, rl_baseline_init: the
+    per-L moving-average baseline."""
 
     rules: tuple = ("A1", "A3")
     lengths: tuple = (2, 3, 4)
@@ -44,11 +55,18 @@ class TrainParams:
     k_max: int | None = None
     mask_unseen_items: bool = False
     resample_items: bool = False
+    rl_rules: tuple = ()
+    rl_batch: int = 0
+    rl_weight: float = 1.0
+    rl_entropy_cmd: float = 0.0
+    rl_entropy_cue: float = 0.0
+    rl_baseline_decay: float = 0.9
+    rl_baseline_init: float = 0.5
 
     @classmethod
     def from_dict(cls, d: dict) -> TrainParams:
         kw = {k: v for k, v in d.items() if not k.startswith("_")}
-        for k in ("rules", "lengths", "delays"):
+        for k in ("rules", "lengths", "delays", "rl_rules"):
             if k in kw:
                 kw[k] = tuple(kw[k])
         return cls(**kw)
@@ -74,8 +92,14 @@ def make_optimizer(model, pfc, prm: TrainParams) -> torch.optim.Optimizer:
 
 def draw_batch(model, sp: SeqParams, prm: TrainParams, rng: np.random.Generator) -> MixedBatch:
     k_range = None if prm.k_max is None else (1, prm.k_max)
-    mb = sample_mixed(rng, prm.combos(), prm.batch, model.cfg.n_items, model.mec.grid.side, sp, prm.region,
-                      prm.items, k_range)
+    combos, parts = prm.combos(), None
+    if prm.rl_rules and prm.rl_batch > 0:
+        parts = [([c for c in combos if c[0] in prm.rl_rules], prm.rl_batch)]
+        combos = [c for c in combos if c[0] not in prm.rl_rules]
+    mb = sample_mixed(rng, combos, prm.batch, model.cfg.n_items, model.mec.grid.side, sp, prm.region,
+                      prm.items, k_range, parts)
+    if prm.rl_rules:
+        mark_rl(mb, prm.rl_rules)
     if prm.mask_unseen_items:
         restrict_items(mb, sp.item_sets[prm.items])
     if prm.resample_items:
@@ -83,22 +107,40 @@ def draw_batch(model, sp: SeqParams, prm: TrainParams, rng: np.random.Generator)
     return mb
 
 
-def train_step(model, pfc, opt: torch.optim.Optimizer, mb: MixedBatch, prm: TrainParams) -> dict:
-    """One optimizer step on mb. Returns the loss terms, accuracy, label agreement, gradient norm and timings."""
+def train_step(model, pfc, opt: torch.optim.Optimizer, mb: MixedBatch, prm: TrainParams,
+               baseline: Baseline | None = None) -> dict:
+    """One optimizer step on mb. Returns the loss terms, accuracy, label agreement, gradient norm and timings.
+    With REINFORCE rows (mb.rl), baseline (updated in place after the step) gives their advantages; the result
+    then also has 'rl', 'entropy_cmd', 'entropy_cue', and 'rl_reward' (the rows' mean reward)."""
     t0 = time.perf_counter()
     opt.zero_grad(set_to_none=True)
-    ro = rollout(model, pfc, mb, labels=True)
+    rl_rows = mb.rl is not None and bool(mb.rl.any())
+    ro = rollout(model, pfc, mb, labels=True, sample=rl_rows)
     t1 = time.perf_counter()
     loss = losses(ro, mb, prm.lambda_aux, model.cfg.activity_cost)
+    sc = score(ro, mb)
+    extra = {}
+    if rl_rows:
+        if baseline is None:
+            raise ValueError("a batch with REINFORCE rows needs a baseline")
+        keys = episode_lengths(mb)
+        reward = sc["episode_correct"].astype(float)
+        adv = np.where(mb.rl, reward - baseline.get(keys), 0.0)
+        rl = rl_losses(ro, mb, adv)
+        loss["total"] = (loss["total"] + prm.rl_weight * rl["rl"] - prm.rl_entropy_cmd * rl["entropy_cmd"]
+                         - prm.rl_entropy_cue * rl["entropy_cue"])
+        loss.update(rl)
+        extra["rl_reward"] = float(reward[mb.rl].mean())
     loss["total"].backward()
     params = [p for _, p in trainable(model, pfc)]
     gnorm = torch.nn.utils.clip_grad_norm_(params, prm.grad_clip)
     opt.step()
+    if rl_rows:
+        baseline.update(keys[mb.rl], reward[mb.rl])
     t2 = time.perf_counter()
-    sc = score(ro, mb)
     return {**{k: float(v.detach()) for k, v in loss.items()}, "episode_acc": sc["episode_acc"],
             "answer_acc": sc["answer_acc"], "cmd_agree": sc.get("cmd_agree"), "cue_agree": sc.get("cue_agree"),
-            "grad_norm": float(gnorm), "t_forward": t1 - t0, "t_backward": t2 - t1}
+            "grad_norm": float(gnorm), "t_forward": t1 - t0, "t_backward": t2 - t1, **extra}
 
 
 @torch.no_grad()

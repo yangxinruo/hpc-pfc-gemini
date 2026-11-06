@@ -16,6 +16,10 @@ Loss of one batch (each episode weighs the same, whatever its length):
     |z|^2(b)    mean over b's steps of the squared norm of z_t
 
 A4 gets the answer term only. Padding steps (MixedBatch.valid False) count nowhere.
+
+M2e: A4's commands and cues are trained by REINFORCE (tasks.reinforce). On its rows (MixedBatch.rl) the executed
+choices carry no straight-through gradient, so its answer term trains the answer head, the GRU and the readers but
+not the commands and cues; rollout(sample=True) draws those rows' choices from PFC's softmax on query steps.
 """
 
 from __future__ import annotations
@@ -105,8 +109,10 @@ class Rollout:
     lab_cue_used: np.ndarray | None = None
 
 
-def rollout(model, pfc, mb: MixedBatch, labels: bool = True, scan_threshold: float | None = None) -> Rollout:
-    """Run every step of mb with PFC's own choices; with labels, the oracles label each step (DAgger)."""
+def rollout(model, pfc, mb: MixedBatch, labels: bool = True, scan_threshold: float | None = None,
+            sample: bool = False) -> Rollout:
+    """Run every step of mb with PFC's own choices; with labels, the oracles label each step (DAgger).
+    sample: mb.rl's rows draw their commands and cues from PFC's softmax on query steps (else the argmax)."""
     dt = model.cfg.torch_dtype
     dev = model.cortex.E.device
     st = model.init_state(mb.start)
@@ -125,7 +131,7 @@ def rollout(model, pfc, mb: MixedBatch, labels: bool = True, scan_threshold: flo
             lab["cmd"].append(got.cmd)
             lab["cue"].append(got.cue)
             lab["cue_used"].append(got.cue_used)
-        st, out = step(model, pfc, st, mb.step_input(t, dt, dev))
+        st, out = step(model, pfc, st, mb.step_input(t, dt, dev, sample))
         if observe is not None:
             observe(t, out)
         if go is not None:

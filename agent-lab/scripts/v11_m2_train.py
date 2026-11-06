@@ -1,5 +1,5 @@
-"""M2b / M2c: train a GRU PFC on stage A (M2b: A1, A3; M2c adds A2, A5) with the curriculum over L, periodic
-evaluation and checkpoints, then the final evaluation (hpcpfc_lab.tasks.m2_train).
+"""M2b / M2c / M2e: train a GRU PFC on stage A (M2b: A1, A3; M2c adds A2, A5; M2e adds A4, trained by REINFORCE)
+with the curriculum over L, periodic evaluation and checkpoints, then the final evaluation (hpcpfc_lab.tasks.m2_train).
 
 Run from agent-lab/:
     .venv/bin/python -m scripts.v11_m2_train --config configs/v11/m2_train.json --seed 0
@@ -7,6 +7,7 @@ Run from agent-lab/:
     .venv/bin/python -m scripts.v11_m2_train --config configs/v11/m2_train.json --seed 0 --max-steps 300 \
         --eval-every 50 --checkpoint-every 100 --tag v11_m2b_pilot           # a short pilot
     .venv/bin/python -m scripts.v11_m2_train --config configs/v11/m2c_train.json --seed 0 --tag v11_m2c_train  # M2c
+    .venv/bin/python -m scripts.v11_m2_train --config configs/v11/m2e_train.json --seed 0 --tag v11_m2e_train  # M2e
 
 Writes $HPC_PFC_RUNS/lab/<stamp>_<tag>_s<seed>/ with run_meta.json, train.log (everything printed), history.json
 (per training step), evals.json (periodic evaluations), checkpoints/ (latest.pt for resuming, one at every
@@ -16,6 +17,7 @@ resumes.json and continues train.log. Figures: scripts/v11_plot_m2b.py, scripts/
 A config with an "init" block (M2c) starts each seed from another run's trained parameters:
     "init": {"checkpoint": "final.pt", "runs": {"<seed>": "<run dir relative to $HPC_PFC_RUNS>", ...}}
 The source run's model and seq settings must equal this config's; run_meta.json records the source.
+With "optimizer": true in the init block (M2e) the run also starts from the source checkpoint's optimizer state.
 """
 
 from __future__ import annotations
@@ -103,7 +105,8 @@ def main():
             res = {"step": ck["step"], "stop": ck.get("stop")}
         else:
             res = train(model, pfc, sp, tp, cp, ep, rp, seed, run_dir, resume=bool(args.resume), log=log,
-                        init=None if init is None else Path(init["checkpoint"]))
+                        init=None if init is None else Path(init["checkpoint"]),
+                        init_optimizer=bool(init and init.get("optimizer")))
         log(f"training: {time.time() - t0:.0f} s; final evaluation ...")
         fe = final_eval(model, pfc, sp, tp, ep, seed)
         (run_dir / "final_eval.json").write_text(json.dumps({"seed": seed, **res, **fe}, default=jsonable))
