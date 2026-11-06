@@ -1,5 +1,5 @@
 {
-  "_doc": "M2e (model spec 8, task spec 5; user 2026-11-05): add A4 (whether X or Y came first, answer only) to the PFC trained on A1, A2, A3, A5 in M2c. M2d found no backward beta at which the answer's gradient through HPC points to better commands or cues, so A4's commands and cues are trained by REINFORCE (reward = the answer is right, a per-L moving-average baseline); on A4's rows the executed choices carry no straight-through gradient (user 2026-11-05: cut on A4 only, the other rules as in M2c), so A4's answer cross-entropy trains the answer head, the GRU and the readers. A1, A2, A3, A5 stay in the mix with the auxiliary loss. Each seed starts from its M2c run's final.pt with its optimizer state; resample_items stays on. Otherwise as m2c_train.json.",
+  "_doc": "M2e (model spec 8, task spec 5; user 2026-11-05): add A4 (whether X or Y came first, answer only) to the PFC trained on A1, A2, A3, A5 in M2c. M2d found no backward beta at which the answer's gradient through HPC points to better commands or cues, so A4's commands and cues are trained by REINFORCE (reward = the answer is right, a per-L moving-average baseline); on A4's rows the executed choices carry no straight-through gradient (user 2026-11-05: cut on A4 only, the other rules as in M2c), so A4's answer cross-entropy trains the answer head, the GRU and the readers. A1, A2, A3, A5 stay in the mix with the auxiliary loss. Each seed starts from its M2c run's final.pt (parameters; a fresh Adam with a 500-step learning-rate warmup); resample_items stays on. Otherwise as m2c_train.json.",
   "model": {
     "periods": [
       3,
@@ -75,7 +75,7 @@
     "k_scale": 24
   },
   "train": {
-    "_doc": "TrainParams (tasks/train.py); lengths is set by the curriculum (one level: every L <= 16). Each batch: `batch` episodes of A1, A2, A3, A5 with (rule, L, D) drawn uniformly (about 16 per rule, as in M2c) plus rl_batch A4 episodes with (L, D) drawn uniformly. rl_*: REINFORCE for A4 (tasks/reinforce.py; agent's training details 2026-11-05): weight of L_rl, entropy bonus on the command distribution only (the cue's is 0), baseline per L with decay 0.9 starting at chance 0.5",
+    "_doc": "TrainParams (tasks/train.py); lengths is set by the curriculum (one level: every L <= 16). Each batch: `batch` episodes of A1, A2, A3, A5 with (rule, L, D) drawn uniformly (about 16 per rule, as in M2c) plus rl_batch A4 episodes with (L, D) drawn uniformly. rl_*: REINFORCE for A4 (tasks/reinforce.py; agent's training details 2026-11-05): weight of L_rl, entropy bonus on the command distribution only (the cue's is 0), baseline per L with decay 0.9 starting at chance 0.5. lr_warmup: the learning rate rises linearly to lr over the first 500 steps (agent 2026-11-05: starting from M2c's Adam state, the old rules' commands lost their sharpness within 70 steps and the auxiliary command loss's gradient through HPC spiked to 1e7; a fresh Adam reached 145, with the warmup 5)",
     "rules": [
       "A1",
       "A2",
@@ -105,7 +105,8 @@
     "rl_entropy_cmd": 0.01,
     "rl_entropy_cue": 0.0,
     "rl_baseline_decay": 0.9,
-    "rl_baseline_init": 0.5
+    "rl_baseline_init": 0.5,
+    "lr_warmup": 500
   },
   "curriculum": {
     "_doc": "CurriculumParams (tasks/curriculum.py): a single level with every L <= 16 for every rule (user 2026-11-05). 'Stable': every (rule, L) >= criterion on the training split at `patience` evaluations in a row, then consolidate_steps more steps; require_pass_at_stop: the stop also waits for an evaluation that passes (agent 2026-11-05: M2b saw whole-model collapses with loss spikes); max_steps caps it. Every rule including A4 has to pass (user 2026-11-05: criterion 0.9 as for the other rules). fail_check (user 2026-11-05): at step 10000, if A4's training-split accuracy averaged over L is below 0.7, stop and discuss the fallback (the comparison oracle supervising A4, then removed)",
@@ -188,9 +189,9 @@
     "log_every": 50
   },
   "init": {
-    "_doc": "each seed starts from its M2c run (user 2026-11-05); paths relative to $HPC_PFC_RUNS; parameters and the optimizer state (agent 2026-11-05: M2c's fresh Adam was followed by a dip of the old rules), the step count starts at 0",
+    "_doc": "each seed starts from its M2c run (user 2026-11-05); paths relative to $HPC_PFC_RUNS; parameters only, a fresh optimizer with the warmup in train.lr_warmup (M2c's Adam state was tried first and made the gradient explode, see train._doc), the step count starts at 0",
     "checkpoint": "final.pt",
-    "optimizer": true,
+    "optimizer": false,
     "runs": {
       "0": "lab/20261105-032725_v11_m2c_train_s0",
       "1": "lab/20261105-032727_v11_m2c_train_s1",

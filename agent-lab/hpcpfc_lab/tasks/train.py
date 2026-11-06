@@ -41,7 +41,9 @@ class TrainParams:
     no straight-through gradient). rl_batch: episodes of rl_rules per batch, drawn uniformly over their (L, D) on top
     of the `batch` episodes of the other rules (0: every rule shares `batch`). rl_weight: weight of L_rl.
     rl_entropy_cmd, rl_entropy_cue: weights of the entropy bonuses. rl_baseline_decay, rl_baseline_init: the
-    per-L moving-average baseline."""
+    per-L moving-average baseline.
+    lr_warmup (M2e): the learning rate rises linearly over the first lr_warmup steps of a run, lr * (step + 1) /
+    lr_warmup, then stays at lr (0: none; set in tasks.m2_train.train from the step, so a resume repeats it)."""
 
     rules: tuple = ("A1", "A3")
     lengths: tuple = (2, 3, 4)
@@ -62,6 +64,7 @@ class TrainParams:
     rl_entropy_cue: float = 0.0
     rl_baseline_decay: float = 0.9
     rl_baseline_init: float = 0.5
+    lr_warmup: int = 0
 
     @classmethod
     def from_dict(cls, d: dict) -> TrainParams:

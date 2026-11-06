@@ -213,7 +213,8 @@ def test_fail_check_runs_once_at_its_step():
 
 # --- a REINFORCE run: init with the optimizer state, resume ------------------------------------------------------
 
-TP = TrainParams(rules=("A1", "A4"), delays=(0,), batch=2, rl_rules=("A4",), rl_batch=3, rl_entropy_cmd=0.01)
+TP = TrainParams(rules=("A1", "A4"), delays=(0,), batch=2, rl_rules=("A4",), rl_batch=3, rl_entropy_cmd=0.01,
+                 lr_warmup=4)
 CP = CurriculumParams(levels=((2, 3),), criterion=0.0, patience=1, consolidate_steps=5, max_steps=50)
 EP = EvalParams(lengths=(2, 3), splits={"train": {"region": "train", "items": "train", "k": "train"}},
                 every=2, n=2, final_n=1, batch_max=8)
@@ -266,3 +267,6 @@ def test_reinforce_run_starts_from_the_optimizer_state_and_resumes_exactly(tmp_p
     drop = lambda evs: [{k: v for k, v in e.items() if k != "seconds"} for e in evs]
     assert drop(ck_b["evals"]) == drop(ck_a["evals"])
     assert ck_b["rl_baseline"] == ck_a["rl_baseline"]
+    assert ck_a["optimizer"]["param_groups"][0]["lr"] == TP.lr                  # warmup over after 4 steps
+    step2 = torch.load(tmp_path / "a" / "checkpoints" / "step000002.pt", weights_only=False)
+    assert step2["optimizer"]["param_groups"][0]["lr"] == pytest.approx(TP.lr * 2 / 4)   # set before step 1

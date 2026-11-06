@@ -429,6 +429,9 @@ def train(model, pfc, sp: SeqParams, tp: TrainParams, cp: CurriculumParams, ep: 
         tpl = dataclasses.replace(tp, lengths=cp.lengths(cstate.level))
         mb = draw_batch(model, sp, tpl, rng)
         t0 = time.perf_counter()
+        if tp.lr_warmup > 0:
+            for group in opt.param_groups:
+                group["lr"] = tp.lr * min(1.0, (step + 1) / tp.lr_warmup)
         r = train_step(model, pfc, opt, mb, tpl, baseline)
         sec = time.perf_counter() - t0
         rec = {**r, "step": step, "level": cstate.level, "sec": sec, "T": mb.T}
@@ -460,10 +463,11 @@ def train(model, pfc, sp: SeqParams, tp: TrainParams, cp: CurriculumParams, ep: 
 
 
 def config_summary(cfg: ModelConfig, tp: TrainParams, cp: CurriculumParams, ep: EvalParams) -> str:
+    warm = f", lr warmup {tp.lr_warmup} steps" if tp.lr_warmup else ""
     rl = (f"; REINFORCE {tp.rl_rules} x {tp.rl_batch} on top, weight {tp.rl_weight}, entropy cmd {tp.rl_entropy_cmd} "
           f"cue {tp.rl_entropy_cue}, baseline decay {tp.rl_baseline_decay} init {tp.rl_baseline_init}, fail check "
           f"{cp.fail_check}" if tp.rl_rules else "")
     return (f"rules {tp.rules}, delays {tp.delays}, k_max {tp.k_max}, batch {tp.batch}, lr {tp.lr}, "
             f"lambda_aux {tp.lambda_aux}, sigma {cfg.noise_sigma}, lambda_z {cfg.activity_cost}; curriculum levels "
             f"{cp.levels}, criterion {cp.criterion} x {cp.patience}, consolidate {cp.consolidate_steps}, max "
-            f"{cp.max_steps}; eval every {ep.every}, n {ep.n}, splits {list(ep.splits)}{rl}")
+            f"{cp.max_steps}; eval every {ep.every}, n {ep.n}, splits {list(ep.splits)}{warm}{rl}")
