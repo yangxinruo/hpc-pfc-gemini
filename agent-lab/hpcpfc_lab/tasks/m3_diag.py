@@ -341,3 +341,42 @@ def format_rule(rule: str, res: dict) -> list[str]:
             alt = k[len("readings_"):-len("_ans_linear")]
             lines.append(f"    {alt} at the cells -> answer  linear {acc(k)}  mlp {acc(f'readings_{alt}_ans_mlp')}")
     return lines
+
+
+# ---- learnability of a code at PFC's sample size (no PFC) --------------------------------------------------------
+
+def learnability(tables: dict[str, np.ndarray], rules: tuple, dp: DiagParams, rp: RoomParams, n_items: int,
+                 side: int, rng: np.random.Generator, seed: int) -> dict:
+    """For each code of the torus positions (name -> (n_pos, d), e.g. r = P_r h, MEC phases), linear and MLP probes
+    from the code at the cells PFC reads (me, X, Y; READINGS) to the answer, on room episodes drawn as collect_episodes
+    draws them (dp's split, sides, K, walks, per_condition) but without running anything: what an ideal reader could
+    learn from that many episodes. Returns rule -> {chance, name_linear, name_mlp}."""
+    region, items = rp.regions[dp.split["region"]], rp.item_sets[dp.split["items"]]
+    out = {}
+    for rule in rules:
+        names = READINGS[rule]
+        pos, ans = {k: [] for k in names}, []
+        for n in dp.sides:
+            for K in dp.n_objects:
+                for D in dp.walks:
+                    b = make_room_batch(rule, n, K, D, dp.per_condition, rng, n_items, side, region, items,
+                                        rp.query_slack, rp.disp_max)
+                    flat = lambda p: p[:, 0] * side + p[:, 1]
+                    cells = {"me": b.to_torus(b.me), "X": b.to_torus(b.local(b.x_cell)),
+                             "Y": b.to_torus(b.local(b.y_cell)) if (b.y_cell >= 0).all() else None}
+                    for k in names:
+                        pos[k].append(flat(cells[k]))
+                    ans.append(labels_of(b)[0])
+        pos = {k: np.concatenate(v) for k, v in pos.items()}
+        ans = np.concatenate(ans)
+        perm = rng.permutation(len(ans))
+        cut = int(dp.train_frac * len(perm))
+        tr, te = np.sort(perm[:cut]), np.sort(perm[cut:])
+        n_cls = n_answer_classes(rule, rp.disp_max, n_items + 3)
+        res = {"n_episodes": len(ans), "chance": chance(ans[tr], ans[te])}
+        for name, table in tables.items():
+            f = np.concatenate([table[pos[k]] for k in names], axis=1)
+            for kind, hidden in (("linear", ()), ("mlp", dp.hidden)):
+                res[f"{name}_{kind}"] = classify(f[tr], ans[tr], f[te], ans[te], n_cls, hidden, dp, seed)
+        out[rule] = res
+    return out

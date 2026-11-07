@@ -262,8 +262,9 @@ def _loss(logits: list[torch.Tensor], y: torch.Tensor) -> torch.Tensor:
 
 
 def train_and_test(feats: np.ndarray, kind: str, d_r: int | None, target: str, prm: DecodeParams, side: int,
-                   seed: int) -> dict:
-    """Train on pairs in the training region, then evaluate fresh pairs in both regions."""
+                   seed: int, return_probe: bool = False) -> dict | tuple[dict, Probe]:
+    """Train on pairs in the training region, then evaluate fresh pairs in both regions. return_probe: also return
+    the trained probe (its P is a pretrained exit 1 for learned_P; the random streams are the same either way)."""
     torch.manual_seed(seed)
     gen = torch.Generator().manual_seed(seed)
     rng = np.random.default_rng(np.random.SeedSequence(seed, spawn_key=(INPUTS.index(kind), d_r or 0,
@@ -300,4 +301,4 @@ def train_and_test(feats: np.ndarray, kind: str, d_r: int | None, target: str, p
                 out[f"acc_derived_{name}_by_gap"] = {int(m): float(ok_d[mags == m].mean()) for m in np.unique(mags)}
             by = "gap" if target in STAGE_B else "absdx"
             out[f"acc_{name}_by_{by}"] = {int(m): float(ok[mags == m].mean()) for m in np.unique(mags)}
-    return out
+    return (out, probe) if return_probe else out
