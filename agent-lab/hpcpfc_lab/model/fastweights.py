@@ -68,6 +68,16 @@ def write(fw: FastWeight, x: torch.Tensor, y: torch.Tensor, mask: torch.Tensor) 
     return FastWeight(W, P)
 
 
+def novelty(fw: FastWeight, x: torch.Tensor, delta: float) -> torch.Tensor | None:
+    """Input novelty nu(x) = delta x^T P x / |x|^2 (B,) of an RLS fast weight (None for Hebbian): about the fraction
+    of x outside the span of the inputs written so far (1 before any write, ~0 on a written input). For W_sh it is
+    the address novelty of model spec 6.3."""
+    if fw.P is None:
+        return None
+    xPx = torch.einsum("bi,bij,bj->b", x, fw.P, x)
+    return delta * xPx / (x * x).sum(dim=-1).clamp(min=1e-12)
+
+
 def ridge(X: torch.Tensor, Y: torch.Tensor, delta: float) -> torch.Tensor:
     """One-shot ridge solution Y X^T (X X^T + delta I)^{-1} = Y (X^T X + delta I)^{-1} X^T.
 

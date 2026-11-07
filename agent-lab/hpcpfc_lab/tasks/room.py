@@ -23,8 +23,9 @@ Rules (task spec 3.2; directions as in model.mec.MOVES: east +x, west -x, north 
 An episode that admits no valid question (B3, B4 with few objects) is drawn again as a whole.
 
 Answer classes extend stage A's (tasks.seq: the V + 3 items, then A4's two binary classes), so both stages can share
-one answer layout: then NEAR ("X nearer", "Y nearer"), DIRECTIONS (east, west, north, south), DX, DY (dx, dy in
--disp_max .. disp_max). The target is (T, B, 2): column 0 the answer (B1: dx), column 1 B1's dy, -1 elsewhere.
+one answer layout: then DIRECTIONS (east, west, north, south), DX, DY (dx, dy in -disp_max .. disp_max). B3 answers
+on A4's two classes (NEAR: "X nearer", "Y nearer" = "X first", "Y first"; both read "X" / "Y"; user 2026-11-06 for
+the training half). The target is (T, B, 2): column 0 the answer (B1: dx), column 1 B1's dy, -1 elsewhere.
 Single answers are scored at the last query step (the oracle holds them from the step it reads them on).
 
 The token is kept as integer fields (phase, rule, d, k) here; its vector code belongs to the training half of M3.
@@ -56,9 +57,11 @@ assert [move_index(v) for v in DIR_VEC] == [0, 1, 2, 3]
 # ---- answer classes ---------------------------------------------------------------------------------------------
 
 def answer_offsets(n_items: int, disp_max: int) -> dict[str, int]:
-    """First answer index of each class block (after stage A's items and binary classes)."""
-    near = seq_n_answers(n_items)
-    dirs = near + len(NEAR)
+    """First answer index of each class block. B3's block ("near") is A4's binary classes; the stage-B blocks
+    (directions, dx, dy) follow stage A's items and binary classes."""
+    near = n_items + 3
+    dirs = seq_n_answers(n_items)
+    assert dirs - near == len(NEAR)
     dx = dirs + len(DIRECTIONS)
     dy = dx + 2 * disp_max + 1
     return {"items": 0, "near": near, "dirs": dirs, "dx": dx, "dy": dy, "end": dy + 2 * disp_max + 1}

@@ -12,6 +12,16 @@ Token (M2, agent's choice; handoff 2026-11-04_v11-m2a-pfc):
 The rule and k are given on every query step and are zero before; k is 0 for rules without k. k is a scalar so that
 k beyond the training range lies on a direction PFC has seen (a one-hot of k cannot extrapolate by construction).
 
+Stage B (M3 training, agent's choice): groups may also be RoomBatches (tasks.room). The token then has TOKEN_DIM_AB
+entries, stage A's followed by the room rules and B2's direction:
+
+    [phase | A1 .. A5 | k / k_scale | B0 .. B4 | d one-hot (east, west, north, south)]
+
+B2's k uses the same scalar as A3's. Stage-A groups leave the new entries at zero, so a PFC extended from a stage-A
+checkpoint (new input columns for the new entries) runs them exactly as before. The answer classes are then those of
+tasks.room (stage A's, then directions, dx, dy; B3 on A4's two classes): `legal` is each episode's first answer head,
+`target2` / `legal2` the second (B1's dy; -1 / all False elsewhere). Without room groups target2 and legal2 are None.
+
 REINFORCE rows (M2e): MixedBatch.rl marks the episodes whose commands and cues are trained by REINFORCE (A4). On
 those rows every step's command and cue are one-hots without the straight-through gradient, and with sampling on
 (training) they are drawn from PFC's softmax on query steps (model.step.StepInput.hard / .sample).
@@ -26,23 +36,46 @@ import torch
 
 from hpcpfc_lab.model.mec import STAY
 from hpcpfc_lab.model.step import StepInput
+from hpcpfc_lab.tasks.room import DIRECTIONS, ROOM_RULES, RoomBatch, RoomParams, answer_blocks, make_room_batch
+from hpcpfc_lab.tasks.room import n_answers as room_n_answers
 from hpcpfc_lab.tasks.seq import PHASES, RULES, SeqBatch, SeqParams, answer_mask, make_batch
+from hpcpfc_lab.tasks.seq import n_answers as seq_n_answers
 
 TOKEN_DIM = len(PHASES) + len(RULES) + 1
 RULE_OFFSET = len(PHASES)
 K_INDEX = len(PHASES) + len(RULES)
-AUX_RULES = ("A1", "A2", "A3", "A5")     # A4 is trained from its answer only (spec 8)
+ROOM_RULE_OFFSET = TOKEN_DIM
+DIR_OFFSET = TOKEN_DIM + len(ROOM_RULES)
+TOKEN_DIM_AB = DIR_OFFSET + len(DIRECTIONS)
+AUX_RULES = ("A1", "A2", "A3", "A5") + ROOM_RULES     # A4 is trained from its answer only (spec 8)
 
 
-def token_array(b: SeqBatch, k_scale: float) -> np.ndarray:
-    """The token of every step of a SeqBatch, (T, B, TOKEN_DIM)."""
-    tok = np.zeros((b.T, b.B, TOKEN_DIM))
+def token_array(b: SeqBatch, k_scale: float, dim: int = TOKEN_DIM) -> np.ndarray:
+    """The token of every step of a SeqBatch, (T, B, dim); entries beyond TOKEN_DIM stay zero."""
+    tok = np.zeros((b.T, b.B, dim))
     n_study, t_q = b.L + 2, b.t_query
     tok[:n_study, :, PHASES.index("study")] = 1.0
     tok[n_study:t_q, :, PHASES.index("delay")] = 1.0
     tok[t_q:, :, PHASES.index("query")] = 1.0
     tok[t_q:, :, RULE_OFFSET + RULES.index(b.rule)] = 1.0
     tok[t_q:, :, K_INDEX] = b.k / float(k_scale)
+    return tok
+
+
+def room_token_array(b: RoomBatch, k_scale: float, dim: int = TOKEN_DIM_AB) -> np.ndarray:
+    """The token of every step of a RoomBatch, (T, B, dim): phase; from the query on the room rule, B2's k / k_scale
+    (in A3's k entry) and B2's direction."""
+    if dim < TOKEN_DIM_AB:
+        raise ValueError(f"a room token needs dim >= {TOKEN_DIM_AB}, got {dim}")
+    tok = np.zeros((b.T, b.B, dim))
+    n_study, t_q = b.n * b.n, b.t_query
+    tok[:n_study, :, PHASES.index("study")] = 1.0
+    tok[n_study:t_q, :, PHASES.index("delay")] = 1.0
+    tok[t_q:, :, PHASES.index("query")] = 1.0
+    tok[t_q:, :, ROOM_RULE_OFFSET + ROOM_RULES.index(b.rule)] = 1.0
+    tok[t_q:, :, K_INDEX] = b.k / float(k_scale)
+    has_d = np.flatnonzero(b.d >= 0)
+    tok[t_q:, has_d, DIR_OFFSET + b.d[has_d]] = 1.0
     return tok
 
 
@@ -66,6 +99,8 @@ class MixedBatch:
     cue_legal: np.ndarray | None = None   # (B, n_items + 3) bool, cue classes in the cue loss; None = all
     E: np.ndarray | None = None           # (B, n_items + 3, N_s) per-episode embedding (resample_items); None = fixed
     rl: np.ndarray | None = None          # (B,) bool, REINFORCE rows (M2e; mark_rl); None = none
+    target2: np.ndarray | None = None     # (T, B) second answer head's target (B1's dy), -1 = none; None without rooms
+    legal2: np.ndarray | None = None      # (B, n_answers) bool, the second head's classes (all False: no second head)
 
     @property
     def B(self) -> int:
@@ -101,8 +136,12 @@ class MixedBatch:
                          None if self.E is None else ten(self.E, dtype), hard, drawn)
 
 
-def merge(groups: list[SeqBatch], strategies: list[str | None] | None = None, k_scale: float = 24) -> MixedBatch:
-    """Stack SeqBatches (same n_items and torus) into one left-aligned, padded MixedBatch."""
+def merge(groups: list, strategies: list[str | None] | None = None, k_scale: float = 24,
+          token_dim: int | None = None, n_answers: int | None = None) -> MixedBatch:
+    """Stack SeqBatches and RoomBatches (same n_items and torus) into one left-aligned, padded MixedBatch.
+    token_dim: TOKEN_DIM without room groups, TOKEN_DIM_AB with them (default); n_answers: the answer classes
+    (default: stage A's without room groups, tasks.room's with them); a PFC extended to stage B passes both for
+    stage-A-only batches too."""
     if not groups:
         raise ValueError("no groups to merge")
     strategies = [None] * len(groups) if strategies is None else list(strategies)
@@ -111,6 +150,11 @@ def merge(groups: list[SeqBatch], strategies: list[str | None] | None = None, k_
     n_items = groups[0].n_items
     if any(g.n_items != n_items or g.side != groups[0].side for g in groups):
         raise ValueError("groups differ in n_items or torus side")
+    rooms = [g for g in groups if isinstance(g, RoomBatch)]
+    if token_dim is None:
+        token_dim = TOKEN_DIM_AB if rooms else TOKEN_DIM
+    if n_answers is None:
+        n_answers = room_n_answers(n_items, rooms[0].disp_max) if rooms else seq_n_answers(n_items)
     T = max(g.T for g in groups)
 
     def pad(a, fill):
@@ -118,24 +162,45 @@ def merge(groups: list[SeqBatch], strategies: list[str | None] | None = None, k_
         out[:a.shape[0]] = a
         return out
 
-    obs, move, write, target, query, valid, token = [], [], [], [], [], [], []
+    def widen(m):
+        out = np.zeros(n_answers, dtype=bool)
+        out[:len(m)] = m
+        return out
+
+    obs, move, write, target, target2, query, valid, token, start, legal, legal2 = ([] for _ in range(11))
     for g in groups:
         obs.append(pad(g.obs, -1))
         move.append(pad(g.move, STAY))
         write.append(pad(g.write, False))
-        target.append(pad(g.target, -1))
         q = np.zeros((g.T, g.B), dtype=bool)
         q[g.t_query:] = True
         query.append(pad(q, False))
         valid.append(pad(np.ones((g.T, g.B), dtype=bool), False))
-        token.append(pad(token_array(g, k_scale), 0.0))
-    legal = np.concatenate([np.broadcast_to(answer_mask(g.rule, n_items), (g.B, len(answer_mask(g.rule, n_items))))
-                            for g in groups])
+        m2 = np.zeros(n_answers, dtype=bool)
+        if isinstance(g, RoomBatch):
+            target.append(pad(g.target[..., 0], -1))
+            target2.append(pad(g.target[..., 1], -1))
+            token.append(pad(room_token_array(g, k_scale, token_dim), 0.0))
+            start.append(g.to_torus(np.broadcast_to(g.route[0], (g.B, 2))))
+            blocks = answer_blocks(g.rule, n_items, g.disp_max)
+            m = np.zeros(n_answers, dtype=bool)
+            m[blocks[0]] = True
+            if len(blocks) > 1:
+                m2[blocks[1]] = True
+        else:
+            target.append(pad(g.target, -1))
+            target2.append(np.full((T, g.B), -1))
+            token.append(pad(token_array(g, k_scale, token_dim), 0.0))
+            start.append(g.start)
+            m = widen(answer_mask(g.rule, n_items))
+        legal.append(np.broadcast_to(m, (g.B, n_answers)))
+        legal2.append(np.broadcast_to(m2, (g.B, n_answers)))
     aux = np.concatenate([np.full(g.B, g.rule in AUX_RULES) for g in groups])
     cat = lambda xs: np.concatenate(xs, axis=1)
-    return MixedBatch(groups=list(groups), strategies=strategies, n_items=n_items,
-                      start=np.concatenate([g.start for g in groups]), obs=cat(obs), move=cat(move), write=cat(write),
-                      target=cat(target), query=cat(query), valid=cat(valid), token=cat(token), legal=legal, aux=aux)
+    return MixedBatch(groups=list(groups), strategies=strategies, n_items=n_items, start=np.concatenate(start),
+                      obs=cat(obs), move=cat(move), write=cat(write), target=cat(target), query=cat(query),
+                      valid=cat(valid), token=cat(token), legal=np.concatenate(legal), aux=aux,
+                      target2=cat(target2) if rooms else None, legal2=np.concatenate(legal2) if rooms else None)
 
 
 def restrict_items(mb: MixedBatch, item_set: tuple) -> MixedBatch:
@@ -176,6 +241,22 @@ def mark_rl(mb: MixedBatch, rules) -> MixedBatch:
     return mb
 
 
+def sample_groups(rng: np.random.Generator, combos: list[tuple], B: int, n_items: int, side: int, sp: SeqParams,
+                  region: str = "train", items: str = "train", k_range: tuple | None = None,
+                  parts: list[tuple] | None = None) -> list[SeqBatch]:
+    """The groups of sample_mixed (same random numbers), not yet merged."""
+    all_parts = [(list(combos), int(B))] + [(list(c), int(n)) for c, n in (parts or [])]
+    counts = [np.bincount(rng.integers(len(c), size=n), minlength=len(c)) for c, n in all_parts]
+    return [make_batch(rule, L, D, int(n), rng, n_items, side, sp.regions[region], sp.item_sets[items],
+                       sp.query_slack, k_range)
+            for (c, _), cnt in zip(all_parts, counts) for (rule, L, D), n in zip(c, cnt) if n > 0]
+
+
+def a4_strategies(groups: list) -> list[str | None]:
+    """The oracle strategy of each group: "compare" for A4 (its labels are not used: no auxiliary loss), else None."""
+    return ["compare" if g.rule == "A4" else None for g in groups]
+
+
 def sample_mixed(rng: np.random.Generator, combos: list[tuple], B: int, n_items: int, side: int, sp: SeqParams,
                  region: str = "train", items: str = "train", k_range: tuple | None = None,
                  parts: list[tuple] | None = None) -> MixedBatch:
@@ -184,9 +265,15 @@ def sample_mixed(rng: np.random.Generator, combos: list[tuple], B: int, n_items:
     k_range: A3's range of k (seq.make_batch).
     parts (M2e): further (combos, B) pairs, each drawn the same way and stacked after the first part (e.g. a fixed
     number of A4 episodes on top of the others). Without parts the random numbers are those of a single draw."""
-    all_parts = [(list(combos), int(B))] + [(list(c), int(n)) for c, n in (parts or [])]
-    counts = [np.bincount(rng.integers(len(c), size=n), minlength=len(c)) for c, n in all_parts]
-    groups = [make_batch(rule, L, D, int(n), rng, n_items, side, sp.regions[region], sp.item_sets[items],
-                         sp.query_slack, k_range)
-              for (c, _), cnt in zip(all_parts, counts) for (rule, L, D), n in zip(c, cnt) if n > 0]
-    return merge(groups, ["compare" if g.rule == "A4" else None for g in groups], sp.k_scale)
+    groups = sample_groups(rng, combos, B, n_items, side, sp, region, items, k_range, parts)
+    return merge(groups, a4_strategies(groups), sp.k_scale)
+
+
+def sample_room_groups(rng: np.random.Generator, combos: list[tuple], B: int, n_items: int, side: int,
+                       rp: RoomParams, region: str = "train", items: str = "train") -> list[RoomBatch]:
+    """B fresh room episodes, each with a (rule, n, K, D_walk) drawn uniformly from `combos`, grouped by
+    combination."""
+    counts = np.bincount(rng.integers(len(combos), size=int(B)), minlength=len(combos))
+    return [make_room_batch(rule, n, K, D, int(c), rng, n_items, side, rp.regions[region], rp.item_sets[items],
+                            rp.query_slack, rp.disp_max)
+            for (rule, n, K, D), c in zip(combos, counts) if c > 0]

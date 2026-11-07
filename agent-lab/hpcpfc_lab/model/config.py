@@ -46,6 +46,10 @@ class ModelConfig:
     lesion:           "none" or "pfc_alone" (spec section 6: in the query phase PFC reads x_rec = r = n = 0
                       and its commands have no effect). HPC alone is a fixed driver in place of PFC
                       (hpcpfc_lab.tasks.oracle.HPCAlonePFC), not a lesion of the model.
+    blank_tau:        None: off. A number (M3 training, user 2026-11-06): READ reports BLANK where the address is
+                      new, x_rec = 0 ("nothing recalled") where the address novelty nu(h) = delta h^T P h / |h|^2 of
+                      W_sh (before the step's write) exceeds blank_tau (model spec 6.3; RLS only). Agent's choice
+                      of the simplest form; alternatives: a BLANK marker row of E, or nu as an input of PFC.
 
     PFC (spec 3.7; model.pfc.GRUPFC):
     n_z:              GRU units (N_z)
@@ -77,6 +81,7 @@ class ModelConfig:
     wta_scale: str = "module_mean_winner"
     dtype: str = "float64"
     lesion: str = "none"
+    blank_tau: float | None = None
     n_z: int = 128
     d_read: int = 32
     noise_sigma: float = 0.05
@@ -99,6 +104,8 @@ class ModelConfig:
             raise ValueError(f"unknown lesion {self.lesion!r}; expected one of {LESIONS}")
         if self.beta_clean_bwd is not None and self.beta_clean_bwd <= 0:
             raise ValueError(f"beta_clean_bwd must be > 0 or None, got {self.beta_clean_bwd}")
+        if self.blank_tau is not None and (self.write_rule != "rls" or self.blank_tau <= 0):
+            raise ValueError("blank_tau needs write_rule 'rls' and a value > 0 (or None)")
         if self.noise_sigma < 0 or self.activity_cost < 0:
             raise ValueError("noise_sigma and activity_cost must be >= 0")
 

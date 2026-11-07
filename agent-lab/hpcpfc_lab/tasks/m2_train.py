@@ -181,8 +181,10 @@ def spread(n: int, delays) -> list[int]:
 
 
 def run_eval(model, pfc, sp: SeqParams, conds: list[dict], counts: dict, rng: np.random.Generator, noise_seed: int,
-             batch_max: int, keep_episodes: bool = False) -> list[dict]:
+             batch_max: int, keep_episodes: bool = False, token_dim: int | None = None,
+             n_answers: int | None = None) -> list[dict]:
     """PFC's own run on fresh episodes of each condition, counts[D] episodes per (condition, D).
+    token_dim, n_answers: passed to tasks.mixed.merge (M3: a PFC extended to stage B; None = stage A's).
 
     Returns one row per (split, L, rule, D): n, correct, cmd_agree (fraction of labelled query steps whose executed
     command equals the oracle's). A4 rows also carry "a4", a summary of what PFC did (tasks.reinforce.summarize_stats).
@@ -219,7 +221,7 @@ def run_eval(model, pfc, sp: SeqParams, conds: list[dict], counts: dict, rng: np
     with torch.random.fork_rng(devices=[]), torch.no_grad():
         torch.manual_seed(int(noise_seed))
         for pack in packs:
-            mb = merge([g[2] for g in pack], None, sp.k_scale)
+            mb = merge([g[2] for g in pack], None, sp.k_scale, token_dim, n_answers)
             if any(g[3] is not None for g in pack):
                 mb.E = np.concatenate([np.broadcast_to(E_fixed, (g[2].B,) + E_fixed.shape) if g[3] is None else g[3]
                                        for g in pack])

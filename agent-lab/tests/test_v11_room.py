@@ -9,6 +9,7 @@ from hpcpfc_lab.model.mec import MOVES, STAY
 from hpcpfc_lab.tasks.room import (DIR_VEC, ROOM_RULES, answer_blocks, answer_mask, answer_offsets, delay_walk,
                                    direction_of, make_room_batch, n_answers, oracle_steps, unit_move_index)
 from hpcpfc_lab.tasks.seq import X_SHOWN_Q, Y_SHOWN_Q, make_rng
+from hpcpfc_lab.tasks.seq import answer_mask as seq_answer_mask
 from hpcpfc_lab.tasks.seq import n_answers as seq_n_answers
 
 N_ITEMS, SIDE = 100, 60
@@ -129,9 +130,10 @@ def test_b2_covers_every_direction_and_k():
 
 def test_answer_classes():
     off = answer_offsets(N_ITEMS, 8)
-    assert off["near"] == seq_n_answers(N_ITEMS)
-    assert n_answers(N_ITEMS, 8) == off["end"] == seq_n_answers(N_ITEMS) + 2 + 4 + 17 + 17
+    assert off["near"] == N_ITEMS + 3 and off["dirs"] == seq_n_answers(N_ITEMS)      # B3 on A4's two classes
+    assert n_answers(N_ITEMS, 8) == off["end"] == seq_n_answers(N_ITEMS) + 4 + 17 + 17
     masks = {r: answer_mask(r, N_ITEMS, 8) for r in ROOM_RULES}
+    assert (masks["B3"][:seq_n_answers(N_ITEMS)] == seq_answer_mask("A4", N_ITEMS)).all()
     assert not (masks["B1"] & masks["B3"]).any() and not (masks["B3"] & masks["B4"]).any()
     assert not masks["B0"][seq_n_answers(N_ITEMS) - 2:].any()      # no binary class for item rules
     assert len(answer_blocks("B1", N_ITEMS, 8)) == 2

@@ -68,8 +68,8 @@ class Baseline:
 
 
 def episode_lengths(mb: MixedBatch) -> np.ndarray:
-    """(B,) L of each episode's group."""
-    return np.concatenate([np.full(g.B, g.L) for g in mb.groups])
+    """(B,) L of each episode's group (0 for room groups, which have no L)."""
+    return np.concatenate([np.full(g.B, getattr(g, "L", 0)) for g in mb.groups])
 
 
 def masks(ro: Rollout, mb: MixedBatch, cue_labelled: bool = False) -> tuple[np.ndarray, np.ndarray]:

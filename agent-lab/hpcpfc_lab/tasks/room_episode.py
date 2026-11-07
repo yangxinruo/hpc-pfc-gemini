@@ -17,6 +17,7 @@ from dataclasses import dataclass
 import numpy as np
 import torch
 
+from hpcpfc_lab.model.fastweights import novelty
 from hpcpfc_lab.model.step import step
 from hpcpfc_lab.tasks.oracle import positions
 from hpcpfc_lab.tasks.room import RoomBatch, answer_blocks
@@ -35,11 +36,7 @@ class RoomRecord:
 
 def address_novelty(model, st, h: torch.Tensor) -> torch.Tensor | None:
     """nu(h) = delta h^T P h / |h|^2 with the RLS matrix P of st.W_sh (None for the Hebbian rule)."""
-    P = st.W_sh.P
-    if P is None:
-        return None
-    hPh = torch.einsum("bi,bij,bj->b", h, P, h)
-    return model.cfg.rls_delta * hPh / (h * h).sum(dim=-1).clamp(min=1e-12)
+    return novelty(st.W_sh, h, model.cfg.rls_delta)
 
 
 @torch.no_grad()

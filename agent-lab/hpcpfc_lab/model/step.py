@@ -12,6 +12,7 @@ and mismatch -> S deep layer (x_rec) -> one-shot writes -> exit 1 for the next s
     h      = relu(W_hg g - theta)
     s_hat  = W_sh h;  x = x_perc if observed else x_cue;  e = x - s_hat;  n = ||e||^2 / N_s
     x_rec  = clean(s_hat)                                 backward at cfg.beta_clean_bwd if set (M2d)
+           = 0 (BLANK) where nu(h) > cfg.blank_tau        nu = delta h^T P h / |h|^2, P of W_sh before the write
     write  W_sh <- (h -> E[o]),  W_hs <- (E[o] -> h)     where observed and write is on
     r      = P h
 
@@ -160,6 +161,7 @@ class StepOut:
     y: torch.Tensor | None   # answer logits from PFC
     u: torch.Tensor | None   # (B, N_g) jump input W_gh relu(W_hs x_cue); None if every element moved for real
     pfc: PFCOut | None = None   # PFC's raw output (logits before the straight-through argmax), for the losses
+    nu: torch.Tensor | None = None   # (B,) address novelty of h before the step's write (only with cfg.blank_tau)
 
 
 def step(model: HPCModel, pfc, st: State, inp: StepInput, relaxed: bool = False) -> tuple[State, StepOut]:
@@ -198,6 +200,11 @@ def step(model: HPCModel, pfc, st: State, inp: StepInput, relaxed: bool = False)
     s_hat = st.W_sh.read(h)
     e, n = compare(s_hat, torch.where(seen.unsqueeze(-1), x_perc, x_cue))
     x_rec = cortex.clean(s_hat, inp.E, cfg.beta_clean_bwd)
+    nu = None
+    if cfg.blank_tau is not None:   # READ reports BLANK on a new address (model spec 6.3)
+        with torch.no_grad():
+            nu = fwm.novelty(st.W_sh, h, cfg.rls_delta)
+        x_rec = torch.where((nu > cfg.blank_tau).unsqueeze(-1), torch.zeros_like(x_rec), x_rec)
 
     # 6. one-shot writes where an item is observed and writing is on
     W_sh, W_hs = st.W_sh, st.W_hs
@@ -210,4 +217,4 @@ def step(model: HPCModel, pfc, st: State, inp: StepInput, relaxed: bool = False)
     # 7. exit 1, read by PFC at t + 1
     r = model.exit1(h)
     new = State(g=g, h=h, x_perc=x_perc, x_rec=x_rec, r=r, n=n, W_sh=W_sh, W_hs=W_hs, z=out.z)
-    return new, StepOut(cmd=cmd, cue=cue, x_cue=x_cue, s_hat=s_hat, e=e, y=out.y, u=u, pfc=out)
+    return new, StepOut(cmd=cmd, cue=cue, x_cue=x_cue, s_hat=s_hat, e=e, y=out.y, u=u, pfc=out, nu=nu)

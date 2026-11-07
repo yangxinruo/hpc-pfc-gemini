@@ -150,3 +150,35 @@ def test_config_from_dict_and_validation(tmp_path):
             ModelConfig(**bad)
     raw = json.loads((Path(__file__).parents[1] / "configs/v11/m0_torus2d.json").read_text())
     assert dataclasses.asdict(model_config_from_dict(raw["model"])) == dataclasses.asdict(ModelConfig())
+
+
+def test_blank_on_new_addresses():
+    """blank_tau (M3 training): x_rec = 0 where the address was never written (read before the step's write), the
+    recall itself on a written address; without it nu is not computed and x_rec is the recall everywhere."""
+    on = build_model(ModelConfig(blank_tau=0.05), seed=0)
+    off = build_model(ModelConfig(), seed=0)
+    B, east, west = 2, MOVES.index((1, 0)), MOVES.index((-1, 0))
+    outs = {}
+    for name, m in (("on", on), ("off", off)):
+        st = m.init_state(np.zeros((B, 2), dtype=int))
+        pfc = IdlePFC(B, 103)
+        rows = []
+        # step 0: stay and see item 3 (address (0, 0) is new when read); step 1: east, see 4; step 2: back west
+        for t, (mv, obs) in enumerate(((STAY, 3), (east, 4), (west, -1))):
+            st, out = step(m, pfc, st, StepInput.make(t, B, obs=obs, move=mv, write=True))
+            rows.append((st.x_rec.clone(), out.nu))
+        outs[name] = rows
+    (x0, nu0), (x1, nu1), (x2, nu2) = outs["on"]
+    assert torch.all(x0 == 0) and torch.all(x1 == 0)            # both read before their write
+    assert (nu0 > 0.99).all() and (nu1 > 0.05).all() and (nu2 < 1e-3).all()
+    assert torch.allclose(x2, on.cortex.E[3].expand(B, -1), atol=1e-3)
+    assert torch.equal(x2, outs["off"][2][0])                    # a written address: the same recall
+    assert all(nu is None for _, nu in outs["off"])
+    assert not torch.all(outs["off"][1][0] == 0)                 # without BLANK: a blend of what was written
+
+
+def test_blank_needs_rls():
+    with pytest.raises(ValueError):
+        ModelConfig(write_rule="hebb", blank_tau=0.05)
+    with pytest.raises(ValueError):
+        ModelConfig(blank_tau=0.0)
