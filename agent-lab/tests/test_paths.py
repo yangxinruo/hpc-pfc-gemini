@@ -92,3 +92,14 @@ def test_write_run_meta_dirty_writes_patch(repo, tmp_path):
     assert meta["dirty"] is True
     assert meta["shared_task_version"] == "T0-v1"
     assert "+changed" in (run_dir / "uncommitted.patch").read_text()
+
+
+def test_git_state_of_a_snapshot(tmp_path, monkeypatch):
+    """A code snapshot without .git (the cluster's code/ area): the commit comes from $HPC_PFC_COMMIT."""
+    monkeypatch.setenv("GIT_CEILING_DIRECTORIES", str(tmp_path.parent))
+    monkeypatch.delenv(paths.COMMIT_ENV, raising=False)
+    with pytest.raises(RuntimeError):
+        paths.git_state(tmp_path)
+    monkeypatch.setenv(paths.COMMIT_ENV, "abc123")
+    st = paths.git_state(tmp_path)
+    assert st["commit"] == "abc123" and st["branch"] == "(snapshot)" and not st["dirty"]

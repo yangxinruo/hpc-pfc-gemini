@@ -1,64 +1,63 @@
-# 在 Hoffman2 上跑 M2 训练
+# 在 Hoffman2 上训练（经 h2agent gateway）
 
-这里的脚本用来把 `scripts/v11_m2_train.py` 的训练放到 UCLA Hoffman2（Slurm）上跑：一个 seed 一个 array task，
-24 小时到点后由下一个排队的作业从 `latest.pt` 接着跑。M2e（2026-11-05）时写的，还没在 Hoffman2 上试过；
-账号、CPU 类型和数据传输节点要用户确认后再填。
+agent 只通过 `ssh h2agent '<action> ...'` 和 `/opt/homebrew/bin/rsync` 用 Hoffman2，规则和全部命令见用户的 `hoffman2` skill
+（`ssh h2agent help` 打印 gateway 的说明和限额）。这里只记本项目的做法。2026-11-06 起（M3 训练）。
+M2e 时写的直接登录版脚本（setup.sh、m2_train.sbatch、submit_chain.sh、sync.sh）没用过，已被这里的做法取代。
 
-- 这个负载是 CPU、float64、Python 开销为主，GPU 没用。只申请 CPU 节点。
-- Hoffman2 上单核可能比 M4 Pro 慢（没实测）。好处是几个 seed 和变体可以同时跑，不占笔记本。
-- 下面的数字和命令来自 2026-11-05 读的公开文档（https://www.hoffman2.idre.ucla.edu/）：
-  Slurm 登录 `hoffman2.oarc.ucla.edu`；campus 作业最长 24 小时，不写 `--time` 默认 2 小时；
-  `$HOME` 60 GB、不清理；`$SCRATCH` 2 TB，文件 14 天后可能被删；Python 用 `module load python/3.12.13`；
-  不要在登录节点上算东西。
+- 负载是 CPU、float64、Python 开销为主，只用 CPU 节点。
+- 一个 run 要在同一种平台上跑完（Linux 和 Mac 的 BLAS 不同，结果不逐位相同）。不指定 CPU 型号时，chain 的后一个作业
+  可能落在别的 CPU 上，续跑就不再逐位相同（训练本身照常）；每个作业的 log 第一行记了 CPU 型号。
 
-## 一次性准备
+## 代码和环境
 
-1. **代码**（二选一，由用户定）：
-   - push 这个 branch 到 GitHub，在 Hoffman2 上 `git clone`；
-   - 不 push：在笔记本上 `scripts/hoffman2/sync.sh code <branch>` 把 branch 打成 bundle 拷过去，
-     在 Hoffman2 上 `git clone -b <branch> ~/hpc_pfc.bundle ~/hpc_pfc`。commit 号和本地一样，`run_meta.json` 照常记录。
-2. **环境**：在交互式计算节点上运行 `setup.sh`（建 `agent-lab/.venv`，装 CPU 版 torch 和 `requirements.lock`，跑快测试）：
-   ```bash
-   srun --time=01:00:00 --cpus-per-task=2 --mem=8G --pty $SHELL -l
-   bash ~/hpc_pfc/agent-lab/scripts/hoffman2/setup.sh
-   ```
-3. **起点的 checkpoint**：M2e 从 M2c 三个 run 的 `final.pt` 开始。在笔记本上：
-   ```bash
-   export HOFFMAN2_USER=<用户名>
-   scripts/hoffman2/sync.sh inputs ~/Dev/runs/hpc_pfc/lab/20261105-032725_v11_m2c_train_s0 \
-       ~/Dev/runs/hpc_pfc/lab/20261105-032727_v11_m2c_train_s1 ~/Dev/runs/hpc_pfc/lab/20261105-032729_v11_m2c_train_s2
-   ```
-   约 10 MB。Hoffman2 上的 runs 默认放 `~/runs/hpc_pfc`（`HPC_PFC_RUNS`）。
-4. **测速**（先跑一次再决定）：在交互式节点上
-   `.venv/bin/python -m scripts.v11_m2e_check --config configs/v11/m2e_train.json --seeds 0 --skip a`，
-   看 e 那一行的每步秒数。检查 a 要和 Mac 上的 M2c 逐位相同，换了平台（BLAS 不同）预计对不上，所以跳过。
+- 只上传 `agent-lab/` 这一层（它不 import repo 里别的目录），commit 必须干净：
+  ```bash
+  C=$(git rev-parse HEAD)
+  git archive --format=tar "$C:agent-lab" | ssh h2agent "upload-code hpc-pfc $C"
+  ```
+  所以 snapshot 的根目录就是 `agent-lab/`，gateway 要的 `requirements.txt` 在 `agent-lab/requirements.txt`
+  （版本同 `requirements.lock`，torch 用 CPU 版）。
+- snapshot 里没有 `.git`：作业设 `HPC_PFC_COMMIT=$H2AGENT_COMMIT`，`run_meta.json` 的 commit 从这里来（`hpcpfc_lab.paths`）。
+- 环境：`ssh h2agent "setup-env hpc-pfc $C"`，`ssh h2agent "list-envs hpc-pfc"` 直到 ready。同一个 requirements 复用同一个环境。
 
-## 提交
+## 起点的 checkpoint
 
-在登录节点上（`sbatch` 只是排队）：
+M3 从 seed 2 的 M2e-cue run 开始。把那个 run 的 `run_meta.json` 和 `checkpoints/final.pt` 放到 data 区（只增不改）：
 
 ```bash
-export HPCPFC_ACCOUNT=<pi_...>          # 只有一个 account 时可以不设
-export HPCPFC_CPU=intel-gold-6342       # 同一个 run 的所有作业用同一种 CPU，续跑才逐位相同
-~/hpc_pfc/agent-lab/scripts/hoffman2/submit_chain.sh configs/v11/m2e_train.json v11_m2e_train 0-2 3
-squeue -u $USER
+R=/opt/homebrew/bin/rsync
+SRC=~/Dev/runs/hpc_pfc/lab/20261106-011005_v11_m2e_cue_train_s2
+mkdir -p /tmp/m2e-cue-s2/$(basename $SRC)/checkpoints
+cp $SRC/run_meta.json /tmp/m2e-cue-s2/$(basename $SRC)/
+cp $SRC/checkpoints/final.pt /tmp/m2e-cue-s2/$(basename $SRC)/checkpoints/
+$R -a /tmp/m2e-cue-s2/ h2agent:data/hpc-pfc/m2e-cue-s2/
 ```
 
-- 3 个作业串起来，每个最多 24 小时，后一个从前一个的 `latest.pt` 接着跑（每 500 步存一次，到点最多丢 500 步）。
-  run 已经结束的作业会直接退出。
-- 日志：`~/runs/hpc_pfc/slurm_logs/<tag>_s<seed>.out`，训练本身的 log 在 run 目录的 `train.log`。
+## 一个训练 run
 
-## 取回结果
+1. `ssh h2agent "new-run hpc-pfc <name> --commit $C --purpose '<这个 run 测什么>'"`
+2. 在 `~/ClusterResults/hpc-pfc/_staging/<name>/` 放 `job.sh`（复制 `train_job.sh`，按需改 `#SBATCH` 的
+   `--array`、`--time`、`--mem`）和 `job.conf`，例如：
+   ```bash
+   SCRIPT=scripts.v11_m3_train
+   CONFIG=configs/v11/m3_train.json
+   TAG=v11_m3_train
+   INIT_RUN=m2e-cue-s2/20261106-011005_v11_m2e_cue_train_s2
+   EXTRA_ARGS=""
+   MARGIN_SEC=1800
+   ```
+   `$R -a ~/ClusterResults/hpc-pfc/_staging/<name>/ h2agent:runs/hpc-pfc/<runid>/`
+3. 先 pilot（`--array=1-1`、`--time=00:45:00`、`EXTRA_ARGS="--max-steps 30 --final-n 1"`），看每步秒数和
+   `Maximum resident set size`，再按 1.5 倍定正式的资源。
+4. `ssh h2agent "submit runs/hpc-pfc/<runid> job.sh --dry-run"`，再去掉 `--dry-run`；超过 24 小时用 `--chain N`。
+   训练在离时限 `MARGIN_SEC` 秒时停在一步的边界、写 `latest.pt`，下一个作业从那里接着跑；跑完写 `DONE`，后面的作业直接退出。
 
-在笔记本上：
+## 取回
 
 ```bash
-scripts/hoffman2/sync.sh pull 'lab/*_v11_m2e_train_s*'      # 不带每 250 步的 step<N>.pt；加 --with-steps 才带
-.venv/bin/python -m scripts.v11_plot_m2e --runs <三个 run 目录>
+ssh h2agent "promote runs/hpc-pfc/<runid> outputs logs run.json"
+$R -a h2agent:results/hpc-pfc/<runid>/ ~/ClusterResults/hpc-pfc/<runid>/
 ```
 
-## 注意
-
-- Linux 和 Mac 上的结果不会逐位相同（BLAS 不同），一个 run 要在同一个地方跑完；同一种 CPU 上续跑逐位相同。
-- 节点能不能上网（pip、git）文档里没写，`setup.sh` 需要能连 PyPI 和 download.pytorch.org。
-- 不改 `core/`、`shared/`；runs 不进 repo。
+然后写 `~/ClusterResults/hpc-pfc/<runid>/SUMMARY.md`，把 `outputs/lab/<run>` 复制到 `$HPC_PFC_RUNS/lab/` 下画图。
+scratch 上 14 天不动的文件会被删，取回后 `ssh h2agent "rm runs/hpc-pfc/<runid>"`。
