@@ -22,6 +22,15 @@ Targets:
     order_dx      the pairs of "order", but the probe names dx itself (2 order_max_dx + 1 classes); acc_sign is the
                   order read from that answer. A diagnostic: does asking for dx instead of its sign change what the
                   probe learns?
+
+Stage B targets (M3; points uniform in a box of side disp_max + 1, i.e. one room of the largest side, inside the
+region in x and anywhere in y), each asked in two ways, as the M1 diagnostic did for A4:
+    near            three points (me, X, Y), no Manhattan ties; label: X nearer to me (class 0) or Y (B3)
+    near_disp       the same triples; the probe names X - me and Y - me (four heads of 2 disp_max + 1 classes);
+                    acc_derived is B3's answer read from them (a tie counts as wrong)
+    direction       two points (X, Y), |dx| != |dy|; label: X east / west / north / south of Y by the larger axis (B4)
+    direction_disp  the same pairs; the probe names X - Y (two heads); acc_derived is B4's answer read from them
+B1 is "displacement" itself. Accuracy by "gap" (|d_X - d_Y| for near, ||dx| - |dy|| for direction) instead of |dx|.
 """
 
 from __future__ import annotations
@@ -33,7 +42,8 @@ import torch
 from torch import nn
 
 INPUTS = ("learned_P", "random_P", "h", "mec_phase", "place")
-TARGETS = ("order", "displacement", "order_dx")
+TARGETS = ("order", "displacement", "order_dx", "near", "near_disp", "direction", "direction_disp")
+STAGE_B = ("near", "near_disp", "direction", "direction_disp")    # appended: M1's random streams are unchanged
 BOTTLENECKED = ("learned_P", "random_P")
 
 
@@ -131,10 +141,74 @@ def sample_pairs(rng: np.random.Generator, n: int, target: str, region: tuple, s
     return a, b, np.stack([dx + m, dy + m], axis=1), dx
 
 
+def _direction(dx: np.ndarray, dy: np.ndarray) -> np.ndarray:
+    """East, west, north, south (0 .. 3, as model.mec.MOVES) by the larger axis; -1 where |dx| == |dy|."""
+    d = np.where(np.abs(dx) > np.abs(dy), np.where(dx > 0, 0, 1), np.where(dy > 0, 2, 3))
+    return np.where(np.abs(dx) == np.abs(dy), -1, d)
+
+
+def _box_points(rng: np.random.Generator, n: int, k: int, region: tuple, side: int, box: int) -> np.ndarray:
+    """(n, k, 2) points: k per sample, uniform in a box x box square inside the x-range `region`, y anywhere."""
+    lo, hi = region
+    if hi - lo < box:
+        raise ValueError(f"region {region} narrower than the box {box}")
+    corner = np.stack([rng.integers(lo, hi - box + 1, size=n), rng.integers(0, side, size=n)], axis=1)
+    return corner[:, None, :] + rng.integers(0, box, size=(n, k, 2))
+
+
+def sample_points(rng: np.random.Generator, n: int, target: str, region: tuple, side: int, prm: DecodeParams):
+    """Flat indices of the points of n samples (a list of (n,) arrays: two, or three for near*), labels, and the
+    value accuracy is broken down by (|dx| for M1's targets, the gap for stage B's)."""
+    if target not in STAGE_B:
+        a, b, y, dx = sample_pairs(rng, n, target, region, side, prm)
+        return [a, b], y, np.abs(dx)
+    m, k = prm.disp_max, 3 if target.startswith("near") else 2
+    pts, need = [], n
+    while need > 0:
+        p = _box_points(rng, 2 * need + 16, k, region, side, m + 1)
+        if k == 3:
+            dist = np.abs(p[:, 1:] - p[:, :1]).sum(axis=-1)
+            ok = dist[:, 0] != dist[:, 1]
+        else:
+            d = p[:, 0] - p[:, 1]
+            ok = np.abs(d[:, 0]) != np.abs(d[:, 1])
+        pts.append(p[ok][:need])
+        need -= len(pts[-1])
+    p = np.concatenate(pts)
+    idx = [np.mod(p[:, i, 0], side) * side + np.mod(p[:, i, 1], side) for i in range(k)]
+    if k == 3:
+        dX, dY = p[:, 1] - p[:, 0], p[:, 2] - p[:, 0]
+        distX, distY = np.abs(dX).sum(axis=1), np.abs(dY).sum(axis=1)
+        gap = np.abs(distX - distY)
+        if target == "near":
+            return idx, (distX > distY).astype(np.int64), gap
+        return idx, np.concatenate([dX, dY], axis=1) + m, gap
+    d = p[:, 0] - p[:, 1]
+    gap = np.abs(np.abs(d[:, 0]) - np.abs(d[:, 1]))
+    if target == "direction":
+        return idx, _direction(d[:, 0], d[:, 1]), gap
+    return idx, d + m, gap
+
+
+def derived_answer(target: str, pred: np.ndarray, m: int) -> np.ndarray:
+    """The stage-B answer from named displacements pred (n, heads) of class indices; -1 where undecided."""
+    d = pred - m
+    if target == "near_disp":
+        distX, distY = np.abs(d[:, :2]).sum(axis=1), np.abs(d[:, 2:]).sum(axis=1)
+        return np.where(distX == distY, -1, (distX > distY).astype(np.int64))
+    if target == "direction_disp":
+        return _direction(d[:, 0], d[:, 1])
+    raise ValueError(f"no derived answer for {target!r}")
+
+
+def n_points(target: str) -> int:
+    return 3 if target.startswith("near") else 2
+
+
 # ---- probe --------------------------------------------------------------------------------------------------------
 
 class Probe(nn.Module):
-    """features of A and B (shared readout P for exit 1) -> MLP -> heads."""
+    """features of the points (shared readout P for exit 1) -> MLP -> heads."""
 
     def __init__(self, feats: torch.Tensor, kind: str, d_r: int | None, target: str, prm: DecodeParams,
                  gen: torch.Generator):
@@ -149,39 +223,42 @@ class Probe(nn.Module):
             else:
                 self.register_buffer("P", P)
             n_in = d_r
-        layers, width = [], 2 * n_in
+        layers, width = [], n_points(target) * n_in
         for h in prm.hidden:
             layers += [nn.Linear(width, h), nn.ReLU()]
             width = h
         self.body = nn.Sequential(*layers)
         n_cls = 2 * prm.disp_max + 1
-        if target == "order":
+        if target in ("order", "near"):
             heads = [nn.Linear(width, 2)]
         elif target == "order_dx":
             heads = [nn.Linear(width, 2 * prm.order_max_dx + 1)]
+        elif target == "direction":
+            heads = [nn.Linear(width, 4)]
         else:
-            heads = [nn.Linear(width, n_cls), nn.Linear(width, n_cls)]
+            heads = [nn.Linear(width, n_cls) for _ in range(4 if target == "near_disp" else 2)]
         self.heads = nn.ModuleList(heads)
 
     def readout(self, idx: torch.Tensor) -> torch.Tensor:
         f = self.feats[idx]
         return f @ self.P.T if self.kind in BOTTLENECKED else f
 
-    def forward(self, a: torch.Tensor, b: torch.Tensor) -> list[torch.Tensor]:
-        z = self.body(torch.cat([self.readout(a), self.readout(b)], dim=1))
+    def forward(self, *points: torch.Tensor) -> list[torch.Tensor]:
+        z = self.body(torch.cat([self.readout(p) for p in points], dim=1))
         return [head(z) for head in self.heads]
 
 
 def _correct(logits: list[torch.Tensor], y: torch.Tensor) -> torch.Tensor:
+    """Right when every head is."""
     if len(logits) == 1:
         return logits[0].argmax(dim=1) == y
-    return (logits[0].argmax(dim=1) == y[:, 0]) & (logits[1].argmax(dim=1) == y[:, 1])
+    return torch.stack([lg.argmax(dim=1) == y[:, i] for i, lg in enumerate(logits)]).all(dim=0)
 
 
 def _loss(logits: list[torch.Tensor], y: torch.Tensor) -> torch.Tensor:
     if len(logits) == 1:
         return nn.functional.cross_entropy(logits[0], y)
-    return nn.functional.cross_entropy(logits[0], y[:, 0]) + nn.functional.cross_entropy(logits[1], y[:, 1])
+    return sum(nn.functional.cross_entropy(lg, y[:, i]) for i, lg in enumerate(logits))
 
 
 def train_and_test(feats: np.ndarray, kind: str, d_r: int | None, target: str, prm: DecodeParams, side: int,
@@ -196,8 +273,8 @@ def train_and_test(feats: np.ndarray, kind: str, d_r: int | None, target: str, p
     train_region = prm.regions["train"]
     curve = []
     for it in range(prm.steps):
-        a, b, y, _ = sample_pairs(rng, prm.batch, target, train_region, side, prm)
-        logits = probe(torch.as_tensor(a), torch.as_tensor(b))
+        pts, y, _ = sample_points(rng, prm.batch, target, train_region, side, prm)
+        logits = probe(*[torch.as_tensor(p) for p in pts])
         loss = _loss(logits, torch.as_tensor(y))
         opt.zero_grad()
         loss.backward()
@@ -207,13 +284,20 @@ def train_and_test(feats: np.ndarray, kind: str, d_r: int | None, target: str, p
     out = {"input": kind, "d_r": d_r, "target": target, "loss_curve": curve}
     with torch.no_grad():
         for name, region in prm.regions.items():
-            a, b, y, dx = sample_pairs(rng, prm.n_eval, target, region, side, prm)
-            logits = probe(torch.as_tensor(a), torch.as_tensor(b))
+            pts, y, mags = sample_points(rng, prm.n_eval, target, region, side, prm)
+            logits = probe(*[torch.as_tensor(p) for p in pts])
             ok = _correct(logits, torch.as_tensor(y)).numpy()
             out[f"acc_{name}"] = float(ok.mean())
             if target == "order_dx":
                 pred_dx = logits[0].argmax(dim=1).numpy() - prm.order_max_dx
+                dx = y - prm.order_max_dx
                 out[f"acc_sign_{name}"] = float((np.sign(pred_dx) == np.sign(dx)).mean())
-            mags = np.abs(dx)
-            out[f"acc_{name}_by_absdx"] = {int(m): float(ok[mags == m].mean()) for m in np.unique(mags)}
+            if target in ("near_disp", "direction_disp"):
+                pred = np.stack([lg.argmax(dim=1).numpy() for lg in logits], axis=1)
+                truth = derived_answer(target, y, prm.disp_max)
+                ok_d = derived_answer(target, pred, prm.disp_max) == truth
+                out[f"acc_derived_{name}"] = float(ok_d.mean())
+                out[f"acc_derived_{name}_by_gap"] = {int(m): float(ok_d[mags == m].mean()) for m in np.unique(mags)}
+            by = "gap" if target in STAGE_B else "absdx"
+            out[f"acc_{name}_by_{by}"] = {int(m): float(ok[mags == m].mean()) for m in np.unique(mags)}
     return out

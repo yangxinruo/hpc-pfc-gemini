@@ -1,0 +1,38 @@
+{
+  "_doc": "M3 exit-1 decoding check (stage B; docs/PLAN.md M3, model spec 3.6 and 10.1): can a probe read B1's displacement, B3's 'who is nearer to me' and B4's 'on which side' from two or three readouts, trained in the region x in [0, 30) and tested in [30, 60)? Each of B3 and B4 asked two ways (user 2026-11-06, as the M1 diagnostic): the categorical answer itself, or the displacements with the answer derived from them. Inputs: r = P_r h learned / random (d_r 16, the spec's default), h itself, MEC phases (cos, sin), idealized place cells (control). 16000 steps for every input (M1: learned P_r needs ~16000 to fit the displacement). See hpcpfc_lab/model/exit1_decode.py.",
+  "model": {
+    "periods": [3, 4, 5],
+    "dim": 2,
+    "n_h": 400,
+    "conn_prob": 0.6,
+    "theta": 0.5,
+    "mask": "vhash",
+    "n_s": 128,
+    "n_items": 100,
+    "beta_clean": 20.0,
+    "write_rule": "rls",
+    "rls_delta": 0.01,
+    "write_grad": false,
+    "d_r": 16,
+    "beta_wta": 30.0,
+    "wta_scale": "module_mean_winner",
+    "dtype": "float64",
+    "lesion": "none"
+  },
+  "decode": {
+    "inputs": ["learned_P", "random_P", "h", "mec_phase", "place"],
+    "d_r": [16],
+    "targets": ["displacement", "near", "near_disp", "direction", "direction_disp"],
+    "regions": {"train": [0, 30], "test": [30, 60]},
+    "order_max_dx": 25,
+    "disp_max": 8,
+    "hidden": [256, 256],
+    "steps": 16000,
+    "batch": 512,
+    "lr": 0.001,
+    "n_eval": 20000,
+    "place_spacing": 3,
+    "place_sigma": 1.5
+  },
+  "seeds": [0, 1, 2]
+}
