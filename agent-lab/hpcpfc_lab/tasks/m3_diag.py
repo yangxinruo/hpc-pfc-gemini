@@ -16,7 +16,8 @@ Checks, each on a checkpoint of the run (the start, step000000.pt, and the end, 
     episodes  PFC's own run on fresh training-split episodes (B2 is a control that PFC does), recording r read at
               every step and z; per episode the readouts at me (query step 0), X and Y (the first later query step
               that reads X's, Y's cell)
-    readings  (1) on those episodes: linear and MLP probes from the readouts PFC read at me, X (, Y) to the answer
+    readings  (1) on those episodes: linear and MLP probes from the readouts PFC read at me, X (, Y) to the answer;
+              the same probes from another code of those cells (MEC phases: what if exit 1 carried them)
     memory    (2), (3): from z at the last query step, linear and MLP probes for the answer and for the
               displacements (B1 X - me; B3 X - me, Y - me; B4 X - Y), and ridge regressions for each readout
               (R^2 on held-out episodes)
@@ -151,9 +152,10 @@ def episode_record(b: RoomBatch, ro: Rollout, r: np.ndarray, ok: np.ndarray, E: 
     T, tq, B = b.T, b.t_query, b.B
     read_pos = ro.pos[tq - 1:T - 1]                     # (T_q, B, 2): position of the state read at each query step
     rows = np.arange(B)
+    flat = lambda pos: pos[:, 0] * b.side + pos[:, 1]
     rec = {"ok": ok.astype(bool), "n": np.full(B, b.n), "K": np.full(B, b.K), "D": np.full(B, b.D_walk),
            "z_ans": ro.z[T - 1].detach().cpu().numpy(), "r_me": r[tq],
-           "me_read": (read_pos[0] == b.to_torus(b.me)).all(axis=-1)}
+           "me_read": (read_pos[0] == b.to_torus(b.me)).all(axis=-1), "p_me": flat(b.to_torus(b.me))}
     for name, cell in (("X", b.x_cell), ("Y", b.y_cell)):
         if (cell < 0).any():
             continue
@@ -161,6 +163,7 @@ def episode_record(b: RoomBatch, ro: Rollout, r: np.ndarray, ok: np.ndarray, E: 
         hit[0] = False                                  # query step 0 reads me
         t = np.where(hit.any(axis=0), hit.argmax(axis=0), -1)
         rec[f"t_{name}"] = t
+        rec[f"p_{name}"] = flat(b.to_torus(b.local(cell)))
         rec[f"r_{name}"] = np.where((t >= 0)[:, None], r[tq + np.maximum(t, 0), rows], 0.0)
     ans, disp = labels_of(b)
     rec["ans"] = ans
@@ -274,8 +277,9 @@ def n_answer_classes(rule: str, disp_max: int, n_vocab: int) -> list[int]:
 
 
 def probe_rule(ep: dict, rule: str, dp: DiagParams, disp_max: int, n_vocab: int, rng: np.random.Generator,
-               seed: int) -> dict:
-    """The readings and memory probes on one rule's episodes."""
+               seed: int, alt_feats: dict[str, np.ndarray] | None = None) -> dict:
+    """The readings and memory probes on one rule's episodes. alt_feats: other codes of the torus positions
+    (name -> (n_pos, d)) for the readings probe at the same cells (e.g. MEC phases: what if exit 1 carried them)."""
     m = 2 * disp_max + 1
     visited = np.ones(len(ep["ok"]), dtype=bool)
     for name in READINGS[rule]:
@@ -310,6 +314,10 @@ def probe_rule(ep: dict, rule: str, dp: DiagParams, disp_max: int, n_vocab: int,
         out["chance_visited"] = chance(ans[tv], ans[ev])
         for kind, hidden in (("linear", ()), ("mlp", dp.hidden)):
             out[f"readings_ans_{kind}"] = classify(feats[tv], ans[tv], feats[ev], ans[ev], n_cls, hidden, dp, seed)
+        for alt, table in (alt_feats or {}).items():
+            f = np.concatenate([table[ep[f"p_{name}"]] for name in READINGS[rule]], axis=1)
+            for kind, hidden in (("linear", ()), ("mlp", dp.hidden)):
+                out[f"readings_{alt}_ans_{kind}"] = classify(f[tv], ans[tv], f[ev], ans[ev], n_cls, hidden, dp, seed)
     return out
 
 
@@ -328,4 +336,8 @@ def format_rule(rule: str, res: dict) -> list[str]:
     if "readings_ans_linear" in res:
         lines.append(f"    readings -> answer    linear {acc('readings_ans_linear')}  mlp {acc('readings_ans_mlp')}"
                      f"  (chance {res['chance_visited']:.3f})")
+    for k in res:
+        if k.startswith("readings_") and k.endswith("_ans_linear") and k != "readings_ans_linear":
+            alt = k[len("readings_"):-len("_ans_linear")]
+            lines.append(f"    {alt} at the cells -> answer  linear {acc(k)}  mlp {acc(f'readings_{alt}_ans_mlp')}")
     return lines

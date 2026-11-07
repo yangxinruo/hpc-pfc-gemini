@@ -6,7 +6,8 @@ Run from agent-lab/:
 Writes into <run dir>/figures/ (or --out):
     m3_diag.png   four panels, held-out accuracy / R^2:
                   exit 1 with each checkpoint's P_r fixed (MLP probe, training and test region);
-                  PFC's episodes at the last checkpoint: PFC itself, the readouts it read -> answer, z -> answer;
+                  PFC's episodes at the last checkpoint: PFC itself, the readouts it read -> answer, MEC phases at
+                  the same cells -> answer, z -> answer;
                   z -> displacements; z -> the readouts at me, X, Y (R^2), both checkpoints
 """
 
@@ -79,6 +80,8 @@ def main():
     ser = [("PFC (its own answer)", [last["rules"][r]["pfc_acc"] for r in rules], SERIES[0]),
            ("readouts at me / X / Y -> answer (MLP)", [get(last["rules"][r], "readings_ans_mlp") for r in rules],
             SERIES[1]),
+           ("MEC phases at those cells -> answer (MLP; a code exit 1 could carry)",
+            [get(last["rules"][r], "readings_mec_phase_ans_mlp") for r in rules], SERIES[4]),
            ("z at the last step -> answer (linear; B2: via its embedding)",
             [get(rr, "z_e_ans_nearest" if b2(rr) else "z_ans_linear") for rr in map(last["rules"].get, rules)],
             SERIES[2]),

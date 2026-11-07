@@ -58,12 +58,12 @@ def test_oracle_episode_readouts(model, rule):
         r_at = model.exit1(torch.as_tensor(h_features(model), dtype=model.exit1.weight.dtype)).numpy()
     side = model.mec.grid.side
     flat = lambda p: p[:, 0] * side + p[:, 1]
-    assert np.allclose(ep["r_me"], r_at[flat(b.to_torus(b.me))])
+    assert np.allclose(ep["r_me"], r_at[flat(b.to_torus(b.me))]) and (ep["p_me"] == flat(b.to_torus(b.me))).all()
     for name, cell in (("X", b.x_cell), ("Y", b.y_cell)):
         if (cell < 0).any():
             continue
         assert (ep[f"t_{name}"] > 0).all()
-        assert np.allclose(ep[f"r_{name}"], r_at[flat(b.to_torus(b.local(cell)))])
+        assert np.allclose(ep[f"r_{name}"], r_at[ep[f"p_{name}"]])
 
 
 def test_probes_on_synthetic_data():

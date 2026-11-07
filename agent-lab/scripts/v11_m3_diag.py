@@ -20,6 +20,7 @@ import numpy as np
 import torch
 
 from hpcpfc_lab.model.build import build_model
+from hpcpfc_lab.model.exit1_decode import mec_phase_features
 from hpcpfc_lab.paths import new_run_dir, runs_root, write_run_meta
 from hpcpfc_lab.report import jsonable
 from hpcpfc_lab.tasks.m2_train import load_params
@@ -72,6 +73,8 @@ def main():
     model = build_model(c.model, int(meta["config"]["init"]["model_seed"]))
     pfc = make_pfc_ab(model, c.rooms, train_seed)
     n_vocab = model.cortex.n_vocab
+    phase = mec_phase_features(model.mec.grid)
+    alt = {"mec_phase": phase / np.sqrt((phase ** 2).mean())}
     results, report = {"checkpoints": {}}, []
     for ci, name in enumerate(dp.checkpoints):
         t0 = time.perf_counter()
@@ -88,7 +91,7 @@ def main():
         res["rules"] = {}
         for ri, rule in enumerate(dp.rules):
             res["rules"][rule] = probe_rule(eps[rule], rule, dp, c.rooms.disp_max, n_vocab,
-                                            make_rng(int(raw["seed"]), DIAG_KEY, ci, 1 + ri), int(raw["seed"]))
+                                            make_rng(int(raw["seed"]), DIAG_KEY, ci, 1 + ri), int(raw["seed"]), alt)
             lines = format_rule(rule, res["rules"][rule])
             for line in lines:
                 log("   " + line)
