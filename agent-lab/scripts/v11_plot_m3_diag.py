@@ -59,7 +59,7 @@ def main():
     first, last = res[names[0]], res[names[-1]]
     lab = lambda r: f"step {r['step']}"
 
-    fig, axes = plt.subplots(2, 2, figsize=(14, 8.4), facecolor=SURFACE)
+    fig, axes = plt.subplots(2, 2, figsize=(14, 9.4), facecolor=SURFACE)
     ax = axes[0, 0]
     ser = []
     for ci, name in enumerate(names):
@@ -69,28 +69,29 @@ def main():
             col = SERIES[ci] if region == "train" else matplotlib.colors.to_rgba(SERIES[ci], 0.45)
             ser.append((f"{lab(res[name])}, {region} region", vals, col))
     bars(ax, [g for _, _, g in EXIT1], ser, [EXIT1_CHANCE[t] for t, _, _ in EXIT1])
-    ax.set_ylim(0, 1.05)
+    ax.set_ylim(0, 1.2)
+    ax.set_yticks(np.arange(0, 1.01, 0.2))
     style(ax, "", "probe accuracy (held out)", "Exit 1 with the checkpoint's P_r fixed (MLP probe)")
-    ax.legend(frameon=False, fontsize=8, labelcolor=TEXT_2, loc="upper right")
+    ax.legend(frameon=False, fontsize=8, labelcolor=TEXT_2, loc="upper right", ncol=2)
 
     rules = list(last["rules"])
     ax = axes[0, 1]
     get = lambda r, k: r[k]["acc_test"] if k in r else None
     b2 = lambda r: "z_e_ans_nearest" in r                  # B2: through the answer's embedding (index probes void)
-    ser = [("PFC (its own answer)", [last["rules"][r]["pfc_acc"] for r in rules], SERIES[0]),
-           ("readouts at me / X / Y -> answer (MLP)", [get(last["rules"][r], "readings_ans_mlp") for r in rules],
+    ser = [("PFC itself", [last["rules"][r]["pfc_acc"] for r in rules], SERIES[0]),
+           ("r read at me / X / Y -> answer (MLP)", [get(last["rules"][r], "readings_ans_mlp") for r in rules],
             SERIES[1]),
-           ("MEC phases at those cells -> answer (MLP; a code exit 1 could carry)",
+           ("MEC phases at those cells -> answer (MLP)",
             [get(last["rules"][r], "readings_mec_phase_ans_mlp") for r in rules], SERIES[4]),
-           ("z at the last step -> answer (linear; B2: via its embedding)",
+           ("z -> answer (linear; B2 via its embedding)",
             [get(rr, "z_e_ans_nearest" if b2(rr) else "z_ans_linear") for rr in map(last["rules"].get, rules)],
             SERIES[2]),
-           ("z at the last step -> answer (MLP)",
+           ("z -> answer (MLP)",
             [None if b2(rr) else get(rr, "z_ans_mlp") for rr in map(last["rules"].get, rules)], SERIES[3])]
     bars(ax, rules, ser, [last["rules"][r]["chance"] for r in rules])
     ax.set_ylim(0, 1.05)
-    style(ax, "", "accuracy (held-out episodes)", f"PFC's own episodes, training split ({lab(last)})")
-    ax.legend(frameon=False, fontsize=8, labelcolor=TEXT_2, loc="upper right")
+    style(ax, "", "accuracy (held-out episodes)", f"PFC's own episodes, training split ({lab(last)}; z: last step)")
+    ax.legend(frameon=False, fontsize=8, labelcolor=TEXT_2, loc="upper left", bbox_to_anchor=(0, -0.08), ncol=2)
 
     ax = axes[1, 0]
     drules = [r for r in rules if "z_disp_linear" in last["rules"][r]]
@@ -105,7 +106,7 @@ def main():
          [np.mean(last["rules"][r].get("chance_disp_heads", [1 / 17])) for r in drules])
     ax.set_ylim(0, 1.05)
     style(ax, "", "accuracy per axis (mean over heads)",
-          "z at the last step -> displacements (17 classes per axis; dotted: most frequent value)")
+          "z at the last step -> displacements (dotted: most frequent value)")
     ax.legend(frameon=False, fontsize=8, labelcolor=TEXT_2, loc="upper right")
 
     ax = axes[1, 1]
