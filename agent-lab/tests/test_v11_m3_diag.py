@@ -38,7 +38,7 @@ def test_labels_match_targets(rule):
     assert (disp is None) == (rule == "B2")
 
 
-@pytest.mark.parametrize("rule", ["B1", "B3", "B4"])
+@pytest.mark.parametrize("rule", ["B1", "B2", "B3", "B4"])
 def test_oracle_episode_readouts(model, rule):
     b = room(rule, n=5, D=5)
     mb = merge([b], None, 24, TOKEN_DIM_AB, n_answers_ab(model.cfg, RoomParams()))
@@ -47,8 +47,13 @@ def test_oracle_episode_readouts(model, rule):
         ro = rollout(model, rec, mb, labels=False)
     ok = score(ro, mb)["episode_correct"]
     ro.z = torch.zeros(b.T, b.B, 4)                              # the oracle has no z
-    ep = episode_record(b, ro, np.stack(rec.r), ok)
+    E = model.cortex.E.detach().numpy()
+    ep = episode_record(b, ro, np.stack(rec.r), ok, np.broadcast_to(E, (b.B,) + E.shape), 17)
     assert ok.all() and ep["me_read"].all()
+    if rule == "B2":
+        assert np.allclose(ep["e_ans"], E[ep["ans"][:, 0]])
+        assert (ep["cand"] == ep["ans"]).any(axis=1).all() and ep["cand_e"].shape == (b.B, 17, E.shape[1])
+        return
     with torch.no_grad():
         r_at = model.exit1(torch.as_tensor(h_features(model), dtype=model.exit1.weight.dtype)).numpy()
     side = model.mec.grid.side

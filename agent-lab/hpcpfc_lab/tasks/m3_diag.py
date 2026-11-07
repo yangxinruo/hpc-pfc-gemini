@@ -20,6 +20,9 @@ Checks, each on a checkpoint of the run (the start, step000000.pt, and the end, 
     memory    (2), (3): from z at the last query step, linear and MLP probes for the answer and for the
               displacements (B1 X - me; B3 X - me, Y - me; B4 X - Y), and ridge regressions for each readout
               (R^2 on held-out episodes)
+    control   B2, which PFC does: its items are re-embedded every episode (episode embeddings), so z holds the
+              answer's embedding row, not its index; a ridge regression from z to that row, then the nearest of the
+              room's items (FLOOR included), as PFC's own tied head reads it
 
 Probes train on a fraction of the episodes and are scored on the rest; features are standardized on the training
 part. Labels: B1 (dx, dy) + disp_max; B2 the target item; B3 1 when Y is nearer (Manhattan, from me); B4 the side of
@@ -35,6 +38,7 @@ import torch
 from torch import nn
 
 from hpcpfc_lab.model.exit1_decode import DecodeParams, _direction, h_features, train_and_test
+from hpcpfc_lab.model.cortex import special_tokens
 from hpcpfc_lab.tasks.m3_train import n_answers_ab
 from hpcpfc_lab.tasks.mixed import TOKEN_DIM_AB, episode_embeddings, merge
 from hpcpfc_lab.tasks.room import RoomBatch, RoomParams, make_room_batch
@@ -138,9 +142,12 @@ def labels_of(b: RoomBatch) -> tuple[np.ndarray, np.ndarray | None]:
     raise ValueError(f"no labels for rule {b.rule!r}")
 
 
-def episode_record(b: RoomBatch, ro: Rollout, r: np.ndarray, ok: np.ndarray) -> dict:
+def episode_record(b: RoomBatch, ro: Rollout, r: np.ndarray, ok: np.ndarray, E: np.ndarray | None = None,
+                   n_cand: int = 25) -> dict:
     """Per-episode arrays of one room batch run alone: readouts at me, X, Y (zeros where not visited), the query
-    steps of the visits (-1 none), z at the last query step, labels, PFC's correctness."""
+    steps of the visits (-1 none), z at the last query step, labels, PFC's correctness. B2 with the episodes'
+    embeddings E (B, V + 3, N_s): the answer's embedding row and the candidates (the room's items, FLOOR included,
+    padded with FLOOR to n_cand) with their rows, for the control probe through the embedding."""
     T, tq, B = b.T, b.t_query, b.B
     read_pos = ro.pos[tq - 1:T - 1]                     # (T_q, B, 2): position of the state read at each query step
     rows = np.arange(B)
@@ -159,6 +166,15 @@ def episode_record(b: RoomBatch, ro: Rollout, r: np.ndarray, ok: np.ndarray) -> 
     rec["ans"] = ans
     if disp is not None:
         rec["disp"] = disp
+    if E is not None and b.rule == "B2":
+        floor = special_tokens(b.n_items)["FLOOR"]
+        cand = np.full((B, n_cand), floor)
+        for i, cells in enumerate(b.cells):
+            u = np.unique(cells)
+            cand[i, :len(u)] = u
+        rec["e_ans"] = E[rows, ans[:, 0]].astype(np.float32)
+        rec["cand"] = cand
+        rec["cand_e"] = E[rows[:, None], cand].astype(np.float32)
     return rec
 
 
@@ -185,7 +201,9 @@ def collect_episodes(model, pfc, rp: RoomParams, dp: DiagParams, rng: np.random.
                                 mb.E = episode_embeddings(E_fixed, model.cfg.n_items, b.B, rng)
                             rec = RecordingPFC(pfc)
                             ro = rollout(model, rec, mb, labels=False)
-                            parts.append(episode_record(b, ro, np.stack(rec.r), score(ro, mb)["episode_correct"]))
+                            E = mb.E if mb.E is not None else np.broadcast_to(E_fixed, (b.B,) + E_fixed.shape)
+                            parts.append(episode_record(b, ro, np.stack(rec.r), score(ro, mb)["episode_correct"], E,
+                                                        max(dp.n_objects) + 1))
                             left -= b.B
             out[rule] = {k: np.concatenate([p[k] for p in parts]) for k in parts[0]}
     return out
@@ -235,13 +253,18 @@ def chance(Ytr: np.ndarray, Yte: np.ndarray) -> float:
     return float((Yte == np.array(guess)[None]).all(axis=1).mean())
 
 
-def ridge_r2(Xtr, Ytr, Xte, Yte, alpha: float) -> float:
-    """Held-out R^2 (pooled over output dims) of a ridge regression on standardized inputs."""
+def ridge_predict(Xtr, Ytr, Xte, alpha: float) -> np.ndarray:
+    """Predictions on Xte of a ridge regression fitted on standardized inputs."""
     Xtr, Xte = _standardize(np.asarray(Xtr, float), np.asarray(Xte, float))
     mu = Ytr.mean(axis=0)
     A = Xtr.T @ Xtr + alpha * np.eye(Xtr.shape[1])
     W = np.linalg.solve(A, Xtr.T @ (Ytr - mu))
-    resid = Yte - (Xte @ W + mu)
+    return Xte @ W + mu
+
+
+def ridge_r2(Xtr, Ytr, Xte, Yte, alpha: float) -> float:
+    """Held-out R^2 (pooled over output dims) of a ridge regression on standardized inputs."""
+    resid = Yte - ridge_predict(Xtr, Ytr, Xte, alpha)
     return float(1 - (resid ** 2).sum() / ((Yte - Yte.mean(axis=0)) ** 2).sum())
 
 
@@ -271,6 +294,12 @@ def probe_rule(ep: dict, rule: str, dp: DiagParams, disp_max: int, n_vocab: int,
             d = ep["disp"]
             out[f"z_disp_{kind}"] = classify(z[tr], d[tr], z[te], d[te], [m] * d.shape[1], hidden, dp, seed)
             out["chance_disp_heads"] = [chance(d[tr][:, [i]], d[te][:, [i]]) for i in range(d.shape[1])]
+    if "e_ans" in ep:          # B2's control: z -> the answer's embedding (ridge), then the nearest candidate
+        e = ep["e_ans"].astype(float)
+        pred = ridge_predict(z[tr], e[tr], z[te], dp.ridge_alpha)
+        out["z_e_ans_r2"] = float(1 - ((e[te] - pred) ** 2).sum() / ((e[te] - e[te].mean(axis=0)) ** 2).sum())
+        pick = np.einsum("bcn,bn->bc", ep["cand_e"][te], pred).argmax(axis=1)
+        out["z_e_ans_nearest"] = {"acc_test": float((ep["cand"][te][np.arange(len(te)), pick] == ans[te, 0]).mean())}
     for name in READINGS[rule]:
         key = f"r_{name}"
         tv, ev = tr[visited[tr]], te[visited[te]]
@@ -290,6 +319,9 @@ def format_rule(rule: str, res: dict) -> list[str]:
              f"chance {res['chance']:.3f}",
              f"    z_ans -> answer       linear {acc('z_ans_linear')}  mlp {acc('z_ans_mlp')}",
              f"    z_ans -> displacement linear {acc('z_disp_linear')}  mlp {acc('z_disp_mlp')}"]
+    if "z_e_ans_nearest" in res:
+        lines.append(f"    z_ans -> answer's embedding R^2 {res['z_e_ans_r2']:.3f}, nearest candidate "
+                     f"{res['z_e_ans_nearest']['acc_test']:.3f}")
     r2 = [f"{k[2:-3]} {v:.3f}" for k, v in res.items() if k.startswith("z_r_") and k.endswith("_r2")]
     if r2:
         lines.append("    z_ans -> readouts R^2  " + "  ".join(r2))

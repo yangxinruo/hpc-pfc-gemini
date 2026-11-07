@@ -75,11 +75,15 @@ def main():
     rules = list(last["rules"])
     ax = axes[0, 1]
     get = lambda r, k: r[k]["acc_test"] if k in r else None
+    b2 = lambda r: "z_e_ans_nearest" in r                  # B2: through the answer's embedding (index probes void)
     ser = [("PFC (its own answer)", [last["rules"][r]["pfc_acc"] for r in rules], SERIES[0]),
            ("readouts at me / X / Y -> answer (MLP)", [get(last["rules"][r], "readings_ans_mlp") for r in rules],
             SERIES[1]),
-           ("z at the last step -> answer (linear)", [get(last["rules"][r], "z_ans_linear") for r in rules], SERIES[2]),
-           ("z at the last step -> answer (MLP)", [get(last["rules"][r], "z_ans_mlp") for r in rules], SERIES[3])]
+           ("z at the last step -> answer (linear; B2: via its embedding)",
+            [get(rr, "z_e_ans_nearest" if b2(rr) else "z_ans_linear") for rr in map(last["rules"].get, rules)],
+            SERIES[2]),
+           ("z at the last step -> answer (MLP)",
+            [None if b2(rr) else get(rr, "z_ans_mlp") for rr in map(last["rules"].get, rules)], SERIES[3])]
     bars(ax, rules, ser, [last["rules"][r]["chance"] for r in rules])
     ax.set_ylim(0, 1.05)
     style(ax, "", "accuracy (held-out episodes)", f"PFC's own episodes, training split ({lab(last)})")
