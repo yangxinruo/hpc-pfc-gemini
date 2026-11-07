@@ -1,6 +1,6 @@
-# Hoffman2 (Linux, the cluster's Python 3.12.13) through the h2agent gateway: setup-env builds the run env from this file.
-# The same versions as requirements.lock (macOS), with torch's CPU-only wheel (the workload is CPU float64; the PyPI
-# torch for Linux pulls the CUDA libraries). Keep in step with requirements.lock.
+# Hoffman2 only (user 2026-11-06): the h2agent gateway builds the run env from the snapshot root's requirements.txt; the
+# snapshot holds agent-lab/ and this file (git archive <commit> agent-lab requirements.txt). Versions as agent-lab/requirements.lock (macOS),
+# with torch's CPU-only wheel (CPU float64 workload; the PyPI torch for Linux pulls CUDA). Keep in step with requirements.lock.
 --extra-index-url https://download.pytorch.org/whl/cpu
 contourpy==1.4.0
 cycler==0.12.1

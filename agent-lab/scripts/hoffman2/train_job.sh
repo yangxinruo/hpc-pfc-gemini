@@ -5,7 +5,7 @@
 #
 # job.conf (sourced; the gateway exports nothing else, --export=NONE):
 #   SCRIPT       training entry, e.g. scripts.v11_m3_train
-#   CONFIG       config path inside the code snapshot (agent-lab/ is its root), e.g. configs/v11/m3_train.json
+#   CONFIG       config path relative to agent-lab/ in the code snapshot, e.g. configs/v11/m3_train.json
 #   TAG          run tag, e.g. v11_m3_train
 #   INIT_RUN     the source run dir under the data area, e.g. m2e-cue-s2/20261106-011005_v11_m2e_cue_train_s2
 #   EXTRA_ARGS   further arguments for a new run (e.g. "--max-steps 30" for a pilot); may be empty
@@ -30,7 +30,7 @@ export OMP_NUM_THREADS=$SLURM_CPUS_PER_TASK MKL_NUM_THREADS=$SLURM_CPUS_PER_TASK
 HOURS=$(python -c "print(max(0.05, ($H2AGENT_TIME_LIMIT_SEC - ${MARGIN_SEC:-1800}) / 3600))")
 echo "$(date -Is) job ${SLURM_ARRAY_JOB_ID}_$SEED (chain ${H2AGENT_CHAIN_INDEX:-?}/${H2AGENT_CHAIN_LENGTH:-?}) on" \
      "$(hostname), $(lscpu | grep 'Model name' | sed 's/.*: *//'); commit $H2AGENT_COMMIT; training hours $HOURS"
-cd "$H2AGENT_CODE_DIR"
+cd "$H2AGENT_CODE_DIR/agent-lab"
 
 RUN=$(ls -d "$HPC_PFC_RUNS"/lab/*_"${TAG}"_s"${SEED}" 2>/dev/null | sort | tail -n 1 || true)
 if [[ -n "$RUN" && -f "$RUN/final_eval.json" ]]; then

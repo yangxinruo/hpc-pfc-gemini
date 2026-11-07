@@ -10,13 +10,14 @@ M2e 时写的直接登录版脚本（setup.sh、m2_train.sbatch、submit_chain.s
 
 ## 代码和环境
 
-- 只上传 `agent-lab/` 这一层（它不 import repo 里别的目录），commit 必须干净：
+- gateway 只收整个 commit 的 `git archive`（要有 commit 号的头），setup-env 只读 snapshot 根目录的 `requirements.txt`。
+  所以 repo 根目录有一个只给集群用的 `requirements.txt`（用户 2026-11-06 同意；版本同 `agent-lab/requirements.lock`，
+  torch 用 CPU 版），上传时只打包 `agent-lab/` 和它（agent-lab 不 import repo 里别的目录），commit 必须干净：
   ```bash
   C=$(git rev-parse HEAD)
-  git archive --format=tar "$C:agent-lab" | ssh h2agent "upload-code hpc-pfc $C"
+  git archive --format=tar "$C" agent-lab requirements.txt | ssh h2agent "upload-code hpc-pfc $C"
   ```
-  所以 snapshot 的根目录就是 `agent-lab/`，gateway 要的 `requirements.txt` 在 `agent-lab/requirements.txt`
-  （版本同 `requirements.lock`，torch 用 CPU 版）。
+  （zsh 里不要写 `"$C:agent-lab"`：`:a` 是 zsh 的修饰符。）作业在 `$H2AGENT_CODE_DIR/agent-lab` 里运行。
 - snapshot 里没有 `.git`：作业设 `HPC_PFC_COMMIT=$H2AGENT_COMMIT`，`run_meta.json` 的 commit 从这里来（`hpcpfc_lab.paths`）。
 - 环境：`ssh h2agent "setup-env hpc-pfc $C"`，`ssh h2agent "list-envs hpc-pfc"` 直到 ready。同一个 requirements 复用同一个环境。
 
