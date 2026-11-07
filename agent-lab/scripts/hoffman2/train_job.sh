@@ -31,6 +31,7 @@ HOURS=$(python -c "print(max(0.05, ($H2AGENT_TIME_LIMIT_SEC - ${MARGIN_SEC:-1800
 echo "$(date -Is) job ${SLURM_ARRAY_JOB_ID}_$SEED (chain ${H2AGENT_CHAIN_INDEX:-?}/${H2AGENT_CHAIN_LENGTH:-?}) on" \
      "$(hostname), $(lscpu | grep 'Model name' | sed 's/.*: *//'); commit $H2AGENT_COMMIT; training hours $HOURS"
 cd "$H2AGENT_CODE_DIR/agent-lab"
+export PYTHONPATH="$H2AGENT_CODE_DIR/agent-lab"     # python -m does not find scripts/ from the cwd here (safe path)
 
 RUN=$(ls -d "$HPC_PFC_RUNS"/lab/*_"${TAG}"_s"${SEED}" 2>/dev/null | sort | tail -n 1 || true)
 if [[ -n "$RUN" && -f "$RUN/final_eval.json" ]]; then
