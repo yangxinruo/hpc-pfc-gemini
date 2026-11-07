@@ -39,8 +39,9 @@ from hpcpfc_lab.paths import new_run_dir, runs_root, write_run_meta
 from hpcpfc_lab.report import jsonable
 from hpcpfc_lab.tasks.m2_train import by_condition, init_source, load_params, load_train_config
 from hpcpfc_lab.tasks.m2_train import train as train_m2
-from hpcpfc_lab.tasks.m3_train import (TRAIN_KEY, by_room_condition, draw_batch_ab, init_source_m3, load_extended,
-                                       load_m3_train_config, make_pfc_ab, n_answers_ab, periodic_eval_ab)
+from hpcpfc_lab.tasks.m3_train import (TRAIN_KEY, by_room_condition, draw_batch_ab, freeze_exit1, init_source_m3,
+                                       load_extended, load_m3_train_config, load_pretrained_exit1, make_pfc_ab,
+                                       n_answers_ab, periodic_eval_ab)
 from hpcpfc_lab.tasks.mixed import TOKEN_DIM, TOKEN_DIM_AB, merge, sample_groups, a4_strategies
 from hpcpfc_lab.tasks.reinforce import Baseline
 from hpcpfc_lab.tasks.room import ROOM_RULES, make_room_batch
@@ -60,9 +61,13 @@ def models(c, raw, blank: bool):
 
 
 def extended(c, raw, seed: int, blank: bool = True):
+    """The start of a training run: the source checkpoint extended, then the pretrained exit 1 (frozen) if the
+    config has one."""
     model = models(c, raw, blank)
     pfc = make_pfc_ab(model, c.rooms, seed)
     load_extended(Path(init_source_m3(raw)["checkpoint"]), model, pfc)
+    load_pretrained_exit1(model, c)
+    freeze_exit1(model, c)
     return model, pfc
 
 
@@ -183,9 +188,11 @@ def check_grads(c, raw, seed: int) -> dict:
     train_step(model, pfc, opt, mb, tp, Baseline(tp.rl_baseline_decay, tp.rl_baseline_init))
     norms = {n: float(p.grad.norm()) if p.grad is not None else 0.0 for n, p in trainable(model, pfc)}
     W = dict(trainable(model, pfc))
+    frozen = [n for n, p in W.items() if not p.requires_grad]
     old_tok, n_old = TOKEN_DIM, 2
     new_cols = W["pfc.gru.weight_ih"].grad[:, old_tok:TOKEN_DIM_AB]
-    return {"norms": norms, "all_nonzero": all(v > 0 for v in norms.values()),
+    return {"norms": norms, "frozen": frozen, "frozen_without_grad": all(W[n].grad is None for n in frozen),
+            "all_nonzero": all(v > 0 for n, v in norms.items() if n not in frozen),
             "new_token_columns": [float(new_cols[:, j].norm()) for j in range(new_cols.shape[1])],
             "new_answer_rows": float(W["pfc.W_y.weight"].grad[n_old:].norm()),
             "old_answer_rows": float(W["pfc.W_y.weight"].grad[:n_old].norm())}
@@ -297,7 +304,8 @@ def main():
         elif name == "imitate":
             say("  " + "  ".join(f"{k} {v:.2e}" for k, v in r.items()))
         elif name == "grads":
-            say(f"  every parameter has a gradient: {r['all_nonzero']}; new token columns "
+            say(f"  every trained parameter has a gradient: {r['all_nonzero']} (frozen, without one: {r['frozen']} "
+                f"{r['frozen_without_grad']}); new token columns "
                 f"{np.round(r['new_token_columns'], 4).tolist()}; answer rows new {r['new_answer_rows']:.3g} "
                 f"old {r['old_answer_rows']:.3g}")
         elif name == "overfit":

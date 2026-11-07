@@ -11,6 +11,7 @@ checkpoints/ (latest.pt, step<N>.pt, final.pt) and final_eval.json.
 --init-run: the source run's directory, instead of $HPC_PFC_RUNS / init.run (e.g. a copy on the cluster).
 --hours: stop at the first step boundary after this many hours (latest.pt written; resume later) without the final
 evaluation, for jobs with a time limit.
+--exit1-file: the pretrained exit 1 of a config with an "exit1" block, instead of $HPC_PFC_RUNS / exit1.pretrained.
 """
 
 from __future__ import annotations
@@ -40,6 +41,8 @@ def main():
     ap.add_argument("--seed", type=int, default=None, help="default: the config's first seed")
     ap.add_argument("--resume", default=None, help="run directory to continue (its run_meta.json's config and seed)")
     ap.add_argument("--init-run", default=None, help="source run directory (default: $HPC_PFC_RUNS / init.run)")
+    ap.add_argument("--exit1-file", default=None,
+                    help="pretrained exit 1 (default: $HPC_PFC_RUNS / exit1.pretrained, if the config has one)")
     ap.add_argument("--max-steps", type=int, default=None, help="override curriculum.max_steps (new runs)")
     ap.add_argument("--eval-every", type=int, default=None, help="override eval.every (new runs)")
     ap.add_argument("--checkpoint-every", type=int, default=None, help="override run.checkpoint_every (new runs)")
@@ -89,7 +92,8 @@ def main():
         log(f"=== resume {rec['time']} (commit {rec['commit'][:7]}, dirty {rec['dirty']}) ===")
     else:
         write_run_meta(run_dir, raw, seed, extra={"config_path": args.config, "threads": args.threads,
-                                                  "counts": model_counts(model, pfc), "init": init})
+                                                  "counts": model_counts(model, pfc), "init": init,
+                                                  "exit1_file": args.exit1_file})
     log(f"run directory: {run_dir}")
     log(f"seed {seed} (HPC: model seed {raw['init']['model_seed']}); {config_summary(c)}")
 
@@ -101,7 +105,8 @@ def main():
             res = {"step": ck["step"], "stop": ck.get("stop")}
         else:
             res = train(model, pfc, c, seed, run_dir, resume=bool(args.resume), log=log,
-                        init=None if init is None else Path(init["checkpoint"]), deadline=deadline)
+                        init=None if init is None else Path(init["checkpoint"]), deadline=deadline,
+                        exit1_path=args.exit1_file)
             if res.get("paused"):
                 log(f"paused after {time.time() - t_start:.0f} s at step {res['step']}")
                 return

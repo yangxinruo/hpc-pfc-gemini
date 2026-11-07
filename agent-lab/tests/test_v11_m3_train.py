@@ -13,8 +13,10 @@ from hpcpfc_lab.model.build import build_model
 from hpcpfc_lab.model.config import ModelConfig
 from hpcpfc_lab.tasks.curriculum import CurriculumParams, CurriculumState
 from hpcpfc_lab.tasks.m2_train import save_checkpoint
-from hpcpfc_lab.tasks.m3_train import (check_stop, draw_batch_ab, load_extended, load_m3_train_config, make_pfc_ab,
-                                       n_answers_ab, room_eval_conditions, run_room_eval, train)
+from hpcpfc_lab.model.exit1_decode import h_features
+from hpcpfc_lab.tasks.m3_train import (check_stop, draw_batch_ab, load_extended, load_m3_train_config,
+                                       load_pretrained_exit1, make_pfc_ab, n_answers_ab, room_eval_conditions,
+                                       run_room_eval, train)
 from hpcpfc_lab.tasks.mixed import (DIR_OFFSET, K_INDEX, ROOM_RULE_OFFSET, TOKEN_DIM, TOKEN_DIM_AB, a4_strategies,
                                     merge, sample_groups)
 from hpcpfc_lab.tasks.room import ROOM_RULES, RoomParams, answer_offsets, make_room_batch
@@ -186,3 +188,28 @@ def test_room_eval_rows(model):
     assert len(rows) == 4 and all(r["n_episodes"] == (2 if r["D"] == 0 else 1) for r in rows)
     assert all(len(r["episodes"]["ok"]) == r["n_episodes"] for r in rows)
     assert all(0 <= r["left"] <= 1 for r in rows)
+
+
+def test_pretrained_exit1_loaded_scaled_and_frozen(tmp_path):
+    torch.set_num_threads(1)
+    raw = tiny_raw(max_steps=2)
+    raw["exit1"] = {"freeze": True, "match_rms": True}
+    c = load_m3_train_config(raw)
+    m = build_model(c.model, 0)
+    W = torch.randn_like(m.exit1.weight) * 3.0
+    torch.save({"weight": W, "model_seed": 0}, tmp_path / "exit1.pt")
+    before = m.exit1.weight.detach().clone()
+    p = make_pfc_ab(m, c.rooms, 1)
+    gru0 = p.gru.weight_hh.detach().clone()
+    train(m, p, c, 1, tmp_path / "run", log=lambda s: None, exit1_path=tmp_path / "exit1.pt")
+    h = torch.as_tensor(h_features(m), dtype=W.dtype)
+    rms = lambda w: float((h @ w.T).pow(2).mean().sqrt())
+    assert not m.exit1.weight.requires_grad
+    assert torch.allclose(m.exit1.weight / (W * (rms(before) / rms(W))), torch.ones_like(W))   # loaded, rescaled
+    assert np.isclose(rms(m.exit1.weight.detach()), rms(before))
+    ck = torch.load(tmp_path / "run" / "checkpoints" / "final.pt", weights_only=False)
+    assert torch.equal(ck["params"]["hpc.exit1.weight"], m.exit1.weight.detach())           # unchanged by training
+    assert not torch.equal(p.gru.weight_hh.detach(), gru0)                                  # PFC did train
+    bad = dict(raw, init={"model_seed": 5})
+    with pytest.raises(ValueError):
+        load_pretrained_exit1(build_model(c.model, 0), load_m3_train_config(bad), tmp_path / "exit1.pt")

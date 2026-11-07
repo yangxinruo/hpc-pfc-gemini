@@ -42,6 +42,7 @@ import numpy as np
 import torch
 
 from hpcpfc_lab.model.config import ModelConfig, load_json, model_config_from_dict
+from hpcpfc_lab.model.exit1_decode import h_features
 from hpcpfc_lab.model.mec import JUMP, STAY
 from hpcpfc_lab.model.pfc import GRUPFC
 from hpcpfc_lab.paths import runs_root
@@ -138,6 +139,7 @@ class M3Config:
     seeds: list
     raw: dict
     periodic_splits: tuple = ("train",)     # stage-A splits of the periodic evaluation
+    exit1: dict = field(default_factory=dict)   # pretrained exit 1 (load_pretrained_exit1, freeze_exit1)
 
 
 def load_m3_train_config(path_or_raw) -> M3Config:
@@ -150,7 +152,8 @@ def load_m3_train_config(path_or_raw) -> M3Config:
                     eval=EvalParams.from_dict({k: v for k, v in ev.items() if k != "periodic_splits"}),
                     rooms_eval=RoomEvalParams.from_dict(raw.get("rooms_eval", {})),
                     run=RunParams.from_dict(raw.get("run", {})), seeds=[int(s) for s in raw["seeds"]], raw=raw,
-                    periodic_splits=tuple(ev.get("periodic_splits", ("train",))))
+                    periodic_splits=tuple(ev.get("periodic_splits", ("train",))),
+                    exit1=_strip_docs(raw.get("exit1", {})))
 
 
 def n_answers_ab(cfg: ModelConfig, rp: RoomParams) -> int:
@@ -209,6 +212,40 @@ def load_extended(path: Path, model, pfc, old_token_dim: int = TOKEN_DIM, old_n_
             else:
                 raise ValueError(f"cannot extend {name} from {tuple(v.shape)} to {tuple(p.shape)}")
     return ck
+
+
+def load_pretrained_exit1(model, c: M3Config, path: str | Path | None = None) -> dict | None:
+    """Config block "exit1" with "pretrained" (an exit1.pt of scripts/v11_exit1_pretrain.py, relative to
+    $HPC_PFC_RUNS; `path` overrides it, e.g. a copy on the cluster): copy its weight into exit 1's P_r. With
+    "match_rms" (default true) the weight is rescaled so that the RMS of r over all torus positions equals the current
+    exit 1's (the source checkpoint's), which keeps the scale of PFC's input. Returns what was done; None without a
+    pretrained exit 1."""
+    if path is None and not c.exit1.get("pretrained"):
+        return None
+    path = Path(path) if path is not None else runs_root() / c.exit1["pretrained"]
+    ck = torch.load(path, weights_only=False)
+    seed = c.raw.get("init", {}).get("model_seed")
+    if seed is not None and int(ck["model_seed"]) != int(seed):
+        raise ValueError(f"{path} was pretrained on model seed {ck['model_seed']}, this run's HPC is seed {seed}")
+    W = ck["weight"].to(model.exit1.weight.dtype)
+    if W.shape != model.exit1.weight.shape:
+        raise ValueError(f"{path}: weight {tuple(W.shape)}, exit 1 is {tuple(model.exit1.weight.shape)}")
+    h = torch.as_tensor(h_features(model), dtype=W.dtype)
+    with torch.no_grad():
+        rms_before = float(model.exit1(h).pow(2).mean().sqrt())
+        rms_new = float((h @ W.T).pow(2).mean().sqrt())
+        scale = rms_before / rms_new if c.exit1.get("match_rms", True) else 1.0
+        model.exit1.weight.copy_(W * scale)
+    return {"path": str(path), "scale": scale, "rms_r_before": rms_before, "rms_r_pretrained": rms_new,
+            "probe": ck.get("probe")}
+
+
+def freeze_exit1(model, c: M3Config) -> bool:
+    """Config block "exit1" with "freeze": exit 1's P_r gets no gradient (user 2026-11-07). It stays in trainable(),
+    so checkpoints keep it; Adam and gradient clipping skip a parameter without a gradient."""
+    frozen = bool(c.exit1.get("freeze", False))
+    model.exit1.weight.requires_grad_(not frozen)
+    return frozen
 
 
 # --- batches -----------------------------------------------------------------------------------------------------
@@ -481,15 +518,19 @@ def check_stop(cp: CurriculumParams, st: CurriculumState, step: int, acc_a: dict
 # --- the training loop -------------------------------------------------------------------------------------------
 
 def train(model, pfc, c: M3Config, seed: int, run_dir: Path, resume: bool = False, log=print,
-          init: Path | None = None, deadline: float | None = None) -> dict:
+          init: Path | None = None, deadline: float | None = None, exit1_path: str | Path | None = None) -> dict:
     """Train until the stop rule (tasks.curriculum.done) or, if `deadline` (time.time()) passes, until the next step
     boundary: then latest.pt is written and the run can be resumed ({"paused": True}). Checkpoints as
-    tasks.m2_train.train. init: the stage-A checkpoint a new run starts from (load_extended)."""
+    tasks.m2_train.train. init: the stage-A checkpoint a new run starts from (load_extended); a new run then loads
+    the pretrained exit 1 if the config has one (exit1_path overrides its file); exit 1 is frozen if the config says
+    so (new runs and resumes alike)."""
     from hpcpfc_lab.tasks import curriculum as cur
 
     tp, rt, cp, rp_run = c.train, c.rooms_train, c.curriculum, c.run
     run_dir = Path(run_dir)
     ck_dir = run_dir / "checkpoints"
+    if freeze_exit1(model, c):
+        log("exit 1's P_r is frozen")
     opt = make_optimizer(model, pfc, tp)
     rng = make_rng(seed, TRAIN_KEY)
     cstate, history, evals, step = CurriculumState(), new_history(), [], 0
@@ -497,6 +538,11 @@ def train(model, pfc, c: M3Config, seed: int, run_dir: Path, resume: bool = Fals
     if init is not None and not resume:
         ck = load_extended(Path(init), model, pfc)
         log(f"initialized from {init} (its step {ck['step']}), extended to stage B; fresh optimizer")
+    if not resume:
+        info = load_pretrained_exit1(model, c, exit1_path)
+        if info is not None:
+            log(f"exit 1's P_r from {info['path']} (scaled by {info['scale']:.4f}: RMS of r over positions "
+                f"{info['rms_r_pretrained']:.4f} -> {info['rms_r_before']:.4f})")
     if resume:
         ck = load_params(ck_dir / "latest.pt", model, pfc, opt)
         rng.bit_generator.state = ck["numpy_rng"]
@@ -585,4 +631,5 @@ def config_summary(c: M3Config) -> str:
             f"{tp.lambda_aux}, sigma {c.model.noise_sigma}, lambda_z {c.model.activity_cost}, blank_tau "
             f"{c.model.blank_tau}; stop: criterion {cp.criterion} x {cp.patience}, consolidate {cp.consolidate_steps}, "
             f"max {cp.max_steps}, fail check {cp.fail_check}; eval every {c.eval.every} (A splits "
-            f"{c.periodic_splits} n {c.eval.n}, rooms {c.rooms_eval.periodic_splits} n {c.rooms_eval.n})")
+            f"{c.periodic_splits} n {c.eval.n}, rooms {c.rooms_eval.periodic_splits} n {c.rooms_eval.n})"
+            + (f"; exit 1: {c.exit1}" if c.exit1 else ""))
