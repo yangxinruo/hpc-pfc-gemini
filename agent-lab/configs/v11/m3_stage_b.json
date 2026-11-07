@@ -1,0 +1,46 @@
+{
+  "_doc": "M3 of docs/PLAN.md: stage B (task spec v1.0, 3.2) without training: oracle ceiling, HPC alone (B0) and recovery from perturbations (hpcpfc_lab/tasks/m3_check.py). model: as m1_stage_a.json (spec v1.1 / v1.2 defaults with the lab 2D scaffold).",
+  "model": {
+    "periods": [3, 4, 5],
+    "dim": 2,
+    "n_h": 400,
+    "conn_prob": 0.6,
+    "theta": 0.5,
+    "mask": "vhash",
+    "n_s": 128,
+    "n_items": 100,
+    "beta_clean": 20.0,
+    "write_rule": "rls",
+    "rls_delta": 0.01,
+    "write_grad": false,
+    "d_r": 16,
+    "beta_wta": 30.0,
+    "wta_scale": "module_mean_winner",
+    "dtype": "float64",
+    "lesion": "none"
+  },
+  "room": {
+    "_doc": "task spec 3.2 and 5 (user 2026-11-06: D_walk as the spec, {0, 5, 20}): room side n, objects K, delay walk D_walk; training / test regions of the torus (x-range of the room); objects: fixed E's training and test rows, and 'resample' = all 100 numbers with per-episode embeddings (variant resample_items, the default since M2c); dx, dy classes -8 .. 8. See RoomParams in hpcpfc_lab/tasks/room.py",
+    "sides": [5, 7, 9],
+    "n_objects": [2, 4, 8, 16, 24],
+    "walks": [0, 5, 20],
+    "regions": {"train": [0, 30], "test": [30, 60]},
+    "item_sets": {"train": [0, 80], "test": [80, 100], "resample": [0, 100]},
+    "resample_sets": ["resample"],
+    "query_slack": 4,
+    "disp_max": 8
+  },
+  "m3": {
+    "_doc": "episodes per (rule, n, K, D_walk, region, item set) = one batch, so 128 x 3 walks x 2 regions x 3 item sets = 2304 per (rule, n, K); recovery: K = 8, D_walk = 5, training region and objects; nu_threshold = tau of model spec 6.3 (diagnostic only). See M3Params in hpcpfc_lab/tasks/m3_check.py",
+    "n_per_condition": 128,
+    "recovery_sides": [5, 7, 9],
+    "recovery_K": 8,
+    "recovery_walk": 5,
+    "n_recovery": 256,
+    "recovery_extra": 8,
+    "recovery_extra_per_n": 2,
+    "pass_acc": 0.95,
+    "nu_threshold": 0.05
+  },
+  "seeds": [0, 1, 2]
+}
