@@ -270,6 +270,7 @@ def probe_rule(ep: dict, rule: str, dp: DiagParams, disp_max: int, n_vocab: int,
         if "disp" in ep:
             d = ep["disp"]
             out[f"z_disp_{kind}"] = classify(z[tr], d[tr], z[te], d[te], [m] * d.shape[1], hidden, dp, seed)
+            out["chance_disp_heads"] = [chance(d[tr][:, [i]], d[te][:, [i]]) for i in range(d.shape[1])]
     for name in READINGS[rule]:
         key = f"r_{name}"
         tv, ev = tr[visited[tr]], te[visited[te]]
