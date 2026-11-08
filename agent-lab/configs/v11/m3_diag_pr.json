@@ -1,0 +1,31 @@
+{
+  "_doc": "The M3 diagnosis (configs/v11/m3_diag.json, same episodes and probes) on the training run with exit 1's P_r pretrained on displacement and frozen (configs/v11/m3_train_pr.json, seed 0), at step 3000, where B1, B3, B4 were still at chance (user 2026-11-07: diagnose now rather than at step 10000). Step 0: the same pretrained P_r before any room training. See hpcpfc_lab/tasks/m3_diag.py.",
+  "source_run": "lab/20261107-154033_v11_m3_train_pr_s0",
+  "seed": 0,
+  "diag": {
+    "checkpoints": ["step000000.pt", "step003000.pt"],
+    "rules": ["B1", "B2", "B3", "B4"],
+    "split": {"region": "train", "items": "all", "embeddings": "episode"},
+    "sides": [5, 7, 9],
+    "n_objects": [2, 4, 8, 16],
+    "walks": [0, 5, 20],
+    "per_condition": 128,
+    "batch_max": 128,
+    "train_frac": 0.75,
+    "hidden": [256],
+    "probe_steps": 3000,
+    "probe_lr": 0.01,
+    "probe_wd": 0.0001,
+    "ridge_alpha": 1.0,
+    "exit1_targets": ["displacement", "near", "near_disp", "direction", "direction_disp"],
+    "decode": {
+      "regions": {"train": [0, 30], "test": [30, 60]},
+      "disp_max": 8,
+      "hidden": [256, 256],
+      "steps": 16000,
+      "batch": 512,
+      "lr": 0.001,
+      "n_eval": 20000
+    }
+  }
+}
