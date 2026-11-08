@@ -3,6 +3,7 @@
 Run from agent-lab/:
     .venv/bin/python -m scripts.v11_m3_train --config configs/v11/m3_train.json --seed 0
     .venv/bin/python -m scripts.v11_m3_train --resume <run dir>                 # continue from latest.pt
+    .venv/bin/python -m scripts.v11_m3_train --resume <run dir> --continue-failed --pause-at 20000
     .venv/bin/python -m scripts.v11_m3_train --config ... --seed 0 --max-steps 20 --eval-every 10   # smoke run
 
 Writes $HPC_PFC_RUNS/lab/<stamp>_<tag>_s<seed>/ with run_meta.json, train.log, history.json, evals.json,
@@ -12,6 +13,9 @@ checkpoints/ (latest.pt, step<N>.pt, final.pt) and final_eval.json.
 --hours: stop at the first step boundary after this many hours (latest.pt written; resume later) without the final
 evaluation, for jobs with a time limit.
 --exit1-file: the pretrained exit 1 of a config with an "exit1" block, instead of $HPC_PFC_RUNS / exit1.pretrained.
+--continue-failed (with --resume): a run that a fail_check stopped goes on as if it had not stopped (same random
+streams); its final.pt and final_eval.json are kept as final_failed_step<N>.pt / final_eval_failed_step<N>.json.
+--pause-at: pause at this step, after its evaluation (latest.pt written; resume later), without the final evaluation.
 """
 
 from __future__ import annotations
@@ -48,9 +52,14 @@ def main():
     ap.add_argument("--checkpoint-every", type=int, default=None, help="override run.checkpoint_every (new runs)")
     ap.add_argument("--final-n", type=int, default=None, help="override eval.final_n and rooms_eval.final_n (new runs)")
     ap.add_argument("--hours", type=float, default=None, help="pause after this many hours (resume later)")
+    ap.add_argument("--continue-failed", action="store_true",
+                    help="with --resume: go on after a fail_check stopped the run")
+    ap.add_argument("--pause-at", type=int, default=None, help="pause at this step (resume later)")
     ap.add_argument("--threads", type=int, default=4, help="torch threads")
     ap.add_argument("--tag", default="v11_m3_train")
     args = ap.parse_args()
+    if args.continue_failed and not args.resume:
+        ap.error("--continue-failed needs --resume")
     torch.set_num_threads(args.threads)
     t_start = time.time()
     deadline = None if args.hours is None else t_start + 3600 * args.hours
@@ -99,6 +108,15 @@ def main():
 
     try:
         done_path = run_dir / "checkpoints" / "final.pt"
+        if args.continue_failed:
+            ck = torch.load(done_path, weights_only=False)
+            if ck.get("stop") != "failed":
+                raise ValueError(f"--continue-failed: {done_path} stopped with {ck.get('stop')!r}, not 'failed'")
+            for p in (done_path, run_dir / "final_eval.json"):
+                if p.exists():
+                    p.rename(p.with_name(f"{p.stem}_failed_step{ck['step']:06d}{p.suffix}"))
+            log(f"continuing after the fail check at step {ck['step']} (final.pt, final_eval.json kept as "
+                f"*_failed_step{ck['step']:06d})")
         if args.resume and done_path.exists():
             log("training already finished; running the final evaluation only")
             ck = load_params(done_path, model, pfc)
@@ -106,7 +124,7 @@ def main():
         else:
             res = train(model, pfc, c, seed, run_dir, resume=bool(args.resume), log=log,
                         init=None if init is None else Path(init["checkpoint"]), deadline=deadline,
-                        exit1_path=args.exit1_file)
+                        exit1_path=args.exit1_file, clear_failed=args.continue_failed, pause_at=args.pause_at)
             if res.get("paused"):
                 log(f"paused after {time.time() - t_start:.0f} s at step {res['step']}")
                 return

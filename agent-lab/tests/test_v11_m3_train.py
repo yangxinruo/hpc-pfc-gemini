@@ -177,6 +177,30 @@ def test_train_pause_and_resume_repeat_the_run(tmp_path):
     assert ev[0]["room_rows"] and {r["rule"] for r in ev[0]["room_rows"]} == {"B0", "B1"}
 
 
+def test_continue_after_fail_check_repeats_the_run(tmp_path):
+    torch.set_num_threads(1)
+    def run(below, path, **kw):
+        raw = tiny_raw(max_steps=8)
+        raw["curriculum"]["fail_check"] = [{"rule": "B1", "step": 2, "below": below}]
+        c = load_m3_train_config(raw)
+        m = build_model(c.model, 0)
+        return train(m, make_pfc_ab(m, c.rooms, 1), c, 1, path, log=lambda s: None, **kw)
+    whole = run(-1.0, tmp_path / "whole")                                 # the check never fails
+    assert whole["stop"] != "failed"
+    with pytest.raises(ValueError):
+        run(2.0, tmp_path / "whole", resume=True, clear_failed=True)      # that run did not fail
+    first = run(2.0, tmp_path / "split")                                   # the check always fails
+    assert first["stop"] == "failed" and first["step"] == 2
+    second = run(2.0, tmp_path / "split", resume=True, clear_failed=True, pause_at=4)
+    assert second["paused"] and second["step"] == 4
+    rest = run(2.0, tmp_path / "split", resume=True)                       # the step-2 check is not made again
+    assert (rest["step"], rest["stop"]) == (whole["step"], whole["stop"])
+    h1 = json.loads((tmp_path / "whole" / "history.json").read_text())
+    h2 = json.loads((tmp_path / "split" / "history.json").read_text())
+    for k in ("total", "answer", "episode_acc", "grad_norm"):
+        assert np.array_equal(np.asarray(h1[k]), np.asarray(h2[k]), equal_nan=True), k
+
+
 def test_room_eval_rows(model):
     rp = RoomParams(sides=(5,), item_sets={"train": (0, 80), "test": (80, 100), "all": (0, 100)})
     from hpcpfc_lab.tasks.m3_train import RoomEvalParams

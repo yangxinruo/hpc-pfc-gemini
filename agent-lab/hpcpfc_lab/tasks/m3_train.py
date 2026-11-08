@@ -518,12 +518,14 @@ def check_stop(cp: CurriculumParams, st: CurriculumState, step: int, acc_a: dict
 # --- the training loop -------------------------------------------------------------------------------------------
 
 def train(model, pfc, c: M3Config, seed: int, run_dir: Path, resume: bool = False, log=print,
-          init: Path | None = None, deadline: float | None = None, exit1_path: str | Path | None = None) -> dict:
-    """Train until the stop rule (tasks.curriculum.done) or, if `deadline` (time.time()) passes, until the next step
-    boundary: then latest.pt is written and the run can be resumed ({"paused": True}). Checkpoints as
-    tasks.m2_train.train. init: the stage-A checkpoint a new run starts from (load_extended); a new run then loads
-    the pretrained exit 1 if the config has one (exit1_path overrides its file); exit 1 is frozen if the config says
-    so (new runs and resumes alike)."""
+          init: Path | None = None, deadline: float | None = None, exit1_path: str | Path | None = None,
+          clear_failed: bool = False, pause_at: int | None = None) -> dict:
+    """Train until the stop rule (tasks.curriculum.done) or, if `deadline` (time.time()) passes or step `pause_at` is
+    reached (after its evaluation), until the next step boundary: then latest.pt is written and the run can be
+    resumed ({"paused": True}). Checkpoints as tasks.m2_train.train. init: the stage-A checkpoint a new run starts
+    from (load_extended); a new run then loads the pretrained exit 1 if the config has one (exit1_path overrides its
+    file); exit 1 is frozen if the config says so (new runs and resumes alike). clear_failed (resume of a run a
+    fail_check stopped): go on as if it had not stopped; the checks already made are not made again."""
     from hpcpfc_lab.tasks import curriculum as cur
 
     tp, rt, cp, rp_run = c.train, c.rooms_train, c.curriculum, c.run
@@ -552,6 +554,11 @@ def train(model, pfc, c: M3Config, seed: int, run_dir: Path, resume: bool = Fals
         if baseline is not None:
             baseline = Baseline.from_dict(ck["rl_baseline"])
         log(f"resumed from step {step}")
+    if clear_failed:
+        if not (resume and cstate.failed):
+            raise ValueError("clear_failed: only for resuming a run that a fail_check stopped")
+        cstate.failed = False
+        log(f"fail check cleared (checked: {cstate.fail_checked}); going on")
 
     def extra() -> dict:
         return {} if baseline is None else {"rl_baseline": baseline.to_dict()}
@@ -585,10 +592,12 @@ def train(model, pfc, c: M3Config, seed: int, run_dir: Path, resume: bool = Fals
         stop = cur.done(cp, cstate, step)
         if stop is not None:
             break
-        if deadline is not None and time.time() > deadline:
+        why = ("deadline" if deadline is not None and time.time() > deadline
+               else "pause_at" if pause_at is not None and step >= pause_at else None)
+        if why is not None:
             save_checkpoint(ck_dir / "latest.pt", step, model, pfc, opt, rng, cstate, history, evals, extra())
             dump()
-            log(f"paused at step {step} (deadline); resume from latest.pt")
+            log(f"paused at step {step} ({why}); resume from latest.pt")
             return {"step": step, "stop": None, "paused": True}
         tpl = dataclasses.replace(tp, lengths=cp.lengths(0))
         mb = draw_batch_ab(model, c.seq, c.rooms, tpl, rt, rng)
