@@ -47,6 +47,9 @@ $R -a /tmp/m2e-cue-s2/ h2agent:data/hpc-pfc/m2e-cue-s2/
    EXTRA_ARGS=""
    MARGIN_SEC=1800
    ```
+   可选：`CONTINUE_FAILED=1`：被 fail check 停下的 run（`final_eval.json` 的 stop 是 "failed"）由下一个作业用
+   `--continue-failed` 接着训，而不是算作完成；`PAUSE_AT=30000`：训练停在这一步（`--pause-at`），然后写 `DONE`。
+   接着训别的 run 里的 seed 时，把那个 seed 的 run 目录（去掉 `DONE`）放到新 run 的 `outputs/lab/` 下（2026-11-08 起）。
    `$R -a ~/ClusterResults/hpc-pfc/_staging/<name>/ h2agent:runs/hpc-pfc/<runid>/`
 3. 先 pilot（`--array=1-1`、`--time=00:45:00`、`EXTRA_ARGS="--max-steps 30 --final-n 1"`），看每步秒数和
    `Maximum resident set size`，再按 1.5 倍定正式的资源。
