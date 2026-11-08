@@ -34,6 +34,7 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--config", required=True)
     ap.add_argument("--run", default=None, help="training run directory (default: $HPC_PFC_RUNS / source_run)")
+    ap.add_argument("--checkpoints", nargs="+", default=None, help="override diag.checkpoints (file names)")
     ap.add_argument("--per-condition", type=int, default=None)
     ap.add_argument("--probe-steps", type=int, default=None)
     ap.add_argument("--decode-steps", type=int, default=None, help="override decode.steps of the exit1 check")
@@ -45,6 +46,8 @@ def main():
 
     raw = json.loads(Path(args.config).read_text())
     d = dict(raw["diag"])
+    if args.checkpoints is not None:
+        d["checkpoints"] = args.checkpoints
     if args.per_condition is not None:
         d["per_condition"] = args.per_condition
     if args.probe_steps is not None:
