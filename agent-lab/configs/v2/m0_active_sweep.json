@@ -1,0 +1,315 @@
+{
+  "_doc": "v2-M0 sweep of the phasor CA3 active fraction (user 2026-11-08, after v2-M0 found 3% too sparse for a reliable jump): 3% (the v2-M0 default, as the anchor), 5, 6, 7, 8, 10%, for the default periods 8-32 and the fallback 5.7-32; everything else as configs/v2/m0.json (one variable at a time), v1.2 one-hot as the reference. No reference numbers (the 11-08 scratchpad only covered 3%). Figures: scripts/v2_plot_m0_sweep.py.",
+  "model": {
+    "periods": [
+      3,
+      4,
+      5
+    ],
+    "dim": 2,
+    "n_h": 400,
+    "conn_prob": 0.6,
+    "theta": 0.5,
+    "mask": "vhash",
+    "n_s": 128,
+    "n_items": 100,
+    "beta_clean": 20.0,
+    "write_rule": "rls",
+    "rls_delta": 0.01,
+    "write_grad": false,
+    "d_r": 16,
+    "beta_wta": 30.0,
+    "wta_scale": "module_mean_winner",
+    "dtype": "float64",
+    "phasor_side": 60,
+    "phasor_active": 0.03,
+    "phasor_ridge": 0.0001
+  },
+  "codes": [
+    {
+      "name": "v1.2 one-hot (3,4,5)",
+      "model": {
+        "mec": "onehot"
+      }
+    },
+    {
+      "name": "phasor 8-32, 3%",
+      "model": {
+        "mec": "phasor",
+        "phasor_periods": [
+          8,
+          11.3,
+          16,
+          22.6,
+          32
+        ],
+        "phasor_active": 0.03
+      }
+    },
+    {
+      "name": "phasor 8-32, 5%",
+      "model": {
+        "mec": "phasor",
+        "phasor_periods": [
+          8,
+          11.3,
+          16,
+          22.6,
+          32
+        ],
+        "phasor_active": 0.05
+      }
+    },
+    {
+      "name": "phasor 8-32, 6%",
+      "model": {
+        "mec": "phasor",
+        "phasor_periods": [
+          8,
+          11.3,
+          16,
+          22.6,
+          32
+        ],
+        "phasor_active": 0.06
+      }
+    },
+    {
+      "name": "phasor 8-32, 7%",
+      "model": {
+        "mec": "phasor",
+        "phasor_periods": [
+          8,
+          11.3,
+          16,
+          22.6,
+          32
+        ],
+        "phasor_active": 0.07
+      }
+    },
+    {
+      "name": "phasor 8-32, 8%",
+      "model": {
+        "mec": "phasor",
+        "phasor_periods": [
+          8,
+          11.3,
+          16,
+          22.6,
+          32
+        ],
+        "phasor_active": 0.08
+      }
+    },
+    {
+      "name": "phasor 8-32, 10%",
+      "model": {
+        "mec": "phasor",
+        "phasor_periods": [
+          8,
+          11.3,
+          16,
+          22.6,
+          32
+        ],
+        "phasor_active": 0.1
+      }
+    },
+    {
+      "name": "phasor 5.7-32, 3%",
+      "model": {
+        "mec": "phasor",
+        "phasor_periods": [
+          5.7,
+          8,
+          11.3,
+          16,
+          22.6,
+          32
+        ],
+        "phasor_active": 0.03
+      }
+    },
+    {
+      "name": "phasor 5.7-32, 5%",
+      "model": {
+        "mec": "phasor",
+        "phasor_periods": [
+          5.7,
+          8,
+          11.3,
+          16,
+          22.6,
+          32
+        ],
+        "phasor_active": 0.05
+      }
+    },
+    {
+      "name": "phasor 5.7-32, 6%",
+      "model": {
+        "mec": "phasor",
+        "phasor_periods": [
+          5.7,
+          8,
+          11.3,
+          16,
+          22.6,
+          32
+        ],
+        "phasor_active": 0.06
+      }
+    },
+    {
+      "name": "phasor 5.7-32, 7%",
+      "model": {
+        "mec": "phasor",
+        "phasor_periods": [
+          5.7,
+          8,
+          11.3,
+          16,
+          22.6,
+          32
+        ],
+        "phasor_active": 0.07
+      }
+    },
+    {
+      "name": "phasor 5.7-32, 8%",
+      "model": {
+        "mec": "phasor",
+        "phasor_periods": [
+          5.7,
+          8,
+          11.3,
+          16,
+          22.6,
+          32
+        ],
+        "phasor_active": 0.08
+      }
+    },
+    {
+      "name": "phasor 5.7-32, 10%",
+      "model": {
+        "mec": "phasor",
+        "phasor_periods": [
+          5.7,
+          8,
+          11.3,
+          16,
+          22.6,
+          32
+        ],
+        "phasor_active": 0.1
+      }
+    }
+  ],
+  "v2_m0": {
+    "_doc": "as configs/v2/m0.json; the per-code active-fraction diagnostic of check 5 is off because the codes themselves sweep the active fraction",
+    "pi_walkers": 8,
+    "pi_steps": 1000,
+    "pi_loops": [
+      [
+        1,
+        1,
+        250
+      ],
+      [
+        5,
+        3,
+        60
+      ],
+      [
+        12,
+        7,
+        25
+      ]
+    ],
+    "pi_reverse": 500,
+    "room_side": 15,
+    "pv_distances": [
+      1,
+      2,
+      3,
+      5,
+      10
+    ],
+    "n_ratemaps": 6,
+    "rls_sides": [
+      5,
+      9,
+      10,
+      14
+    ],
+    "rls_deltas": [
+      0.01,
+      0.0001,
+      1e-06
+    ],
+    "capacity_sides": [
+      3,
+      5,
+      7,
+      9,
+      10,
+      12,
+      14,
+      17,
+      20,
+      24,
+      30
+    ],
+    "capacity_rooms": 4,
+    "jump_sides": [
+      3,
+      5,
+      7,
+      9,
+      10
+    ],
+    "blank_deltas": [
+      0.0001,
+      0.01
+    ],
+    "blank_offsets": [
+      0.1,
+      0.25,
+      0.5
+    ],
+    "blank_noise_q": [
+      0.001,
+      0.003,
+      0.01
+    ],
+    "blank_noise_trials": 20,
+    "blank_half": 112,
+    "jump_room_sides": [
+      5,
+      9,
+      10
+    ],
+    "jump_walk": 6,
+    "jump_active_sweep": [],
+    "grad_side": 5,
+    "grad_batch": 2,
+    "grad_logit_scale": 3.0,
+    "grad_fd_eps": 1e-06,
+    "grad_answer_beta": 10.0,
+    "ref_tol_fields": 0.2,
+    "ref_tol_single": 0.1,
+    "ref_tol_pv": 0.04,
+    "tol_path": 1e-10,
+    "tol_ridge": 1e-08,
+    "tol_n_target": 1e-06,
+    "tol_walk_growth": 1e-10,
+    "tol_fd": 1e-06
+  },
+  "seeds": [
+    0,
+    1,
+    2
+  ]
+}
