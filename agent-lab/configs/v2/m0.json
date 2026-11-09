@@ -1,5 +1,5 @@
 {
-  "_doc": "v2-M0 of docs/PLAN.md (v2.0 探索线): the phasor MEC and its CA3 behind v1.2's step(), checks without training (hpcpfc_lab/model/v2_m0_check.py). 'model' is the shared ModelConfig (as configs/v11/m0_torus2d.json); each code overrides it. Codes: v1.2's one-hot MEC, the v2.0 default phasor (periods 8-32, ratio sqrt 2, 3% active, decisions 2026-11-08), the fallback 5.7-32, and a diagnostic 8-32 at 10% active. 'reference': the 11-08 numpy scratchpad numbers (decisions 2026-11-08; 3 seeds, 15 x 15 room, N_h 400, delta 1e-4, exact addresses); the one-hot reference used a Gaussian W_hg with a 0.67 mask, not Vector-HaSH's scaffold, so it is for comparison only (no criterion).",
+  "_doc": "v2-M0 of docs/PLAN.md (v2.0 探索线): the phasor MEC and its CA3 behind v1.2's step(), checks without training (hpcpfc_lab/model/v2_m0_check.py). 'model' is the shared ModelConfig (as configs/v11/m0_torus2d.json); each code overrides it. Codes: v1.2's one-hot MEC; the v2.0 default phasor (periods 8-32, ratio sqrt 2, 10% CA3 active: user 2026-11-08 after the active-fraction sweep, configs/v2/m0_active_sweep.json); the same periods at the planned 3% (decisions 2026-11-08), kept because the 11-08 numpy scratchpad numbers ('reference': 3 seeds, 15 x 15 room, N_h 400, delta 1e-4, exact addresses) are for 3%. The one-hot reference used a Gaussian W_hg with a 0.67 mask, not Vector-HaSH's scaffold, so it is for comparison only (no criterion). The first v2-M0 run (20261108-165711_v2_m0) also had 5.7-32 and used 3% as the default.",
   "model": {
     "periods": [3, 4, 5],
     "dim": 2,
@@ -18,7 +18,7 @@
     "wta_scale": "module_mean_winner",
     "dtype": "float64",
     "phasor_side": 60,
-    "phasor_active": 0.03,
+    "phasor_active": 0.1,
     "phasor_ridge": 0.0001
   },
   "codes": [
@@ -29,21 +29,16 @@
                          "blank_min": {"tape_end": 0.30, "gap": 0.43, "ring": 0.29, "half": 0.11}}
     },
     {
-      "name": "v2.0 phasor 8-32",
-      "model": {"mec": "phasor", "phasor_periods": [8, 11.3, 16, 22.6, 32]},
+      "name": "v2.0 phasor 8-32, 10%",
+      "_doc": "the v2.0 default (user 2026-11-08)",
+      "model": {"mec": "phasor", "phasor_periods": [8, 11.3, 16, 22.6, 32]}
+    },
+    {
+      "name": "phasor 8-32, 3% (11-08 plan)",
+      "_doc": "the planned setting, for the 11-08 scratchpad reference numbers",
+      "model": {"mec": "phasor", "phasor_periods": [8, 11.3, 16, 22.6, 32], "phasor_active": 0.03},
       "reference": {"fields_per_cell": 1.45, "single_frac": 0.64, "pv_cos_d1": 0.76,
                     "blank_min": {"tape_end": 0.25, "gap": 0.07, "ring": 0.05, "half": 0.004}}
-    },
-    {
-      "name": "v2.0 phasor 5.7-32",
-      "model": {"mec": "phasor", "phasor_periods": [5.7, 8, 11.3, 16, 22.6, 32]},
-      "reference": {"fields_per_cell": 1.9, "single_frac": 0.46, "pv_cos_d1": 0.65,
-                    "blank_min": {"tape_end": 0.37, "gap": 0.24, "ring": 0.08, "half": 0.016}}
-    },
-    {
-      "name": "phasor 8-32, 10% active (diagnostic)",
-      "_doc": "not a candidate default: shows what the CA3 sparsity trades (jump self-consistency vs fields and blank margin); added after seed 0 showed 15% of positions not self-consistent at 3% active",
-      "model": {"mec": "phasor", "phasor_periods": [8, 11.3, 16, 22.6, 32], "phasor_active": 0.1}
     }
   ],
   "v2_m0": {

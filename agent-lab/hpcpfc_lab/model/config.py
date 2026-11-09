@@ -68,10 +68,12 @@ class ModelConfig:
                       items give n = 2 / N_s)
 
     Phasor MEC and its CA3 (mec = "phasor"; decisions 2026-11-08):
-    phasor_periods:   grid periods in cells, smallest first (default 8 .. 32, ratio sqrt 2; fallback 5.7 .. 32)
+    phasor_periods:   grid periods in cells, smallest first (default 8 .. 32, ratio sqrt 2; the planned fallback 5.7 .. 32 was
+                      not needed once CA3 is 10% active, user 2026-11-08)
     phasor_side:      the square of the plane holding the lattice points (60: the 3600 points of v1.2's torus)
     phasor_active:    CA3 threshold theta = the (1 - phasor_active) quantile of W_hg g over all cells and lattice points
-                      (W_hg dense Gaussian, no mask), so about this fraction of h is nonzero
+                      (W_hg dense Gaussian, no mask), so about this fraction of h is nonzero. Default 10% (user 2026-11-08,
+                      after the v2-M0 sweep: at the planned 3% only 84% of lattice points jump back to themselves)
     phasor_ridge:     W_gh = the ridge fit of g from h over all lattice points, regularizer phasor_ridge * trace(H^T H) / N_h
     """
 
@@ -104,7 +106,7 @@ class ModelConfig:
     n_scale: float = 128.0
     phasor_periods: tuple[float, ...] = (8.0, 11.3, 16.0, 22.6, 32.0)
     phasor_side: int = 60
-    phasor_active: float = 0.03
+    phasor_active: float = 0.10
     phasor_ridge: float = 1e-4
 
     def __post_init__(self):

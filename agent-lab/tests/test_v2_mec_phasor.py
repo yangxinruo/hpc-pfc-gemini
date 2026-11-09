@@ -172,7 +172,7 @@ def test_path_integration_through_step(model):
 
 
 def test_jump_through_step_lands_on_bound_cells(model):
-    """Study a 5 x 5 room; most bound items jump back to their own cell (v2-M0 check 5 measures the rest)."""
+    """Study a 5 x 5 room; at the 10% default every bound item jumps back to its own cell (v2-M0 check 5)."""
     from hpcpfc_lab.model.m0_check import query, study
     from hpcpfc_lab.hpc.routes import snake_2d
 
@@ -180,6 +180,6 @@ def test_jump_through_step_lands_on_bound_cells(model):
     st, _ = study(model, [[20, 30]], 5, objs[None])
     (stj, out), = query(model, st.expand(25), np.full((1, 25), JUMP), objs[None])
     target = model.mec.lattice.flatten(snake_2d(5, (20, 30)))
-    assert np.mean(model.mec.decode(stj.g) == target) > 0.7
+    assert np.array_equal(model.mec.decode(stj.g), target)
     pairs = stj.g.view(25, -1, 2).norm(dim=-1)
     assert torch.allclose(pairs, torch.ones(1, dtype=pairs.dtype))
