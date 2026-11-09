@@ -112,8 +112,11 @@ def main():
             for k in range(v.shape[1]):
                 ax.plot(x + (gi - 0.5) * 0.12, v[:, k], ".", color=SERIES[gi + 1], ms=4, alpha=0.45)
             vals[label] = " ".join(f"{a:g}%:{yy:.3g}" for a, yy in zip(x, y))
-        if onehot:
-            v = np.array([get(r) for r in R[onehot[0]].values()])
+        try:   # v1.2 reference line (the one-hot jump is exact, so it has no position / manifold error)
+            v = np.array([get(r) for r in R[onehot[0]].values()]) if onehot else None
+        except KeyError:
+            v = None
+        if v is not None:
             ref = v.min() if title.startswith(("tape", "gap", "ring")) else v.mean()
             if title != "fields per active cell (15 x 15 room)":
                 ax.axhline(ref, color=SERIES[0], lw=1.5, ls="--", label=f"{onehot[0]}")
