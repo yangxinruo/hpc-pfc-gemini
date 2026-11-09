@@ -1,0 +1,42 @@
+"""v2-M0 checks (model.v2_m0_check) on seed 0 with small sizes, for the one-hot and the phasor MEC."""
+
+import pytest
+
+from hpcpfc_lab.model.config import ModelConfig
+from hpcpfc_lab.model.v2_m0_check import V2M0Params, evaluate, run_v2_m0
+
+PRM = V2M0Params(pi_walkers=3, pi_steps=200, pi_loops=((1, 1, 20), (5, 3, 4)), pi_reverse=60, rls_sides=(5,),
+                 rls_deltas=(1e-2, 1e-4), capacity_sides=(3, 5), capacity_rooms=2, jump_sides=(3,),
+                 blank_noise_q=(0.003,), blank_noise_trials=3, jump_room_sides=(5,), jump_walk=3,
+                 jump_active_sweep=(0.03, 0.1))
+REF_8_32 = {"fields_per_cell": 1.45, "single_frac": 0.64, "pv_cos_d1": 0.76}
+
+
+@pytest.fixture(scope="module")
+def results():
+    return {mec: run_v2_m0(ModelConfig(mec=mec), PRM, 0) for mec in ("onehot", "phasor")}
+
+
+def test_onehot_passes_every_criterion(results):
+    v = evaluate(results["onehot"], PRM, ModelConfig(), {})
+    assert v and all(v.values()), {k: x for k, x in v.items() if not x}
+    assert results["onehot"]["path"]["real"]["max_err"] == 0
+
+
+def test_phasor_construction_criteria(results):
+    """Path integration, RLS = ridge, the reference field statistics, the walk after a jump and the gradients hold by
+    construction; the jump criteria are findings (reported, not asserted)."""
+    v = evaluate(results["phasor"], PRM, ModelConfig(mec="phasor"), REF_8_32)
+    for k in ("1_path_exact", "1_commanded_equals_real", "2_fields_match_reference", "3_rls_equals_ridge",
+              "5_walk_after_jump_exact", "6_fd_matches_autograd", "6_grad_reaches_logits", "6_no_grad_in_buffers"):
+        assert v[k], k
+    f = results["phasor"]["fields"]
+    assert abs(f["room"]["active_frac"] - 0.03) < 0.02 and f["pv_x"][1] > f["pv_x"][3]
+    sweep = results["phasor"]["jumps"]["active_sweep"]
+    assert sweep[0]["frac"] < sweep[1]["frac"]          # sparser CA3, less self-consistent scaffold
+
+
+def test_phasor_gradients_larger_than_onehot(results):
+    g1, g2 = results["onehot"]["gradients"]["hard"], results["phasor"]["gradients"]["hard"]
+    for k in ("cmd0", "cue0", "cmd1"):
+        assert g2[k]["norm"] > 100 * g1[k]["norm"]

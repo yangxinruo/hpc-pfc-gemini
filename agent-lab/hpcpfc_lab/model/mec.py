@@ -70,6 +70,20 @@ class MEC(nn.Module):
         """g shifted by every move, (B, N_MOVES, N_g)."""
         return g[:, self.src]
 
+    @property
+    def lattice(self) -> GridCode:
+        """Positions and their flat index (shared name with the phasor MEC's PlaneLattice; the torus wraps)."""
+        return self.grid
+
+    def move(self, g: torch.Tensor, p: torch.Tensor) -> torch.Tensor:
+        """Commanded move from weights p (B, N_MOVES): sum_k p_k shift(g, MOVES[k]) (soft commands add the shifted
+        states). The phasor MEC mixes the moves in velocity space instead (model.mec_phasor)."""
+        return torch.einsum("bk,bkn->bn", p, self.all_shifts(g))
+
+    def jump(self, u: torch.Tensor, beta: float, relaxed: bool = False) -> torch.Tensor:
+        """Jump destination from the scaffold input u = W_gh h: the per-module WTA."""
+        return self.wta(u, beta, relaxed)
+
     def wta(self, u: torch.Tensor, beta: float, relaxed: bool = False) -> torch.Tensor:
         """Per-module winner-take-all of u (B, N_g): hard one-hot forward, soft backward."""
         v = beta * u / self.wta_scale

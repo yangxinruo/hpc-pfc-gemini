@@ -1,6 +1,7 @@
 """Configuration of the v1.1 model (model spec v1.2, appendix B).
 
-Only the fields an implemented milestone uses are here (M0: the HPC side; M1: lesion; M2: the GRU PFC);
+Only the fields an implemented milestone uses are here (M0: the HPC side; M1: lesion; M2: the GRU PFC; v2-M0: the
+phasor MEC of the v2.0 line, docs/PLAN.md "v2.0 探索线");
 the others (exit-1 variants, velocity variants, the sequence scaffold W_vh, the write candidates) are
 added when a milestone implements them.
 """
@@ -14,6 +15,7 @@ from pathlib import Path
 
 import torch
 
+MEC_KINDS = ("onehot", "phasor")
 WRITE_RULES = ("rls", "hebb")
 WTA_SCALES = ("module_mean_winner", "none")
 LESIONS = ("none", "pfc_alone")
@@ -24,6 +26,9 @@ DTYPES = {"float64": torch.float64, "float32": torch.float32}
 class ModelConfig:
     """Parameters of the HPC side and its interface.
 
+    mec:              "onehot" (v1.2, default): Vector-HaSH's one-hot modules on the torus, with the fields periods,
+                      conn_prob, theta, mask, beta_wta, wta_scale; "phasor" (v2.0): the hexagonal phasor grid of
+                      model.mec_phasor on the plane, with the phasor_* fields (those six one-hot fields are not used)
     periods, dim:     grid modules (2D torus, one-hot per module); lab 2D defaults
     n_h:              CA3 cells (N_h)
     conn_prob, theta: W_hg mask (Vector-HaSH's prune-with-replacement) and CA3 threshold
@@ -61,8 +66,16 @@ class ModelConfig:
     head_beta:        beta of the tied heads (U is trained, so it only sets U's scale)
     n_scale:          PFC reads n_scale * n; the default N_s makes it ||e||^2, of order 1 (two different
                       items give n = 2 / N_s)
+
+    Phasor MEC and its CA3 (mec = "phasor"; decisions 2026-11-08):
+    phasor_periods:   grid periods in cells, smallest first (default 8 .. 32, ratio sqrt 2; fallback 5.7 .. 32)
+    phasor_side:      the square of the plane holding the lattice points (60: the 3600 points of v1.2's torus)
+    phasor_active:    CA3 threshold theta = the (1 - phasor_active) quantile of W_hg g over all cells and lattice points
+                      (W_hg dense Gaussian, no mask), so about this fraction of h is nonzero
+    phasor_ridge:     W_gh = the ridge fit of g from h over all lattice points, regularizer phasor_ridge * trace(H^T H) / N_h
     """
 
+    mec: str = "onehot"
     periods: tuple[int, ...] = (3, 4, 5)
     dim: int = 2
     n_h: int = 400
@@ -89,9 +102,20 @@ class ModelConfig:
     tie_item_heads: bool = True
     head_beta: float = 1.0
     n_scale: float = 128.0
+    phasor_periods: tuple[float, ...] = (8.0, 11.3, 16.0, 22.6, 32.0)
+    phasor_side: int = 60
+    phasor_active: float = 0.03
+    phasor_ridge: float = 1e-4
 
     def __post_init__(self):
         object.__setattr__(self, "periods", tuple(int(p) for p in self.periods))
+        object.__setattr__(self, "phasor_periods", tuple(float(p) for p in self.phasor_periods))
+        if self.mec not in MEC_KINDS:
+            raise ValueError(f"unknown mec {self.mec!r}; expected one of {MEC_KINDS}")
+        if not self.phasor_periods or min(self.phasor_periods) <= 0:
+            raise ValueError(f"phasor_periods must be positive, got {self.phasor_periods}")
+        if not 0 < self.phasor_active < 1 or self.phasor_ridge < 0 or self.phasor_side < 1:
+            raise ValueError("need 0 < phasor_active < 1, phasor_ridge >= 0, phasor_side >= 1")
         if self.dim != 2:
             raise ValueError(f"the v1.1 MEC is 2D, got dim {self.dim}")
         if self.write_rule not in WRITE_RULES:

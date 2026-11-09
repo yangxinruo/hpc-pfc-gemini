@@ -1,0 +1,86 @@
+{
+  "_doc": "v2-M0 of docs/PLAN.md (v2.0 探索线): the phasor MEC and its CA3 behind v1.2's step(), checks without training (hpcpfc_lab/model/v2_m0_check.py). 'model' is the shared ModelConfig (as configs/v11/m0_torus2d.json); each code overrides it. Codes: v1.2's one-hot MEC, the v2.0 default phasor (periods 8-32, ratio sqrt 2, 3% active, decisions 2026-11-08), the fallback 5.7-32, and a diagnostic 8-32 at 10% active. 'reference': the 11-08 numpy scratchpad numbers (decisions 2026-11-08; 3 seeds, 15 x 15 room, N_h 400, delta 1e-4, exact addresses); the one-hot reference used a Gaussian W_hg with a 0.67 mask, not Vector-HaSH's scaffold, so it is for comparison only (no criterion).",
+  "model": {
+    "periods": [3, 4, 5],
+    "dim": 2,
+    "n_h": 400,
+    "conn_prob": 0.6,
+    "theta": 0.5,
+    "mask": "vhash",
+    "n_s": 128,
+    "n_items": 100,
+    "beta_clean": 20.0,
+    "write_rule": "rls",
+    "rls_delta": 0.01,
+    "write_grad": false,
+    "d_r": 16,
+    "beta_wta": 30.0,
+    "wta_scale": "module_mean_winner",
+    "dtype": "float64",
+    "phasor_side": 60,
+    "phasor_active": 0.03,
+    "phasor_ridge": 0.0001
+  },
+  "codes": [
+    {
+      "name": "v1.2 one-hot (3,4,5)",
+      "model": {"mec": "onehot"},
+      "reference_info": {"_doc": "numpy approximation of v1.2 (not a criterion)", "fields_per_cell": 30, "pv_cos_d1": 0.21,
+                         "blank_min": {"tape_end": 0.30, "gap": 0.43, "ring": 0.29, "half": 0.11}}
+    },
+    {
+      "name": "v2.0 phasor 8-32",
+      "model": {"mec": "phasor", "phasor_periods": [8, 11.3, 16, 22.6, 32]},
+      "reference": {"fields_per_cell": 1.45, "single_frac": 0.64, "pv_cos_d1": 0.76,
+                    "blank_min": {"tape_end": 0.25, "gap": 0.07, "ring": 0.05, "half": 0.004}}
+    },
+    {
+      "name": "v2.0 phasor 5.7-32",
+      "model": {"mec": "phasor", "phasor_periods": [5.7, 8, 11.3, 16, 22.6, 32]},
+      "reference": {"fields_per_cell": 1.9, "single_frac": 0.46, "pv_cos_d1": 0.65,
+                    "blank_min": {"tape_end": 0.37, "gap": 0.24, "ring": 0.08, "half": 0.016}}
+    },
+    {
+      "name": "phasor 8-32, 10% active (diagnostic)",
+      "_doc": "not a candidate default: shows what the CA3 sparsity trades (jump self-consistency vs fields and blank margin); added after seed 0 showed 15% of positions not self-consistent at 3% active",
+      "model": {"mec": "phasor", "phasor_periods": [8, 11.3, 16, 22.6, 32], "phasor_active": 0.1}
+    }
+  ],
+  "v2_m0": {
+    "_doc": "sizes and tolerances of the six checks; see V2M0Params in hpcpfc_lab/model/v2_m0_check.py",
+    "pi_walkers": 8,
+    "pi_steps": 1000,
+    "pi_loops": [[1, 1, 250], [5, 3, 60], [12, 7, 25]],
+    "pi_reverse": 500,
+    "room_side": 15,
+    "pv_distances": [1, 2, 3, 5, 10],
+    "n_ratemaps": 6,
+    "rls_sides": [5, 9, 10, 14],
+    "rls_deltas": [0.01, 0.0001, 0.000001],
+    "capacity_sides": [3, 5, 7, 9, 10, 12, 14, 17, 20, 24, 30],
+    "capacity_rooms": 4,
+    "jump_sides": [3, 5, 7, 9, 10],
+    "blank_deltas": [0.0001, 0.01],
+    "blank_offsets": [0.1, 0.25, 0.5],
+    "blank_noise_q": [0.001, 0.003, 0.01],
+    "blank_noise_trials": 20,
+    "blank_half": 112,
+    "jump_room_sides": [5, 9, 10],
+    "jump_walk": 6,
+    "jump_active_sweep": [0.03, 0.05, 0.1, 0.2],
+    "grad_side": 5,
+    "grad_batch": 2,
+    "grad_logit_scale": 3.0,
+    "grad_fd_eps": 0.000001,
+    "grad_answer_beta": 10.0,
+    "ref_tol_fields": 0.2,
+    "ref_tol_single": 0.1,
+    "ref_tol_pv": 0.04,
+    "tol_path": 1e-10,
+    "tol_ridge": 1e-8,
+    "tol_n_target": 0.000001,
+    "tol_walk_growth": 1e-10,
+    "tol_fd": 0.000001
+  },
+  "seeds": [0, 1, 2]
+}

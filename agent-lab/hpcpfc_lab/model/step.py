@@ -8,7 +8,9 @@ and mismatch -> S deep layer (x_rec) -> one-shot writes -> exit 1 for the next s
     cue    = st_onehot(cue_logits);  x_cue = E^T cue       (E: the episode's own if inp.E is given)
              on rows inp.hard: a one-hot without gradient, drawn from the softmax on rows inp.sample (M2e)
     g      = shift(g, move)                              real move
-           = sum_k cmd_k shift(g, k) + cmd_jump WTA(W_gh relu(W_hs x_cue))   otherwise
+           = move(g, cmd_moves) + cmd_jump jump(W_gh relu(W_hs x_cue))   otherwise
+             one-hot MEC: move = sum_k cmd_k shift(g, k), jump = per-module WTA
+             phasor MEC (v2.0): move = (sum_k cmd_k) R(sum_k cmd_k v_k) g, jump = each (cos, sin) pair normalized
     h      = relu(W_hg g - theta)
     s_hat  = W_sh h;  x = x_perc if observed else x_cue;  e = x - s_hat;  n = ||e||^2 / N_s
     x_rec  = clean(s_hat)                                 backward at cfg.beta_clean_bwd if set (M2d)
@@ -16,7 +18,7 @@ and mismatch -> S deep layer (x_rec) -> one-shot writes -> exit 1 for the next s
     write  W_sh <- (h -> E[o]),  W_hs <- (E[o] -> h)     where observed and write is on
     r      = P h
 
-Fixed weights (W_hg, W_gh, E, the move permutations) are buffers; the only parameter here is
+Fixed weights (W_hg, W_gh, E, the move permutations or rotations) are buffers; the only parameter here is
 exit 1's P (P_r in spec v1.2; the trained PFC and its readers R_p, R_r are in model.pfc). Lesion "pfc_alone" (ModelConfig.lesion): on query steps PFC reads x_rec = r = n = 0 and
 its commands leave MEC where it is. The sequence scaffold W_vh and the "follow" command (stage C),
 the other lesions and the velocity / exit-1 / cue-route variants are not implemented yet.
@@ -32,13 +34,14 @@ import torch
 from torch import nn
 
 from hpcpfc_lab.model import fastweights as fwm
-from hpcpfc_lab.model.build import FixedWeights
+from hpcpfc_lab.model.build import FixedWeights, PhasorFixed
 from hpcpfc_lab.model.ca1 import compare
 from hpcpfc_lab.model.ca3 import CA3
 from hpcpfc_lab.model.config import ModelConfig
 from hpcpfc_lab.model.cortex import Cortex
 from hpcpfc_lab.model.fastweights import FastWeight
 from hpcpfc_lab.model.mec import JUMP, MEC, N_MOVES
+from hpcpfc_lab.model.mec_phasor import PhasorMEC
 from hpcpfc_lab.model.pfc import PFCOut
 from hpcpfc_lab.model.st import choose
 
@@ -46,17 +49,25 @@ from hpcpfc_lab.model.st import choose
 class HPCModel(nn.Module):
     """MEC, CA3, S and exit 1 with their fixed weights; the fast weights live in State."""
 
-    def __init__(self, cfg: ModelConfig, fixed: FixedWeights, E: np.ndarray, seed: int = 0):
+    def __init__(self, cfg: ModelConfig, fixed: FixedWeights | PhasorFixed, E: np.ndarray, seed: int = 0):
         super().__init__()
         dtype = cfg.torch_dtype
-        sc = fixed.scaffold
-        if sc.W_pg.shape != (cfg.n_h, sc.grid.n_grid):
-            raise ValueError(f"W_hg has shape {sc.W_pg.shape}, expected {(cfg.n_h, sc.grid.n_grid)}")
+        if isinstance(fixed, PhasorFixed) != (cfg.mec == "phasor"):
+            raise ValueError(f"fixed weights {type(fixed).__name__} do not match mec {cfg.mec!r}")
         if E.shape[1] != cfg.n_s:
             raise ValueError(f"E has {E.shape[1]} columns, expected n_s = {cfg.n_s}")
         self.cfg = cfg
-        self.mec = MEC(sc.grid, fixed.wta_scale, dtype)
-        self.ca3 = CA3(sc.W_pg, sc.W_gp, cfg.theta, dtype)
+        if cfg.mec == "phasor":
+            if fixed.W_hg.shape != (cfg.n_h, 6 * len(fixed.periods)):
+                raise ValueError(f"W_hg has shape {fixed.W_hg.shape}, expected {(cfg.n_h, 6 * len(fixed.periods))}")
+            self.mec = PhasorMEC(fixed.periods, fixed.offsets, fixed.side, dtype)
+            self.ca3 = CA3(fixed.W_hg, fixed.W_gh, fixed.theta, dtype)
+        else:
+            sc = fixed.scaffold
+            if sc.W_pg.shape != (cfg.n_h, sc.grid.n_grid):
+                raise ValueError(f"W_hg has shape {sc.W_pg.shape}, expected {(cfg.n_h, sc.grid.n_grid)}")
+            self.mec = MEC(sc.grid, fixed.wta_scale, dtype)
+            self.ca3 = CA3(sc.W_pg, sc.W_gp, cfg.theta, dtype)
         self.cortex = Cortex(E, cfg.beta_clean, dtype)
         self.exit1 = nn.Linear(cfg.n_h, cfg.d_r, bias=False, dtype=dtype)
         gen = torch.Generator().manual_seed(int(seed))
@@ -93,9 +104,9 @@ class HPCModel(nn.Module):
         return st.W_sh.read(self.ca3.address(g))
 
     def jump_target(self, st: State, x_cue: torch.Tensor) -> torch.Tensor:
-        """Hard jump destination WTA(W_gh relu(W_hs x_cue)) (evaluation)."""
+        """Hard jump destination jump(W_gh relu(W_hs x_cue)) (evaluation)."""
         u = self.ca3.grid_input(torch.relu(st.W_hs.read(x_cue)))
-        return self.mec.wta(u, self.cfg.beta_wta).detach()
+        return self.mec.jump(u, self.cfg.beta_wta).detach()
 
 
 @dataclass(frozen=True)
@@ -185,9 +196,9 @@ def step(model: HPCModel, pfc, st: State, inp: StepInput, relaxed: bool = False)
     if bool(has_move.all()):
         g = mec.shift(st.g, inp.move)
     else:
-        g_move = torch.einsum("bk,bkn->bn", cmd[:, :N_MOVES], mec.all_shifts(st.g))
+        g_move = mec.move(st.g, cmd[:, :N_MOVES])
         u = ca3.grid_input(torch.relu(st.W_hs.read(x_cue)))
-        g = g_move + cmd[:, JUMP:JUMP + 1] * mec.wta(u, cfg.beta_wta, relaxed)
+        g = g_move + cmd[:, JUMP:JUMP + 1] * mec.jump(u, cfg.beta_wta, relaxed)
         if bool(has_move.any()):
             g = torch.where(has_move.unsqueeze(-1), mec.shift(st.g, inp.move.clamp(min=0)), g)
         if pfc_alone:   # PFC's commands have no effect on MEC

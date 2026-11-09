@@ -3,6 +3,9 @@
 The scaffold (W_hg, W_gh) is drawn with the numpy reference code (hpc.scaffold) from
 np.random.default_rng(seed), in the lab's order (W_pg and its mask, then anything else), so a
 seed gives the same scaffold as the lab runs (T0, CA1, T1). E is drawn next from the same rng.
+
+The phasor MEC (cfg.mec = "phasor", v2.0) has its own fixed weights (PhasorFixed): from the same default_rng(seed),
+the phase offsets, then W_hg (dense Gaussian), then E; theta and W_gh are computed from them over all lattice points.
 """
 
 from __future__ import annotations
@@ -18,6 +21,7 @@ from hpcpfc_lab.hpc.scaffold import Rng, Scaffold
 from hpcpfc_lab.hpc.sensory import random_patterns
 from hpcpfc_lab.model.config import ModelConfig
 from hpcpfc_lab.model.mec import module_mean_winner
+from hpcpfc_lab.model.mec_phasor import PlaneLattice, phasor_code, wave_vectors
 
 
 @dataclass
@@ -28,6 +32,45 @@ class FixedWeights:
     @property
     def grid(self) -> GridCode:
         return self.scaffold.grid
+
+
+@dataclass
+class PhasorFixed:
+    """Fixed weights of the phasor MEC and its CA3 (decisions 2026-11-08: the slow weights are fixed)."""
+
+    periods: tuple[float, ...]
+    offsets: np.ndarray       # (n_modules, 3) phase offset per (module, direction)
+    side: int
+    W_hg: np.ndarray          # (N_h, N_g) dense Gaussian
+    theta: float              # the (1 - phasor_active) quantile of W_hg g over all cells and lattice points
+    W_gh: np.ndarray          # (N_g, N_h) ridge fit of g from h over all lattice points
+
+    @property
+    def lattice(self) -> PlaneLattice:
+        return PlaneLattice(self.side)
+
+
+def phasor_ca3(G: np.ndarray, W_hg: np.ndarray, active: float, ridge: float) -> tuple[float, np.ndarray, np.ndarray]:
+    """theta, W_gh and H for lattice codes G (n_pos, N_g): theta puts a fraction `active` of all (position, cell)
+    pre-activations above threshold; W_gh = G^T H (H^T H + lam I)^{-1}, lam = ridge * trace(H^T H) / N_h."""
+    pre = G @ W_hg.T
+    theta = float(np.quantile(pre, 1 - active))
+    H = np.maximum(pre - theta, 0)
+    A = H.T @ H
+    lam = ridge * np.trace(A) / A.shape[0]
+    W_gh = np.linalg.solve(A + lam * np.eye(A.shape[0]), H.T @ G).T
+    return theta, W_gh, H
+
+
+def draw_phasor(cfg: ModelConfig, rng: Rng) -> PhasorFixed:
+    """Phase offsets, then W_hg, from rng; theta and W_gh computed over the side x side lattice points."""
+    M = len(cfg.phasor_periods)
+    offsets = rng.uniform(0, 2 * np.pi, (M, 3))
+    W_hg = rng.standard_normal((cfg.n_h, 6 * M))
+    lattice = PlaneLattice(cfg.phasor_side)
+    G = phasor_code(lattice.all_positions(), wave_vectors(cfg.phasor_periods), offsets)
+    theta, W_gh, _ = phasor_ca3(G, W_hg, cfg.phasor_active, cfg.phasor_ridge)
+    return PhasorFixed(cfg.phasor_periods, offsets, cfg.phasor_side, W_hg, theta, W_gh)
 
 
 def hpc_config(cfg: ModelConfig, n_sensory: int | None = None) -> HPCConfig:
@@ -57,10 +100,10 @@ def random_embedding(n_vocab: int, n_s: int, rng: Rng) -> np.ndarray:
     return random_patterns(n_s, n_vocab, rng).T / np.sqrt(n_s)
 
 
-def draw_seed(cfg: ModelConfig, seed: int) -> tuple[FixedWeights, np.ndarray]:
-    """Scaffold, then E, from np.random.default_rng(seed)."""
+def draw_seed(cfg: ModelConfig, seed: int) -> tuple[FixedWeights | PhasorFixed, np.ndarray]:
+    """Scaffold (or the phasor fixed weights), then E, from np.random.default_rng(seed)."""
     rng = np.random.default_rng(seed)
-    fixed = draw_fixed(cfg, rng)
+    fixed = draw_phasor(cfg, rng) if cfg.mec == "phasor" else draw_fixed(cfg, rng)
     return fixed, random_embedding(cfg.n_vocab, cfg.n_s, rng)
 
 

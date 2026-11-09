@@ -3,11 +3,13 @@
 M0 has the HPC side only; PFC is a stub that returns given logits. M1 adds the pfc_alone lesion (step, config)
 and the exit-1 decoding probe; the stage-A tasks and oracles are in hpcpfc_lab.tasks. M2 adds the GRU PFC
 (pfc.GRUPFC, spec 3.7); its training pipeline is in hpcpfc_lab.tasks (mixed, rollout, train).
+v2-M0 (the v2.0 line, docs/PLAN.md "v2.0 探索线") adds the phasor MEC behind the same step() (ModelConfig.mec).
 
 Modules:
     config       ModelConfig and JSON loading
-    build        fixed weights (W_hg, W_gh) from the numpy scaffold, embedding E, the HPCModel
+    build        fixed weights (W_hg, W_gh) from the numpy scaffold (or the phasor's), embedding E, the HPCModel
     mec          2D grid code: real / commanded moves (permutations), per-module WTA for jumps
+    mec_phasor   v2.0: hexagonal phasor grid on the plane: moves rotate the phases, jumps normalize each pair
     ca3          address h = relu(W_hg g - theta) and the scaffold input to MEC, W_gh h
     ca1          comparison: s_hat = W_sh h, e = x - s_hat, n = ||e||^2 / N_s
     cortex       sensory layer S: superficial (x_perc, x_cue), deep (x_rec = clean(s_hat))
@@ -18,6 +20,7 @@ Modules:
     counts       neuron, plastic-synapse and parameter counts for run_meta
     m0_check     the five M0 checks without training
     exit1_decode M1: can a probe read relative position from two exit-1 readouts, training -> test region
+    v2_m0_check  the six v2-M0 checks, the same for the one-hot and the phasor MEC
 
 Tensors put the batch on axis 0 (the numpy hpc/ package puts cells on axis 0).
 The numpy package hpcpfc_lab.hpc is the reference and is not changed; build.py uses it
