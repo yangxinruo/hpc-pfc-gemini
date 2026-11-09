@@ -346,7 +346,7 @@ def fig_grad(R, codes, out):
                 ax.plot(x, v[:, k], "o", color=TEXT_2, ms=3)
         ax.set_yscale("log")
         ax.set_xticks(np.arange(len(names)), labels, fontsize=8)
-        style(ax, "", "|d loss / d logits| (hard forward; bar: geometric mean, dots: seeds)", title)
+        style(ax, "", "|d loss / d logits|, hard forward", title + "\n(bar: geometric mean, dots: seeds)")
     legend(axes[0], loc="upper right", fontsize=7)
     fig.tight_layout()
     save(fig, out, "v2m0_grad.png")
