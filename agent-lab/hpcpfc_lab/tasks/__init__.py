@@ -9,4 +9,11 @@ Modules:
     rollout    M2: running a mixed batch with DAgger labels from the oracles, the loss, scoring
     train      M2: what is trained, one optimizer step, evaluation
     m2_check   M2a: checks without training (ceiling through the pipeline, imitation, gradients), overfit, timing
+
+v3.x line (task spec v2.0, docs/PLAN.md "v3.x 探索线"; the model of model.config.preset_config("v3.3")):
+    route          winding routes over sparse landmark sites (A1, A2, A3, A5, B0, B2): episode generation, the token,
+                   scoring
+    route_oracle   the scripted controllers (they read only what PFC reads), the fixed HPC-alone drivers, perturbations
+    route_episode  running a batch of route episodes through model.step.step()
+    v3_m1_check    the v3-M1 checks without training (ceiling, HPC alone, PFC alone, recovery, route statistics)
 """
