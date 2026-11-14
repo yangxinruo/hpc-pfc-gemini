@@ -130,6 +130,12 @@ class PhasorMEC(nn.Module):
         angle = (p @ self.velocities) @ self.K.T                                     # (B, n_pairs)
         return p.sum(dim=-1, keepdim=True) * self.rotate(g, torch.cos(angle), torch.sin(angle))
 
+    def displace(self, g: torch.Tensor, d: torch.Tensor) -> torch.Tensor:
+        """g (B, N_g) moved by real displacements d (B, 2) in cells: each pair rotates by K . d. Used for
+        path-integration noise given by a check (StepInput.drift); the model itself has no noise."""
+        angle = d.to(g.dtype) @ self.K.T                                             # (B, n_pairs)
+        return self.rotate(g, torch.cos(angle), torch.sin(angle))
+
     def jump(self, u: torch.Tensor, beta: float | None = None, relaxed: bool = False) -> torch.Tensor:
         """Jump destination from the scaffold input u = W_gh h (B, N_g): each (cos, sin) pair normalized onto the
         unit circle (a pair of norm below eps stays near 0). Smooth, so beta and relaxed (the one-hot WTA's) are

@@ -10,6 +10,12 @@ step() only needs the call pfc(state, inp) -> PFCOut. GRUPFC reads last step's r
 tau_t is the task token of step t (StepInput.token); x_perc, x_rec, r, n come from the state after step t - 1,
 z_0 = 0. Illegal answer classes are masked by the task (it knows the rule), not here. No write gate yet
 (writes by PFC are a candidate, spec 6). With tie_item_heads False the item heads are plain linear maps.
+
+With the CA1 slot layer (ModelConfig.memory = "slots", v3.x) the GRU input is
+[tau_t, R_p x_perc, R_r x_rec, r, n, a_0, v_in, v_out]: n is of order 1 already and is not scaled by n_scale; a_0 (the
+blank signal) is there with blank_to_pfc, the two headings (4 numbers) with heading = "landmark" (model spec v3.3
+section 9). PFCOut.w_logits is the write gate of spec v3.1 section 5, step 2b (a candidate): only stub controllers
+give it; GRUPFC has no write head.
 """
 
 from __future__ import annotations
@@ -26,23 +32,28 @@ class PFCOut:
     cue_logits: torch.Tensor                  # (B, V + 3)
     y: torch.Tensor | None = None             # answer logits, (B, n_answers)
     z: torch.Tensor | None = None             # hidden state
+    w_logits: torch.Tensor | None = None      # (B, 2) write gate (no write, write); None: PFC does not write
 
 
 class StubPFC:
-    """Returns the logits of step inp.t: cmd_logits (T, B, N_COMMANDS), cue_logits (T, B, V + 3)."""
+    """Returns the logits of step inp.t: cmd_logits (T, B, N_COMMANDS), cue_logits (T, B, V + 3), and optionally
+    answer logits y (T, B, n_answers) and write-gate logits w_logits (T, B, 2)."""
 
     n_neurons = 0
 
-    def __init__(self, cmd_logits: torch.Tensor, cue_logits: torch.Tensor, y: torch.Tensor | None = None):
+    def __init__(self, cmd_logits: torch.Tensor, cue_logits: torch.Tensor, y: torch.Tensor | None = None,
+                 w_logits: torch.Tensor | None = None):
         if cmd_logits.shape[:2] != cue_logits.shape[:2]:
             raise ValueError(f"cmd and cue logits need the same (T, B), got {cmd_logits.shape}, {cue_logits.shape}")
         self.cmd_logits = cmd_logits
         self.cue_logits = cue_logits
         self.y = y
+        self.w_logits = w_logits
 
     def __call__(self, state, inp) -> PFCOut:
         return PFCOut(self.cmd_logits[inp.t], self.cue_logits[inp.t],
-                      None if self.y is None else self.y[inp.t])
+                      None if self.y is None else self.y[inp.t],
+                      w_logits=None if self.w_logits is None else self.w_logits[inp.t])
 
 
 class IdlePFC:
@@ -83,7 +94,7 @@ class GRUPFC(nn.Module):
         self.register_buffer("E", E.detach().to(dt), persistent=False)
         self.R_p = nn.Linear(n_s, cfg.d_read, bias=False, dtype=dt)
         self.R_r = nn.Linear(n_s, cfg.d_read, bias=False, dtype=dt)
-        self.gru = nn.GRUCell(token_dim + 2 * cfg.d_read + cfg.d_r + 1, cfg.n_z, dtype=dt)
+        self.gru = nn.GRUCell(token_dim + 2 * cfg.d_read + cfg.d_r + cfg.n_hpc_scalars, cfg.n_z, dtype=dt)
         self.W_cmd = nn.Linear(cfg.n_z, N_COMMANDS, dtype=dt)
         if cfg.tie_item_heads:
             self.U_c = nn.Linear(cfg.n_z, n_s, bias=False, dtype=dt)
@@ -110,8 +121,16 @@ class GRUPFC(nn.Module):
         tok = inp.token
         if tok is None:
             tok = st.g.new_zeros(B, self.token_dim)
-        x = torch.cat([tok, self.R_p(st.x_perc), self.R_r(st.x_rec), st.r,
-                       self.cfg.n_scale * st.n.unsqueeze(-1)], dim=-1)
+        if self.cfg.memory == "slots":
+            parts = [tok, self.R_p(st.x_perc), self.R_r(st.x_rec), st.r, st.n.unsqueeze(-1)]
+            if self.cfg.blank_to_pfc:
+                parts.append(st.blank.unsqueeze(-1))
+            if self.cfg.heading == "landmark":
+                parts += [st.v_in, st.v_out]
+            x = torch.cat(parts, dim=-1)
+        else:
+            x = torch.cat([tok, self.R_p(st.x_perc), self.R_r(st.x_rec), st.r,
+                           self.cfg.n_scale * st.n.unsqueeze(-1)], dim=-1)
         z_prev = st.z if st.z is not None else x.new_zeros(B, self.cfg.n_z)
         z = self.gru(x, z_prev)
         if self.cfg.noise_sigma > 0:

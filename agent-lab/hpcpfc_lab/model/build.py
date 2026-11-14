@@ -6,6 +6,11 @@ seed gives the same scaffold as the lab runs (T0, CA1, T1). E is drawn next from
 
 The phasor MEC (cfg.mec = "phasor", v2.0) has its own fixed weights (PhasorFixed): from the same default_rng(seed),
 the phase offsets, then W_hg (dense Gaussian), then E; theta and W_gh are computed from them over all lattice points.
+
+The place-cell CA3 (cfg.ca3_code = "lattice", v3.2 spec section 3, v3.3 spec 3.1) draws nothing but the phase offsets
+(then E): cell i = (a, b) has its field centre at p_i = (t_a, t_b), t = ca3_offset + ca3_spacing * m inside
+(-ca3_margin, phasor_side - 1 + ca3_margin); W_hg[i] = g(p_i) / n_waves and theta = ca3_theta, a constant. It has no
+W_gh (CA3 does not project back to MEC; the jump target comes from CA1, model.ca1_slots).
 """
 
 from __future__ import annotations
@@ -19,7 +24,7 @@ from hpcpfc_lab.hpc.config import HPCConfig
 from hpcpfc_lab.hpc.grid import GridCode
 from hpcpfc_lab.hpc.scaffold import Rng, Scaffold
 from hpcpfc_lab.hpc.sensory import random_patterns
-from hpcpfc_lab.model.config import ModelConfig
+from hpcpfc_lab.model.config import ModelConfig, lattice_axis
 from hpcpfc_lab.model.mec import module_mean_winner
 from hpcpfc_lab.model.mec_phasor import PlaneLattice, phasor_code, wave_vectors
 
@@ -41,9 +46,11 @@ class PhasorFixed:
     periods: tuple[float, ...]
     offsets: np.ndarray       # (n_modules, 3) phase offset per (module, direction)
     side: int
-    W_hg: np.ndarray          # (N_h, N_g) dense Gaussian
-    theta: float              # the (1 - phasor_active) quantile of W_hg g over all cells and lattice points
-    W_gh: np.ndarray          # (N_g, N_h) ridge fit of g from h over all lattice points
+    W_hg: np.ndarray          # (N_h, N_g) dense Gaussian; lattice code: row i = g(centre i) / n_waves
+    theta: float              # the (1 - phasor_active) quantile of W_hg g over all cells and lattice points; lattice
+                              # code: the constant ca3_theta
+    W_gh: np.ndarray | None   # (N_g, N_h) ridge fit of g from h over all lattice points; None for the lattice code
+    centres: np.ndarray | None = None   # (N_h, 2) field centres of the lattice code
 
     @property
     def lattice(self) -> PlaneLattice:
@@ -62,10 +69,23 @@ def phasor_ca3(G: np.ndarray, W_hg: np.ndarray, active: float, ridge: float) -> 
     return theta, W_gh, H
 
 
+def lattice_centres(cfg: ModelConfig) -> np.ndarray:
+    """Field centres (N_h, 2) of the place-cell CA3: the square lattice of lattice_axis, cell index a * n_axis + b."""
+    t = lattice_axis(cfg.ca3_spacing, cfg.ca3_offset, cfg.ca3_margin, cfg.phasor_side)
+    xs, ys = np.meshgrid(t, t, indexing="ij")
+    return np.stack([xs.ravel(), ys.ravel()], axis=1)
+
+
 def draw_phasor(cfg: ModelConfig, rng: Rng) -> PhasorFixed:
-    """Phase offsets, then W_hg, from rng; theta and W_gh computed over the side x side lattice points."""
+    """Phase offsets, then W_hg, from rng; theta and W_gh computed over the side x side lattice points. The lattice
+    code draws the offsets only: W_hg is the grid code at the field centres, theta is cfg.ca3_theta."""
     M = len(cfg.phasor_periods)
     offsets = rng.uniform(0, 2 * np.pi, (M, 3))
+    if cfg.ca3_code == "lattice":
+        centres = lattice_centres(cfg)
+        K = wave_vectors(cfg.phasor_periods)
+        W_hg = phasor_code(centres, K, offsets) / len(K)
+        return PhasorFixed(cfg.phasor_periods, offsets, cfg.phasor_side, W_hg, float(cfg.ca3_theta), None, centres)
     W_hg = rng.standard_normal((cfg.n_h, 6 * M))
     lattice = PlaneLattice(cfg.phasor_side)
     G = phasor_code(lattice.all_positions(), wave_vectors(cfg.phasor_periods), offsets)

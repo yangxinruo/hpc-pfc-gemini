@@ -4,6 +4,8 @@ M0 has the HPC side only; PFC is a stub that returns given logits. M1 adds the p
 and the exit-1 decoding probe; the stage-A tasks and oracles are in hpcpfc_lab.tasks. M2 adds the GRU PFC
 (pfc.GRUPFC, spec 3.7); its training pipeline is in hpcpfc_lab.tasks (mixed, rollout, train).
 v2-M0 (the v2.0 line, docs/PLAN.md "v2.0 探索线") adds the phasor MEC behind the same step() (ModelConfig.mec).
+v3-M0 (the v3.x line, docs/PLAN.md "v3.x 探索线") adds the CA1 slot layer (ModelConfig.memory), the place-cell CA3
+(ca3_code) and the headings stored on landmark cells (heading); the versions' defaults are config.PRESETS.
 
 Modules:
     config       ModelConfig and JSON loading
@@ -12,6 +14,7 @@ Modules:
     mec_phasor   v2.0: hexagonal phasor grid on the plane: moves rotate the phases, jumps normalize each pair
     ca3          address h = relu(W_hg g - theta) and the scaffold input to MEC, W_gh h
     ca1          comparison: s_hat = W_sh h, e = x - s_hat, n = ||e||^2 / N_s
+    ca1_slots    v3.x: the CA1 slot layer, a key-value memory with one cell per binding (and its two headings)
     cortex       sensory layer S: superficial (x_perc, x_cue), deep (x_rec = clean(s_hat))
     fastweights  batched one-shot writes (online RLS, Hebbian), out of place, cleared per episode
     st           straight-through one-hot for commands and cues
@@ -21,6 +24,7 @@ Modules:
     m0_check     the five M0 checks without training
     exit1_decode M1: can a probe read relative position from two exit-1 readouts, training -> test region
     v2_m0_check  the six v2-M0 checks, the same for the one-hot and the phasor MEC
+    v3_m0_check, v3_m0_step_check, v3_m0_exit1   the v3-M0 checks without training (model spec v3.3 section 10)
 
 Tensors put the batch on axis 0 (the numpy hpc/ package puts cells on axis 0).
 The numpy package hpcpfc_lab.hpc is the reference and is not changed; build.py uses it
