@@ -90,6 +90,7 @@ class HPCModel(nn.Module):
         with torch.no_grad():
             self.exit1.weight.copy_(torch.randn(cfg.d_r, n_h, generator=gen, dtype=dtype) / np.sqrt(n_h))
         self.slot_prm = SlotParams.from_config(cfg) if cfg.memory == "slots" else None
+        self.ca3_centres = getattr(fixed, "centres", None)   # (N_h, 2) field centres of the lattice code (numpy)
 
     @property
     def n_s(self) -> int:
