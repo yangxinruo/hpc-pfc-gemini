@@ -16,6 +16,7 @@ from hpcpfc_lab.tasks.route_episode import run, run_and_score
 from hpcpfc_lab.tasks.route_oracle import (ControllerParams, HPCAloneRoute, RouteOracle, RouteOraclePFC,
                                            RoutePerturbPFC, readouts)
 from hpcpfc_lab.tasks.seq import make_rng
+from hpcpfc_lab.tasks.v3_m1_check import prefix_read
 
 RP = RouteParams()
 
@@ -260,6 +261,20 @@ def test_hpc_alone(model):
     assert (rec.pos[b.t_act] == RP.cells(b.route[:, 0])).all()                # the jump to BEGIN
     with pytest.raises(ValueError):
         HPCAloneRoute(model, b, "follow")
+
+
+@pytest.mark.parametrize("delay", [0, 20])
+def test_begin_plus_x_reads_the_route_until_it_turns(model, delay):
+    """The +x driver reads BEGIN and then the landmarks of the leading +x segments, whatever the delay was (the
+    answer at t_act itself, read on END before the jump, is not part of what it reads along its walk)."""
+    b = batch(model, "A1", 5, delay, B=60)
+    rec, _ = run_and_score(model, HPCAloneRoute(model, b, "begin_plus_x"), b)
+    got = prefix_read(b, rec.pred)
+    steps = np.diff(b.route, axis=1)
+    plus_x = (steps == [1, 0]).all(axis=-1)
+    lead = np.where(plus_x.all(axis=1), b.L + 1, np.argmin(plus_x, axis=1))        # leading segments along +x
+    assert (got >= 1 + lead).all() and (got >= 1).all()       # at least BEGIN and those; it may meet more by chance
+    assert got.mean() < 3
 
 
 def test_pfc_alone_lesion(model):

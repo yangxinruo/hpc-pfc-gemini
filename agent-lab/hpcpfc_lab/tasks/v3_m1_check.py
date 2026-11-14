@@ -134,12 +134,13 @@ def controller_stats(orc: RouteOracle) -> dict:
 
 
 def read_order(b: RouteBatch, pred: np.ndarray) -> list[np.ndarray]:
-    """Per episode, the items a driver read in order from t_act on: its answers with "nothing", the steps without an
-    answer and immediate repeats dropped."""
+    """Per episode, the items a driver read in order once its first command has acted: its answers from t_act + 1 on
+    with "nothing", the steps without an answer and immediate repeats dropped. (The answer at t_act itself is what was
+    read where the delay left the pointer, before any command.)"""
     none = none_index(b.n_items)
     out = []
     for i in range(b.B):
-        s = pred[b.t_act:, i]
+        s = pred[b.t_act + 1:, i]
         s = s[(s >= 0) & (s != none)]
         keep = np.ones(len(s), dtype=bool)
         keep[1:] = s[1:] != s[:-1]

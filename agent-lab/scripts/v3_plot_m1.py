@@ -94,6 +94,8 @@ def fmt(v: float) -> str:
         return "1.00"
     if v > 0.995:
         return f"{v:.3f}"
+    if v < 0.005:
+        return "<.01"
     return f"{v:.2f}".lstrip("0")
 
 
