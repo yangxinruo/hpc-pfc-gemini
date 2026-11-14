@@ -333,18 +333,20 @@ def fig_dense(run: Run, out: Path):
     all_pats = pats + ["full"]
     hit = {c: [run.get(c, "dense", lambda r, p=p: r["patterns"][p]["hit_min"]).min() for p in all_pats] for c in dense}
     bar_groups(ax, all_pats, hit, run.color, label_below=prm["tol_hit_dense"])
-    threshold(ax, prm["tol_hit_dense"], f"criterion >= {prm['tol_hit_dense']:g}", side="left", below=True)
+    ax.axhline(prm["tol_hit_dense"], color=INK2, lw=0.9, ls=(0, (4, 3)), zorder=3)
     ax.set_ylim(0, 1.2)
-    ax.set_title("B  Written cells: weight of the cell's own CA1 cell (worst cell, worst seed) (check 1''')")
+    ax.set_title("B  Written cells: weight of the cell's own CA1 cell (check 1''')\n"
+                 f"(worst cell, worst seed; dashed: criterion {prm['tol_hit_dense']:g})")
     ax.set_ylabel("weight")
     ax.legend(ncol=len(dense), loc="upper right")
     ax = fig.add_subplot(gs[1, len(pats) // 2 + 1:])
     blank = {c: [min(run.get(c, "dense", lambda r, p=p, k=k: r["patterns"][p]["blank"][k]["min"]).min()
                      for k in run.res[c][run.seeds[0]]["dense"]["patterns"][p]["blank"]) for p in pats] for c in dense}
     bar_groups(ax, pats, blank, run.color, label_below=prm["tol_blank_dense"])
-    threshold(ax, prm["tol_blank_dense"], f"criterion >= {prm['tol_blank_dense']:g}", side="left", below=True)
+    ax.axhline(prm["tol_blank_dense"], color=INK2, lw=0.9, ls=(0, (4, 3)), zorder=3)
     ax.set_ylim(0, 1.2)
-    ax.set_title("C  Blank cells next to written ones: a_0 (worst cell, worst seed)")
+    ax.set_title("C  Blank cells next to written ones: a_0\n"
+                 f"(worst cell, worst seed; dashed: criterion {prm['tol_blank_dense']:g})")
     ax.set_ylabel("a_0")
     ax.legend(ncol=len(dense), loc="upper right")
     fig.suptitle("v3-M0: the dense stress test (every cell a landmark; no-training only)", x=0.01, ha="left",
