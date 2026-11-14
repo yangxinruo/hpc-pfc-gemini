@@ -589,20 +589,24 @@ def fig_verdicts(run: Run, out: Path):
 
 # --- figure 7: exit 1 --------------------------------------------------------------
 
-def fig_exit1(exit_dir: Path, out: Path):
+def fig_exit1(exit_dir: Path, out: Path, run: Run | None = None):
+    """run: the main run, so that each code keeps the colour and marker it has in the other figures."""
     raw = json.loads((exit_dir / "results.json").read_text())
     prm, results = raw["exit1"], raw["results"]
     stages = (("whole", "P_r and reader trained\non the whole square"),
               ("reader", "that P_r frozen, a new reader\ntrained in the training region"),
               ("region_only", "P_r and reader trained\nin the training region only"))
     codes = list(results)
+    color = {c: (run.color[c] if run and c in run.color else SLOTS[i]) for i, c in enumerate(codes)}
+    marker = {c: (run.marker[c] if run and c in run.marker else MARKERS[i]) for i, c in enumerate(codes)}
     fig, axes = plt.subplots(1, len(stages), figsize=(4.4 * len(stages), 4.3), sharey=True)
     chance = 1 / (2 * prm["disp_max"] + 1) ** 2
     for ax, (stage, title) in zip(axes, stages):
         for i, code in enumerate(codes):
             v = results[code]["summary"][stage]
             jitter = np.linspace(-0.12, 0.12, len(v["test"])) if len(v["test"]) > 1 else np.zeros(1)
-            ax.plot(i + jitter, v["test"], ls="none", marker=MARKERS[i], color=SLOTS[i], label=code if stage == "whole" else None)
+            ax.plot(i + jitter, v["test"], ls="none", marker=marker[code], color=color[code],
+                    label=code if stage == "whole" else None)
             ax.plot([i - 0.2, i + 0.2], [np.median(v["test"])] * 2, color=INK, lw=1.4, zorder=4)
             ax.annotate(f"median {np.median(v['test']):.2f}\nmin {min(v['test']):.2f}", (i, 1.02), ha="center",
                         va="bottom", fontsize=7.5, color=INK2)
@@ -635,7 +639,7 @@ def main():
     for fn in (fig_code, fig_sparse, fig_dense, fig_step, fig_routes, fig_verdicts):
         fn(run, out)
     if args.exit1:
-        fig_exit1(Path(args.exit1).expanduser(), out)
+        fig_exit1(Path(args.exit1).expanduser(), out, run)
     print(f"figures in {out}: {sorted(p.name for p in out.glob('*.png'))}")
 
 
