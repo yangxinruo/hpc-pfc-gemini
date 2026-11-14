@@ -126,7 +126,17 @@ def under(ax, handles, labels):
 
 def end_label(ax, x, y, text, dy=0.0):
     ax.annotate(text, (x, y), xytext=(6, dy), textcoords="offset points", va="center", fontsize=8, color=INK2,
-                annotation_clip=False)
+                annotation_clip=False, bbox={"facecolor": SURFACE, "edgecolor": "none", "pad": 0.8}, zorder=6)
+
+
+def end_labels(ax, x, ys, gap: float, fmt_value="{:.2f}"):
+    """Value labels at the right end of several lines; labels closer than `gap` (data units) are pushed apart."""
+    order = np.argsort(ys)
+    at = np.array(ys, dtype=float)[order]
+    for i in range(1, len(at)):
+        at[i] = max(at[i], at[i - 1] + gap)
+    for j, i in enumerate(order):
+        end_label(ax, x, at[j], fmt_value.format(ys[i]))
 
 
 # ---- examples -------------------------------------------------------------------------------------------------------
@@ -385,6 +395,7 @@ def fig_routes(run: Run, out: Path):
             "filtered)", transform=ax.transAxes, fontsize=8, color=INK, va="top")
 
     ax = axes[2]
+    ends = []
     for i, seg in enumerate(rp.b0_segments):
         per = defaultdict(list)
         for s in run.seeds:
@@ -393,7 +404,8 @@ def fig_routes(run: Run, out: Path):
         y = np.array([np.mean(per[L]) for L in Ls])
         ax.plot(Ls, y, color=ORDINAL[i % 3], marker="o", label=f"carried over {seg} site{'s' if seg > 1 else ''}",
                 zorder=3)
-        end_label(ax, Ls[-1], y[-1], f"{y[-1]:.2f}")
+        ends.append(y[-1])
+    end_labels(ax, Ls[-1], ends, gap=0.055)
     ax.set_title("B0: the stop site holds a landmark", fontsize=9)
     under(ax, *ax.get_legend_handles_labels())
 
@@ -402,6 +414,7 @@ def fig_routes(run: Run, out: Path):
     series = [("b2_routes_with_far", AQUA, "^", "routes that have such a question"),
               (None, BLUE, "o", "questions in the batches (half are drawn so)"),
               ("b2_far_frac_uniform", ORANGE, "s", "questions drawn uniformly")]
+    ends = []
     for value, color, marker, name in series:
         if value is None:
             if not in_batch:
@@ -410,7 +423,8 @@ def fig_routes(run: Run, out: Path):
         else:
             y = line(value)
         ax.plot(Ls, y, color=color, marker=marker, label=name, zorder=3)
-        end_label(ax, Ls[-1], y[-1], f"{y[-1]:.2f}")
+        ends.append(y[-1])
+    end_labels(ax, Ls[-1], ends, gap=0.055)
     ax.set_title("B2: answers not next to X on the route", fontsize=9)
     under(ax, *ax.get_legend_handles_labels())
 
