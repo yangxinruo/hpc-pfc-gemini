@@ -1,12 +1,15 @@
 """Figures of v3-M3 (scripts/v3_m3_check.py, v3_m3_overfit.py, v3_m3_train.py). Plotting only: reads run directories.
 
 Run from agent-lab/:
-    .venv/bin/python -m scripts.v3_plot_m3 --check <run of v3_m3_check> --overfit <runs of v3_m3_overfit ...>
+    .venv/bin/python -m scripts.v3_plot_m3 --check <run of v3_m3_check> --overfit <runs of v3_m3_overfit ...> \
+        [--variants <overfit runs of the variants ...> --grad-paths <run of v3_m3_grad_paths>]
     .venv/bin/python -m scripts.v3_plot_m3 --runs <runs of v3_m3_train, one per seed ...> [--out <directory>]
 
 Writes <first run>/figures/ (or --out):
     v3_m3_checks.png     the four checks without training: the pipeline against v3-M1's runner, perfect imitation at
                          the floor, the gradient of every loss term on every parameter, the overfit of a fixed batch
+    v3_m3_overfit_variants.png   (--variants, --grad-paths) the overfit under the variants that were tried, and each
+                         loss term's gradient through HPC against its direct gradient
     v3_m3_training.png   per optimizer step (running mean): the loss terms, the batch's strict and lenient episode
                          accuracy, the agreement with the scripted controller, the gradient norm
     v3_m3_eval.png       periodic evaluations: strict episode accuracy per rule and L on the training split (replay
@@ -114,7 +117,7 @@ def plot_checks(check_dir: Path | None, overfit_dirs: list, out: Path):
         lengths = sorted({x["L"] for x in P[0]["rows"]})
         low = np.array([[min(x["acc"] for p in P for x in p["rows"] if x["rule"] == rule and x["L"] == L)
                          for L in lengths] for rule in rules])
-        ax_p.imshow(low, vmin=0, vmax=1, cmap="Greens", aspect="auto", alpha=0.55)
+        ax_p.imshow(np.where(low >= 1.0, 1.0, 0.0), vmin=-0.6, vmax=1.9, cmap="RdYlGn", aspect="auto", alpha=0.45)
         for i in range(len(rules)):
             for j in range(len(lengths)):
                 ax_p.text(j, i, f"{low[i, j]:.3f}", ha="center", va="center", fontsize=8.5, color=INK)
@@ -165,13 +168,16 @@ def plot_checks(check_dir: Path | None, overfit_dirs: list, out: Path):
         ax_g.set_yticks(y, [n.replace("pfc.", "") for n in names])
         ax_g.invert_yaxis()
         ax_g.set_xlabel("gradient norm (term times its weight in the loss; mean over seeds)")
-        ax_g.legend(loc="lower right", ncol=2)
+        ax_g.legend(loc="lower left", bbox_to_anchor=(0.0, 1.0), ncol=4, fontsize=7.6, handlelength=1.2,
+                    columnspacing=1.0)
+        ax_g.set_title("(c) Random GRU PFC: gradient of each loss term on each parameter", pad=22)
         ok = all(g["all_finite_nonzero"] for g in G)
         note(ax_g, f"Expected: every trained parameter gets a finite non-zero gradient ({'yes' if ok else 'NO'}); the "
                    f"frozen exit 1 gets none ({', '.join(G[0]['frozen'])}). The answer term reaches the command head "
                    f"({np.mean([g['answer_to_cmd_head'] for g in G]):.2g}) and the cue head "
                    f"({np.mean([g['answer_to_cue_head'] for g in G]):.2g}) only through HPC: that path is kept. "
-                   "U_y is trained by the answer term alone.", y=-0.16)
+                   "The imitation terms go back through PFC alone (no command-term bar on U_c, no cue-term bar on "
+                   "W_cmd). U_y is trained by the answer term alone.", y=-0.16)
 
     # (d) overfit
     ax_o.set_title("(d) Overfitting one small fixed batch")
@@ -182,21 +188,24 @@ def plot_checks(check_dir: Path | None, overfit_dirs: list, out: Path):
     for k, d in enumerate(overfit_dirs):
         o = json.loads((Path(d) / "results.json").read_text())
         h = o["history"]
-        steps = np.arange(1, len(h["total"]) + 1)
+        w = 50
+        steps = np.arange(w, len(h["total"]) + 1)
         for t in ("answer", "cmd", "cue"):
-            ax_o.plot(steps, h[t], color=TERM_COLOR[t], linestyle=SEED_STYLE[k % 3], linewidth=1.2)
-        ax2.plot(steps, running_mean(h["episode_acc"], 1), color=INK, linestyle=SEED_STYLE[k % 3], linewidth=1.0)
+            ax_o.plot(steps, running_mean(h[t], w), color=TERM_COLOR[t], linestyle=SEED_STYLE[k % 3], linewidth=1.2)
+        ax2.plot(steps, running_mean(h["episode_acc"], w), color=INK, linestyle=SEED_STYLE[k % 3], linewidth=1.3)
         info.append(f"seed {o['seed']}: all {o['n']} right from step {o['first_all_right']}, last-100 mean "
                     f"{o['tail_acc']:.3f}")
         last = o
     ax_o.set_yscale("log")
-    ax_o.set_xlabel("optimizer step")
+    ax_o.set_xlabel("optimizer step (running mean over 50; one line style per seed)")
     ax_o.set_ylabel("loss term")
     ax2.set_ylabel("episodes right (strict), black")
     ax2.set_ylim(-0.02, 1.05)
     handles = [Line2D([], [], color=TERM_COLOR[t], label=TERM_NAME[t]) for t in ("answer", "cmd", "cue")]
     handles.append(Line2D([], [], color=INK, label="episodes right"))
-    ax_o.legend(handles=handles, loc="center right")
+    ax_o.legend(handles=handles, loc="lower left", bbox_to_anchor=(0.0, 1.0), ncol=4, fontsize=7.6, handlelength=1.2,
+                columnspacing=1.0)
+    ax_o.set_title("(d) Overfitting one small fixed batch", pad=22)
     if overfit_dirs:
         note(ax_o, f"{last['n']} episodes ({len(last['rules'])} rules x {last['n'] // len(last['rules'])}, L = "
                    f"{last['L']}), the same at every step; PFC's own choices are executed, noise and activity cost on. "
@@ -204,6 +213,69 @@ def plot_checks(check_dir: Path | None, overfit_dirs: list, out: Path):
              y=-0.16)
     fig.tight_layout(h_pad=5.5, w_pad=2.5)
     fig.savefig(out / "v3_m3_checks.png", dpi=150, bbox_inches="tight")
+    plt.close(fig)
+
+
+VARIANT_NAME = {("direct", False, False): "final: labels 'direct', imitation through PFC alone",
+                ("strict", False, False): "labels 'strict' (v3-M1's), imitation through PFC alone",
+                ("direct", True, False): "labels 'direct', every loss through HPC (as v1.2)",
+                ("strict", True, False): "first version: labels 'strict', every loss through HPC",
+                ("direct", False, True): "control: labels 'direct', no loss through HPC"}
+VARIANT_COLOR = {("direct", False, False): BLUE, ("strict", False, False): AQUA, ("direct", True, False): ORANGE,
+                 ("strict", True, False): BAD, ("direct", False, True): MUTED}
+
+
+def plot_variants(overfit_dirs: list, grad_dir: Path | None, out: Path, window: int = 100):
+    """The overfit under the variants that were tried (one seed each), and each loss term's gradient through HPC
+    next to its direct gradient."""
+    fig, (ax_v, ax_g) = plt.subplots(1, 2, figsize=(14.5, 5.6))
+    ax_v.set_title("Overfit of the fixed batch under the variants (seed 0)", pad=10)
+    lines = []
+    for d in overfit_dirs:
+        o = json.loads((Path(d) / "results.json").read_text())
+        v = o.get("variant", {"rejoin": "direct", "imitation_through_hpc": False, "no_hpc_path": False})
+        key = (v["rejoin"], bool(v["imitation_through_hpc"]), bool(v["no_hpc_path"]))
+        acc = o["history"]["episode_acc"]
+        ax_v.plot(np.arange(window, len(acc) + 1), running_mean(acc, window), color=VARIANT_COLOR[key],
+                  linewidth=2.0 if key == ("direct", False, False) else 1.4, label=VARIANT_NAME[key])
+        lines.append(f"{VARIANT_NAME[key].split(':')[0]}: all right from step {o['first_all_right']}, last-100 mean "
+                     f"{o['tail_acc']:.2f}")
+    ax_v.set_ylim(-0.02, 1.03)
+    ax_v.set_xlabel(f"optimizer step (running mean over {window})")
+    ax_v.set_ylabel("episodes right (strict)")
+    ax_v.legend(loc="center right", fontsize=7.4)
+    note(ax_v, "24 episodes (6 rules x 4, L = 3), the same at every step. Expected of a working pipeline: every "
+               "episode right. " + "; ".join(lines) + ".", y=-0.16, width=100)
+
+    ax_g.set_title("Gradient of each loss term through HPC, against its direct gradient", pad=10)
+    if grad_dir is not None:
+        res = json.loads((Path(grad_dir) / "results.json").read_text())
+        for k, (seed, r) in enumerate(res["results"].items()):
+            steps = [x["step"] for x in r["rows"]]
+            for term in ("answer", "cmd", "cue"):
+                ax_g.plot(steps, [x[f"{term}_hpc"] for x in r["rows"]], color=TERM_COLOR[term],
+                          linestyle=SEED_STYLE[k % 3], marker="o", markersize=3.5)
+                ax_g.plot(steps, [x[f"{term}_direct"] for x in r["rows"]], color=TERM_COLOR[term],
+                          linestyle=SEED_STYLE[k % 3], linewidth=0.8, alpha=0.45)
+        ax_g.set_yscale("log")
+        ax_g.set_xlabel("optimizer step of an overfit with no gradient through HPC")
+        ax_g.set_ylabel("gradient norm on the trained parameters")
+        handles = [Line2D([], [], color=TERM_COLOR[t], marker="o", markersize=3.5, label=f"{TERM_NAME[t]}: through HPC")
+                   for t in ("answer", "cmd", "cue")]
+        handles.append(Line2D([], [], color=INK2, linewidth=0.8, alpha=0.6, label="thin lines: the same term's "
+                                                                                 "direct gradient"))
+        ax_g.legend(handles=handles, loc="upper left", fontsize=7.4)
+        rows = [x for r in res["results"].values() for x in r["rows"] if x["step"] > 0]
+        med = lambda t: np.median([x[f"{t}_hpc"] / x[f"{t}_direct"] for x in rows])
+        mx = lambda t: np.max([x[f"{t}_hpc"] for x in rows])
+        note(ax_g, "Same batch and noise, executed commands and cues with and without their straight-through "
+                   "gradient; \"through HPC\" = the difference. Measured after step 0, "
+                   f"{len(res['results'])} seeds: imitation terms through HPC up to {mx('cmd'):.0f} (command) and "
+                   f"{mx('cue'):.0f} (cue), median {med('cmd'):.0f} and {med('cue'):.0f} times their direct gradient; "
+                   f"the answer term through HPC up to {mx('answer'):.1f}, median {med('answer'):.1f} times its direct "
+                   "gradient. Training clips the total at 1.", y=-0.16, width=100)
+    fig.tight_layout()
+    fig.savefig(out / "v3_m3_overfit_variants.png", dpi=150, bbox_inches="tight")
     plt.close(fig)
 
 
@@ -487,11 +559,15 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--check", default=None, help="run directory of scripts/v3_m3_check.py")
     ap.add_argument("--overfit", nargs="*", default=[], help="run directories of scripts/v3_m3_overfit.py")
+    ap.add_argument("--variants", nargs="*", default=[], help="overfit runs of the variants (seed 0), the final "
+                                                               "setting included")
+    ap.add_argument("--grad-paths", default=None, help="run directory of scripts/v3_m3_grad_paths.py")
     ap.add_argument("--runs", nargs="*", default=[], help="run directories of scripts/v3_m3_train.py")
     ap.add_argument("--window", type=int, default=100, help="running mean of the training curves")
     ap.add_argument("--out", default=None, help="default: <first run>/figures")
     args = ap.parse_args()
-    first = args.check or (args.overfit[0] if args.overfit else None) or (args.runs[0] if args.runs else None)
+    first = (args.check or (args.overfit[0] if args.overfit else None) or (args.runs[0] if args.runs else None)
+             or (args.variants[0] if args.variants else None) or args.grad_paths)
     if first is None:
         ap.error("nothing to plot")
     out = Path(args.out) if args.out else Path(first) / "figures"
@@ -499,6 +575,9 @@ def main():
     if args.check or args.overfit:
         plot_checks(Path(args.check) if args.check else None, args.overfit, out)
         print(f"wrote {out / 'v3_m3_checks.png'}")
+    if args.variants or args.grad_paths:
+        plot_variants(args.variants, Path(args.grad_paths) if args.grad_paths else None, out)
+        print(f"wrote {out / 'v3_m3_overfit_variants.png'}")
     if args.runs:
         runs = [load_run(r) for r in args.runs]
         plot_training([r for r in runs if r["history"]], out, args.window)
