@@ -291,6 +291,41 @@ def test_missed_jump_onto_the_next_landmark(model, mixed, cp):
     assert sc["episode_correct"][others].all()
 
 
+def test_missed_jump_is_dropped_once_the_landmark_is_no_longer_read(model, mixed):
+    """rejoin "direct", A1: in place of the jump onto the first object PFC jumps onto END (stored, neither the object
+    nor the anchor). The pointer reads END, not the object: the controller is off track and asks for the jump back to
+    BEGIN, not for a cue PFC cannot read. A jump with a cue stored nowhere leaves the pointer in place: the same jump
+    is asked again."""
+    g, sl = mixed.groups[0], mixed.slices[0]
+    with torch.no_grad():
+        ref = rollout(model, RouteMixedOraclePFC(model, mixed, 1.0, DIRECT), mixed, labels=True, cp=DIRECT)
+    arrive = np.array([np.flatnonzero(ref.lab_cmd[g.t_act + 1:g.T, sl.start + i] == JUMP)[0] + g.t_act + 1
+                       for i in range(g.B)])
+    i = int(np.argmin(arrive))
+    t, b = int(arrive[i]), sl.start + i
+    obj, begin, end = int(g.tokens[i, 1]), int(g.tokens[i, 0]), int(g.tokens[i, -1])
+    unstored = next(v for v in range(model.cfg.n_items) if v not in set(g.tokens[i].tolist()))
+
+    def jump_with(cue_item):
+        def make(g, cmd, cue):
+            cmd, cue = cmd.clone(), cue.clone()
+            cmd[i], cue[i] = JUMP, cue_item
+            return cmd, cue
+        return make
+
+    ro, sc = run_replaced(model, mixed, DIRECT, lambda g: t, jump_with(end))
+    orc = ro.oracles.oracles[0]
+    assert ro.lab_cue[t, b] == obj and ro.cue[t, b] == end
+    assert ro.lab_cmd[t + 1, b] == JUMP and ro.lab_cue[t + 1, b] == begin and orc.n_off[i] == 1
+    assert sc["lenient_correct"][b] and not sc["episode_correct"][b]        # it went back and reported BEGIN again
+
+    ro, sc = run_replaced(model, mixed, DIRECT, lambda g: t, jump_with(unstored))
+    orc = ro.oracles.oracles[0]
+    assert ro.lab_cmd[t + 1, b] == JUMP and ro.lab_cue[t + 1, b] == obj and orc.n_off[i] == 0
+    # the jump with an unknown cue is itself followed by a report (a wrong one): wrong under either scoring
+    assert not sc["episode_correct"][b]
+
+
 # ---- the gradient paths (HPC_GRADS, SplitGradPFC) -------------------------------------------------------------------
 
 from hpcpfc_lab.tasks.route_rollout import HPC_GRADS, gradient_pfc  # noqa: E402

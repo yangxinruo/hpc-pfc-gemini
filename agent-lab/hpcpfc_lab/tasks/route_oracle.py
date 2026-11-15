@@ -49,8 +49,11 @@ stuck on (found by v3-M3's overfit check):
       controller was on track or had stopped): the next label is what follows a jump back, report the landmark again
       and walk on;
     * once the controller, on track, has asked for the jump onto the next landmark c, it keeps asking for that jump
-      (cue c) until a jump is executed as labelled, whatever PFC does in between. A jump by content lands on c from
-      anywhere, and c was identified while on track, so this cannot skip a landmark.
+      (cue c) for as long as the pointer still reads c, whatever PFC does in between (a move, a "stay", a jump whose
+      cue is stored nowhere and leaves the pointer where it is). A jump by content lands on c from anywhere, and c
+      was identified while on track, so this cannot skip a landmark. The cue of that label is always what PFC reads
+      at that step. Once the pointer does not read c any more (it jumped onto another landmark, or walked on past
+      c), the controller is off track as under "strict" and asks for the jump back to its anchor.
 A wrong move while walking still puts the controller off track (it cannot tell where the pointer went). On track the
 two rules give the same labels.
 
@@ -91,8 +94,8 @@ class ControllerParams:
     a landmark read while walking is cued and jumped onto; "none": it is taken as reached where it is first read
     (module docstring; a variant for v3-M2's gradient diagnostic). rejoin: "strict" (v3-M1): an executed command other
     than the label that moves the pointer or jumps puts the controller off track; "direct": except a jump onto its
-    anchor, which counts as the jump back, and a missed jump onto the next landmark, which is asked again (module
-    docstring; the labels v3-M3 trains on)."""
+    anchor, which counts as the jump back, and a missed jump onto the next landmark, which is asked again while the
+    pointer still reads that landmark (module docstring; the labels v3-M3 trains on)."""
 
     blank_threshold: float = 0.5
     heading_min: float = 0.5
@@ -243,8 +246,14 @@ class RouteOracle:
             return self._arrive(i, q, item, v_in, v_out, counted=self.kind[i] == ARRIVE)
         # WALK: along the held direction, until an item other than the landmark just left is read
         if self.pending[i] >= 0:                    # rejoin "direct": that item was read, its jump is still due
-            self.kind[i] = ARRIVE
-            return JUMP, int(self.pending[i]), True, -1
+            if item == self.pending[i]:             # ... as long as the pointer still reads it
+                self.kind[i] = ARRIVE
+                return JUMP, item, True, -1
+            self.pending[i] = -1                    # it went somewhere else: off track, back to the anchor
+            self.off[i] = True
+            self.n_off[i] += 1
+            self.kind[i] = ANCHOR
+            return JUMP, (int(self.last[i]) if self.last[i] >= 0 else self._start_item(i)), True, -1
         if item >= 0 and item != self.last[i]:
             if self.prm.align == "none":            # reached where it is read: no aligning jump
                 return self._arrive(i, q, item, v_in, v_out, counted=True)
