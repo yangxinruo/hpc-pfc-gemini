@@ -190,9 +190,9 @@ def plot_grad_commands(run: GradRun) -> Path:
     axes[-1].set_xlabel("command executed at each step of the query  (J: jump to the cued item; arrows: one cell; "
                         "dotted line: the answer is read after this step)")
     note(axes[-1], "Expected: with the task's walk, a walking step changes nothing (the next jump lands on the landmark "
-         "anyway), and on a landmark the gradient is 0 (the position match is at its maximum). Without the aligning "
-         "jump every walking step changes the answer; the gradient is small on the plateau of a landmark's field.",
-         y=-0.7, width=150)
+         "anyway). Found, not predicted: the jump's own gradient is 0 too (on a landmark the position match is at "
+         "its maximum). Without the aligning jump every walking step changes the answer; the gradient is small on "
+         "the plateau of a landmark's field.", y=-0.7, width=150)
 
     # (b) on which steps does the command matter
     ax = fig.add_subplot(top[0, 2])
@@ -445,7 +445,7 @@ def plot_exit1(run_dir: Path, control_dir: Path | None = None) -> Path:
     maps = np.load(run_dir / "r_maps.npz")
     ctl = None if control_dir is None else json.loads((control_dir / "results.json").read_text())
     t_name = {"cells": "two cells ≤ 8 apart (v3-M0's question)", "sites": "two landmark sites (the tasks' geometry)",
-              "shifts": "control: the displacements of b between any two cells"}
+              "shifts": "control: b's displacements, any two cells"}
     t_color = {"cells": BLUE, "sites": AQUA, "shifts": ORANGE}
     fig = plt.figure(figsize=(15.5, 10.6))
     gs = fig.add_gridspec(2, 3, left=0.055, right=0.985, top=0.875, bottom=0.115, hspace=0.62, wspace=0.22)
@@ -467,16 +467,16 @@ def plot_exit1(run_dir: Path, control_dir: Path | None = None) -> Path:
         ax.axhline(line, color=INK, linewidth=1.0, linestyle=(0, (4, 3)))
         ax.set_xticks(seeds_t)
         ax.set_ylim(-0.03, 1.06)
-        ax.set_xlabel("P_r seed  (0-4: v3-M0's saved P_r; the others pretrained here the same way)")
+        ax.set_xlabel("P_r seed  (0-4: saved by v3-M0; 5-9: pretrained here the same way)")
         ax.set_ylabel("displacements named right, test half")
         ax.set_title(f"{letter}  {t_name[target]}:\n{n_carry} of {len(seeds_t)} P_r carry over (every reader ≥ "
                      f"{line:g})")
         ax.legend(handles=[Line2D([], [], marker="o", linestyle="", color=t_color[target],
-                                  label="reader of a P_r that carries over"),
-                           Line2D([], [], marker="o", linestyle="", color=BAD, label="of one that does not"),
-                           Line2D([], [], color=INK, linewidth=1.4, label="ceiling: a reader that saw both halves")],
-                  loc="upper left", bbox_to_anchor=(-0.02, -0.17), ncol=3, fontsize=7.4, columnspacing=1.0,
-                  handletextpad=0.3)
+                                  label="reader; its P_r carries over"),
+                           Line2D([], [], marker="o", linestyle="", color=BAD, label="reader; it does not"),
+                           Line2D([], [], color=INK, linewidth=1.4, label="ceiling reader (saw both halves)")],
+                  loc="upper left", bbox_to_anchor=(-0.04, -0.17), ncol=3, fontsize=7.0, columnspacing=0.6,
+                  handletextpad=0.2, handlelength=1.0)
 
     # (a, b) learned P_r per seed and target; (c) the control, if it was run
     for col, target in enumerate(targets[:2]):
@@ -489,7 +489,7 @@ def plot_exit1(run_dir: Path, control_dir: Path | None = None) -> Path:
         seed_panel(ax, "c", ct, ctl["summary"]["per"], ctl["summary"]["learned_seeds"],
                    ctl["summary"]["n_carry"].get(ct, 0))
         note(ax, "Same displacements as b (whole sites, up to 3 along x and 7 along y), but the reader is trained on "
-             "every cell of the training half instead of its 32 sites.", y=-0.3, width=95)
+             "every cell of the training half instead of its 32 sites.", y=-0.3, width=78)
     else:
         ax.axis("off")
 
@@ -532,6 +532,8 @@ def plot_exit1(run_dir: Path, control_dir: Path | None = None) -> Path:
                     ax.text(st["new_codes"], e["test_min"] - 0.06, f, ha="center", fontsize=7.2, color=INK2)
     ax.axhline(line, color=INK, linewidth=1.0, linestyle=(0, (4, 3)))
     ax.set_xscale("symlog", linthresh=1.0)
+    ax.set_xticks([0, 1, 2, 3, 5, 10, 20])
+    ax.set_xticklabels(["0", "1", "2", "3", "5", "10", "20"])
     ax.set_ylim(-0.03, 1.1)
     ax.set_xlabel("new_codes: how far the test half's r is from anything in the\ntraining half (in cells' worth of "
                   "change of r)")
@@ -540,7 +542,7 @@ def plot_exit1(run_dir: Path, control_dir: Path | None = None) -> Path:
     ax.legend(handles=[Line2D([], [], marker=m, linestyle="", color=t_color[t], label=f"learned P_r, {t}")
                        for t, m in zip(targets, ("o", "s"))]
               + [Line2D([], [], marker="o", linestyle="", color=SURFACE, markeredgecolor=INK, label="fixed format")],
-              loc="upper right", fontsize=7.4)
+              loc="lower left", fontsize=7.4)
     note(ax, "Numbers: P_r seed. Guess to test: a P_r carries over when the test half shows the reader no new codes.",
          y=-0.24, width=80)
 
