@@ -80,7 +80,7 @@ class GRUPFC(nn.Module):
     """The trained PFC (spec 3.7). Its parameters: the GRU, R_p, R_r and the heads; exit 1's P_r lives in HPCModel.
 
     E is the model's embedding (a non-persistent buffer, shared, not trained). n_binary: answer classes after the
-    V + 3 items (stage A: 2).
+    V + 3 items (stage A: 2; 0 for the route tasks of v3.x, whose answers are the V + 3 items: then there is no W_y).
     """
 
     def __init__(self, cfg, E: torch.Tensor, token_dim: int, n_binary: int):
@@ -102,7 +102,7 @@ class GRUPFC(nn.Module):
         else:
             self.U_c = nn.Linear(cfg.n_z, n_vocab, dtype=dt)
             self.U_y = nn.Linear(cfg.n_z, n_vocab, dtype=dt)
-        self.W_y = nn.Linear(cfg.n_z, n_binary, dtype=dt)
+        self.W_y = nn.Linear(cfg.n_z, n_binary, dtype=dt) if n_binary > 0 else None
 
     @property
     def n_neurons(self) -> int:
@@ -136,5 +136,7 @@ class GRUPFC(nn.Module):
         if self.cfg.noise_sigma > 0:
             z = z + self.cfg.noise_sigma * torch.randn_like(z)
         E_ep = getattr(inp, "E", None)
-        y = torch.cat([self.item_logits(self.U_y, z, E_ep), self.W_y(z)], dim=-1)
+        y = self.item_logits(self.U_y, z, E_ep)
+        if self.W_y is not None:
+            y = torch.cat([y, self.W_y(z)], dim=-1)
         return PFCOut(self.W_cmd(z), self.item_logits(self.U_c, z, E_ep), y, z)

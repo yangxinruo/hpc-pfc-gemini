@@ -1,0 +1,231 @@
+"""Running a mixed batch of route episodes through step() with DAgger labels, the v3-M3 loss, and scoring.
+
+rollout() starts every episode on its first site with a cleared memory and z = 0 and executes PFC's own hard choices
+at every step. With labels on, the scripted controller of each group (tasks.route_oracle.RouteOracle) labels step t
+from the readouts PFC reads at step t (the state after step t - 1), before the step runs, and then observes the
+command and cue that were executed: after a mistake the labels say how to get back from where the pointer actually is
+(DAgger-style, as v1.2's tasks.rollout).
+
+Loss of one batch (each episode weighs the same, whatever its length):
+
+    L = mean_b CE_ans(b) + lambda_aux [mean_b CE_cmd(b) + mean_b' CE_cue(b')] + lambda_z mean_b |z|^2(b)
+
+    CE_cmd(b)   mean over b's steps from t_act on (RouteMixedBatch.act) of the cross-entropy against the controller's
+                command; the step that shows X is held by the task and has no label
+    CE_cue(b)   mean over b's steps where the controller's cue is used (its jumps); b' runs over the episodes that
+                have such steps (B0 has none)
+    CE_ans(b)   mean over the steps on which the controller gives an answer, of the cross-entropy of the answer
+                logits over the V + 3 item classes (no class is masked by rule). "By event": the controller answers
+                    replay rules (A1, A5)   on the step after each jump it asked for (each landmark it reaches)
+                    single answers          on the step it stops, and holds that answer on the steps after
+                    B0                      on every query step (what is read where it stands)
+                so the answer loss follows the labels at every step (decisions 2026-11-14), and the scored events of
+                tasks.route.score are among these steps whenever PFC does what the controller says
+    |z|^2(b)    mean over b's steps of the squared norm of z_t
+
+The commands and cues are straight-through one-hots, so the answer term also reaches the command and cue heads
+through HPC (kept, with gradient clipping in tasks.route_train; no backward-only soft gains: decisions 2026-11-14).
+Padding steps (RouteMixedBatch.valid False) count nowhere.
+
+Scoring is the tasks' own (tasks.route.score), per group on the group's own steps: `strict` is the spec's definition,
+`lenient` drops immediate repeats of a replay.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from types import SimpleNamespace
+
+import numpy as np
+import torch
+
+from hpcpfc_lab.model.mec import N_COMMANDS, STAY
+from hpcpfc_lab.model.pfc import PFCOut, onehot_logits
+from hpcpfc_lab.model.step import step
+from hpcpfc_lab.tasks.oracle import Labels
+from hpcpfc_lab.tasks.rollout import _episode_mean, _masked_ce
+from hpcpfc_lab.tasks.route import n_answers
+from hpcpfc_lab.tasks.route import score as route_score
+from hpcpfc_lab.tasks.route_episode import decode_cells
+from hpcpfc_lab.tasks.route_mixed import RouteMixedBatch
+from hpcpfc_lab.tasks.route_oracle import ControllerParams, RouteOracle
+
+
+class RouteGroupOracles:
+    """One scripted controller per group of a mixed batch; labels and observations on the full batch."""
+
+    def __init__(self, mb: RouteMixedBatch, model, cp: ControllerParams = ControllerParams()):
+        self.mb = mb
+        self.slices = mb.slices
+        self.oracles = [RouteOracle(g, model, cp) for g in mb.groups]
+
+    @torch.no_grad()
+    def label(self, t: int, st) -> Labels:
+        """Labels of step t from the state st after step t - 1: stay / no cue / no answer outside a group's query
+        phase and on its padding steps. The controllers get the five readouts PFC reads and nothing else."""
+        B = self.mb.B
+        lab = Labels(cmd=np.full(B, STAY), cue=np.zeros(B, dtype=np.int64), cue_used=np.zeros(B, dtype=bool),
+                     answer=np.full(B, -1))
+        for sl, orc in zip(self.slices, self.oracles):
+            g = orc.batch
+            if t < g.t_query or t >= g.T:
+                continue
+            got = orc.label(t, SimpleNamespace(x_perc=st.x_perc[sl], x_rec=st.x_rec[sl], blank=st.blank[sl],
+                                               v_in=st.v_in[sl], v_out=st.v_out[sl]))
+            lab.cmd[sl], lab.cue[sl], lab.cue_used[sl], lab.answer[sl] = got.cmd, got.cue, got.cue_used, got.answer
+        return lab
+
+    @torch.no_grad()
+    def observe(self, t: int, out) -> None:
+        for sl, orc in zip(self.slices, self.oracles):
+            if orc.batch.t_act <= t < orc.batch.T:
+                orc.observe(t, SimpleNamespace(cmd=out.cmd[sl], cue=out.cue[sl]))
+
+
+class RouteMixedOraclePFC:
+    """The scripted controllers in PFC's place on a mixed batch: their labels as logits scale * one-hot; all-zero
+    answer logits where a controller gives no answer. scale 1: tasks.route_oracle.RouteOraclePFC on every group;
+    a large scale: a "perfect imitation" PFC whose cross-entropies against the labels are ~0."""
+
+    n_neurons = 0
+
+    def __init__(self, model, mb: RouteMixedBatch, scale: float = 1.0, cp: ControllerParams = ControllerParams()):
+        self.model, self.mb, self.scale = model, mb, float(scale)
+        self.go = RouteGroupOracles(mb, model, cp)
+        self.n_ans = n_answers(mb.n_items)
+
+    def __call__(self, st, inp) -> PFCOut:
+        dt, dev = st.g.dtype, st.g.device
+        lab = self.go.label(inp.t, st)
+        oh = lambda idx, n: self.scale * onehot_logits(torch.as_tensor(idx, device=dev), n, dtype=dt)
+        a = torch.as_tensor(lab.answer, device=dev)
+        y = torch.where((a >= 0).unsqueeze(-1), oh(a.clamp(min=0), self.n_ans),
+                        torch.zeros(len(lab.answer), self.n_ans, dtype=dt, device=dev))
+        return PFCOut(oh(lab.cmd, N_COMMANDS), oh(lab.cue, self.model.cortex.n_vocab), y)
+
+    def observe(self, t: int, out) -> None:
+        self.go.observe(t, out)
+
+
+@dataclass
+class RouteRollout:
+    """One pass over a mixed batch. Logits are tensors (T, B, ...) in the autograd graph; the rest is numpy (T, B)."""
+
+    cmd_logits: torch.Tensor
+    cue_logits: torch.Tensor
+    y: torch.Tensor
+    z: torch.Tensor | None
+    cmd: np.ndarray          # executed command
+    cue: np.ndarray          # executed cue
+    pred: np.ndarray         # answer given (argmax over the V + 3 classes), -1 where the answer logits are all zero
+    blank: np.ndarray        # null weight a_0 of the query by position after each step
+    lab_cmd: np.ndarray | None = None
+    lab_cue: np.ndarray | None = None
+    lab_cue_used: np.ndarray | None = None
+    lab_answer: np.ndarray | None = None     # the controller's answer, -1 where it gives none
+    pos: np.ndarray | None = None            # (T, B, 2) lattice point nearest to MEC's state (record_pos only)
+    oracles: RouteGroupOracles | None = None
+
+
+def rollout(model, pfc, mb: RouteMixedBatch, labels: bool = True, cp: ControllerParams = ControllerParams(),
+            record_pos: bool = False) -> RouteRollout:
+    """Run every step of mb with PFC's own choices; with labels, the controllers label each step (DAgger).
+    record_pos decodes MEC's position after every step (slow; for figures and checks)."""
+    dt = model.cfg.torch_dtype
+    dev = model.cortex.E.device
+    st = model.init_state(mb.start)
+    go = RouteGroupOracles(mb, model, cp) if labels else None
+    T, B = mb.T, mb.B
+    n_cls = n_answers(mb.n_items)
+    observe = getattr(pfc, "observe", None)
+    cmd_l, cue_l, y_l, z_l = [], [], [], []
+    rec = {k: np.zeros((T, B), dtype=np.int64) for k in ("cmd", "cue", "pred")}
+    blank = np.zeros((T, B))
+    pos = np.zeros((T, B, 2), dtype=np.int64) if record_pos else None
+    lab = {k: [] for k in ("cmd", "cue", "cue_used", "answer")}
+    for t in range(T):
+        if go is not None:
+            got = go.label(t, st)
+            for k in lab:
+                lab[k].append(getattr(got, k))
+        st, out = step(model, pfc, st, mb.step_input(t, dt, dev))
+        if observe is not None:
+            observe(t, out)
+        if go is not None:
+            go.observe(t, out)
+        p = out.pfc
+        cmd_l.append(p.cmd_logits)
+        cue_l.append(p.cue_logits)
+        y_l.append(p.y[:, :n_cls])
+        if p.z is not None:
+            z_l.append(p.z)
+        with torch.no_grad():
+            rec["cmd"][t] = out.cmd.argmax(dim=-1).cpu().numpy()
+            rec["cue"][t] = out.cue.argmax(dim=-1).cpu().numpy()
+            y = p.y[:, :n_cls]
+            rec["pred"][t] = torch.where((y != 0).any(dim=-1), y.argmax(dim=-1), -1).cpu().numpy()
+            blank[t] = st.blank.cpu().numpy()
+            if record_pos:
+                pos[t] = decode_cells(model, st.g)
+    stack = lambda xs: np.stack(xs) if xs else None
+    return RouteRollout(cmd_logits=torch.stack(cmd_l), cue_logits=torch.stack(cue_l), y=torch.stack(y_l),
+                        z=torch.stack(z_l) if z_l else None, cmd=rec["cmd"], cue=rec["cue"], pred=rec["pred"],
+                        blank=blank, lab_cmd=stack(lab["cmd"]), lab_cue=stack(lab["cue"]),
+                        lab_cue_used=stack(lab["cue_used"]), lab_answer=stack(lab["answer"]), pos=pos, oracles=go)
+
+
+def loss_masks(ro: RouteRollout, mb: RouteMixedBatch) -> dict[str, np.ndarray]:
+    """The steps (T, B) each labelled term of the loss is taken on (module docstring)."""
+    if ro.lab_cmd is None:
+        raise ValueError("the rollout has no labels")
+    cmd = mb.act & mb.valid
+    return {"cmd": cmd, "cue": cmd & ro.lab_cue_used, "answer": (ro.lab_answer >= 0) & mb.valid}
+
+
+def episode_losses(ro: RouteRollout, mb: RouteMixedBatch) -> dict[str, tuple[torch.Tensor, np.ndarray]]:
+    """Per-episode loss terms: name -> ((B,) tensor, (B,) bool "the episode has the term")."""
+    m = loss_masks(ro, mb)
+    out = {"answer": _episode_mean(_masked_ce(ro.y, ro.lab_answer, m["answer"]), m["answer"]),
+           "cmd": _episode_mean(_masked_ce(ro.cmd_logits, ro.lab_cmd, m["cmd"]), m["cmd"]),
+           "cue": _episode_mean(_masked_ce(ro.cue_logits, ro.lab_cue, m["cue"]), m["cue"])}
+    if ro.z is not None:
+        out["activity"] = _episode_mean((ro.z ** 2).sum(dim=-1), mb.valid)
+    return out
+
+
+def losses(ro: RouteRollout, mb: RouteMixedBatch, lambda_aux: float, lambda_z: float) -> dict[str, torch.Tensor]:
+    """The batch loss terms of the module docstring (tensors; 'total' is the training loss)."""
+    zero = ro.y.sum() * 0
+    out = {}
+    for name, (per_ep, has) in episode_losses(ro, mb).items():
+        out[name] = per_ep[torch.as_tensor(has, device=per_ep.device)].mean() if has.any() else zero
+    for name in ("answer", "cmd", "cue", "activity"):
+        out.setdefault(name, zero)
+    out["total"] = out["answer"] + lambda_aux * (out["cmd"] + out["cue"]) + lambda_z * out["activity"]
+    return out
+
+
+def score(ro: RouteRollout, mb: RouteMixedBatch) -> dict:
+    """Each group scored by tasks.route.score on its own steps, on the full batch:
+
+    episode_correct, lenient_correct (B,) bool; answer_step, n_given (B,); episode_acc, lenient_acc; with labels
+    also cmd_agree, cue_agree, answer_agree: the fraction of the labelled steps (loss_masks) on which PFC's executed
+    command / cue / given answer equals the controller's (None where there is no such step)."""
+    B = mb.B
+    correct = np.zeros(B, dtype=bool)
+    lenient = np.zeros(B, dtype=bool)
+    answer_step = np.full(B, -1)
+    n_given = np.zeros(B, dtype=np.int64)
+    for g, sl in zip(mb.groups, mb.slices):
+        sc = route_score(g, ro.cmd[:g.T, sl], ro.pred[:g.T, sl])
+        correct[sl], lenient[sl] = sc["episode_correct"], sc["lenient_correct"]
+        answer_step[sl], n_given[sl] = sc["answer_step"], sc["n_given"]
+    out = {"episode_correct": correct, "lenient_correct": lenient, "answer_step": answer_step, "n_given": n_given,
+           "episode_acc": float(correct.mean()), "lenient_acc": float(lenient.mean())}
+    if ro.lab_cmd is not None:
+        m = loss_masks(ro, mb)
+        frac = lambda same, mask: float(same[mask].mean()) if mask.any() else None
+        out["cmd_agree"] = frac(ro.cmd == ro.lab_cmd, m["cmd"])
+        out["cue_agree"] = frac(ro.cue == ro.lab_cue, m["cue"])
+        out["answer_agree"] = frac(ro.pred == ro.lab_answer, m["answer"])
+    return out

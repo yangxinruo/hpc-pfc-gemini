@@ -360,7 +360,7 @@ def _move_of(steps: np.ndarray) -> np.ndarray:
 
 def make_route_batch(rule: str, L: int, delay: int, B: int, rng: np.random.Generator, n_items: int, prm: RouteParams,
                      region: str = "train", items: str = "train", E: np.ndarray | None = None,
-                     k_range: tuple | None = None, extra_slack: int = 0) -> RouteBatch:
+                     k_range: tuple | None = None, extra_slack: int = 0, n_far: int | None = None) -> RouteBatch:
     """B fresh episodes of `rule` with L objects in the region `region`, objects from the item set `items`.
 
     delay:    D, the steps of real "stay" after the study; for B0 the number of sites the animal is carried over
@@ -368,6 +368,9 @@ def make_route_batch(rule: str, L: int, delay: int, B: int, rng: np.random.Gener
               episodes get fresh object rows (the markers keep E's rows)
     k_range:  A3's k is uniform on [lo, hi] (inclusive) clipped to [1, L]; None = [1, L] (the spec trains on k <= 6)
     extra_slack: query steps on top of prm.query_slack (the recovery check)
+    n_far:    B2 with L >= 3: the number of episodes drawn with an answer that is not X's neighbour on the route;
+              None = ceil(prm.b2_far_frac * B). Mixed training batches (tasks.route_mixed) hold groups of one or two
+              episodes, where the ceiling would force nearly every episode; they pass a randomly rounded count
     """
     if rule not in RULES:
         raise ValueError(f"unknown rule {rule!r}; expected one of {RULES}")
@@ -407,7 +410,10 @@ def make_route_batch(rule: str, L: int, delay: int, B: int, rng: np.random.Gener
     elif rule == "B2":
         want_far = np.zeros(B, dtype=bool)
         if L >= 3:      # with two objects every landmark met first is a neighbour on the route
-            want_far[rng.permutation(B)[:int(np.ceil(prm.b2_far_frac * B))]] = True
+            n_forced = int(np.ceil(prm.b2_far_frac * B)) if n_far is None else int(n_far)
+            if not 0 <= n_forced <= B:
+                raise ValueError(f"n_far = {n_far} outside 0 .. {B}")
+            want_far[rng.permutation(B)[:n_forced]] = True
         for b in range(B):
             for _ in range(prm.max_redraw):
                 qs = b2_questions(route[b], cols, n_rows)

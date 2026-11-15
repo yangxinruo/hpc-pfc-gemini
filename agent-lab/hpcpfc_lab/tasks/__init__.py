@@ -16,4 +16,11 @@ v3.x line (task spec v2.0, docs/PLAN.md "v3.x 探索线"; the model of model.con
     route_oracle   the scripted controllers (they read only what PFC reads), the fixed HPC-alone drivers, perturbations
     route_episode  running a batch of route episodes through model.step.step()
     v3_m1_check    the v3-M1 checks without training (ceiling, HPC alone, PFC alone, recovery, route statistics)
+    route_grad     v3-M2: the gradient diagnostic of the answer loss through HPC (no PFC trained)
+    route_mixed    v3-M3: mixed batches of route episodes (rules, L, delays in one batch; left-aligned, padded)
+    route_rollout  v3-M3: running a mixed batch with DAgger labels from the scripted controllers, the loss, scoring
+    route_train    v3-M3: what is trained (a GRU PFC from scratch; exit 1 pretrained and frozen), one optimizer step,
+                   evaluation by split, the training loop with checkpoints
+    v3_m3_check    v3-M3: checks without training (the pipeline against v3-M1's runner, imitation, gradients, timing)
+                   and the overfit of a small fixed batch
 """
