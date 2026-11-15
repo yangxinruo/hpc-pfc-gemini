@@ -2,7 +2,8 @@
 
 Run from agent-lab/:
     .venv/bin/python -m scripts.v3_plot_m2 --grad <run directory of v3_m2_grad_diag>
-    .venv/bin/python -m scripts.v3_plot_m2 --exit1 <run directory of v3_m2_exit1>
+    .venv/bin/python -m scripts.v3_plot_m2 --exit1 <run directory of v3_m2_exit1> [--exit1-control <run of the
+        control question "shifts">]
 
 Writes <run>/figures/:
     v3_m2_grad_commands.png   one episode step by step (what a changed command really does to the answer loss, and
@@ -10,8 +11,9 @@ Writes <run>/figures/:
                               pick and fix against M2d's line; by the steps to the next answer; d against Delta;
                               pass / fail of every criterion
     v3_m2_grad_cues.png       cues: the true effect against a gradient that is 0; the backward-only soft gains
-    v3_m2_exit1.png           test-region accuracy of the readers per P_r seed and target; the fixed formats; the
-                              format of r against the carry-over; r along x for the best and the worst seed
+    v3_m2_exit1.png           test-region accuracy of the readers per P_r seed and target (and of the control
+                              question); the fixed formats; the format of r against the carry-over; r along x for the
+                              best and the worst seed
 Values are means over seeds with the seeds as dots unless a panel says otherwise.
 """
 
@@ -98,6 +100,35 @@ class GradRun:
         return np.load(self.dir / f"arrays_seed{seed}.npz")
 
 
+def size_ratios(run: GradRun, align: str = "none", traj: str = "own") -> dict:
+    """|d| / |Delta| (exact gradient) over the alternatives that change the loss on walking steps, pooled over the
+    probes of each seed: quantiles and the share below 0.1 and within a factor 10 of 1; then the mean over seeds."""
+    per_seed = []
+    for s in run.seeds:
+        A = run.arrays(s)
+        ratios = []
+        for key in A.files:
+            if not key.endswith(f"/{align}/{traj}/delta_cmd"):
+                continue
+            pre = key[:-len(f"{traj}/delta_cmd")]
+            act = A[pre + "active"] & (A[pre + "cmd"] < STAY)
+            delta = A[key][act].astype(np.float64)
+            d = A[pre + f"{traj}/d_cmd/exact"][act].astype(np.float64)
+            rel = np.abs(delta) > run.tau
+            ratios.append(np.abs(d[rel]) / np.abs(delta[rel]))
+        if not ratios:
+            continue
+        r = np.concatenate(ratios)
+        q = np.quantile(r, [0.1, 0.5, 0.9])
+        per_seed.append({"n": int(len(r)), "q10": float(q[0]), "q50": float(q[1]), "q90": float(q[2]),
+                         "below_0.1": float((r < 0.1).mean()), "within_10x": float(((r >= 0.1) & (r <= 10)).mean())})
+    if not per_seed:
+        return {}
+    out = {k: float(np.mean([p[k] for p in per_seed])) for k in per_seed[0]}
+    out["per_seed"] = per_seed
+    return out
+
+
 def _pick_episode(A, probe: str, align: str, lo: float, hi: float) -> int | None:
     """The first valid episode of a probe whose own loss lies in [lo, hi)."""
     pre = f"{probe}/{align}/"
@@ -115,8 +146,8 @@ def _episode_panel(ax, A, probe: str, align: str, floor: float, b: int, label: s
     d = np.abs(A[pre + "own/d_cmd/exact"][:last, b].astype(np.float64))
     d = np.where(d < floor, 0.0, d).max(axis=1)
     x = np.arange(last)
-    ax.plot(x, delta, "o", color=INK2, markersize=7.5, label="true (rerun)")
-    ax.plot(x, d, "s", color=ALIGN_COLOR[align], markersize=6.5, label="predicted by the gradient")
+    ax.plot(x - 0.13, delta, "o", color=INK2, markersize=7.5, label="true (rerun)")
+    ax.plot(x + 0.13, d, "s", color=ALIGN_COLOR[align], markersize=6.5, label="predicted by the gradient")
     ax.set_yscale("symlog", linthresh=1e-3, linscale=0.6)
     ax.set_ylim(-3e-4, 300)
     ax.set_yticks([0, 1e-2, 1, 100])
@@ -132,7 +163,7 @@ def plot_grad_commands(run: GradRun) -> Path:
     fig = plt.figure(figsize=(15.5, 14.6))
     top = fig.add_gridspec(1, 3, left=0.065, right=0.985, top=0.925, bottom=0.752, wspace=0.42)
     mid = fig.add_gridspec(1, 3, left=0.2, right=0.985, top=0.622, bottom=0.362, wspace=0.1)
-    low = fig.add_gridspec(1, 3, left=0.065, right=0.985, top=0.278, bottom=0.072, wspace=0.26)
+    low = fig.add_gridspec(1, 3, left=0.065, right=0.985, top=0.282, bottom=0.095, wspace=0.26)
     fig.suptitle("v3-M2 gradient diagnostic, commands: does the answer loss, sent back through HPC, say which command "
                  "is right?\nNo PFC is trained: a fixed reader stands for the answer head; the commands are the "
                  f"scripted controller's, executed open loop. {len(run.seeds)} seeds; rules {', '.join(run.rules)}; "
@@ -280,8 +311,13 @@ def plot_grad_commands(run: GradRun) -> Path:
     ax.set_ylabel("|change predicted by the gradient|")
     ax.set_title(f"g  No aligning jump, walking steps (seed {run.seeds[0]}):\npredicted against true, one dot per "
                  "alternative")
-    note(ax, "Dashed: predicted = true. Lower cloud: answers read on the plateau of a landmark's field.", y=-0.2,
-         width=62)
+    sz = size_ratios(run)
+    if sz:
+        (run.dir / "figures").mkdir(exist_ok=True)
+        (run.dir / "figures" / "v3_m2_grad_sizes.json").write_text(json.dumps(sz, indent=1))
+        note(ax, f"Dashed: predicted = true. |predicted| / |true| over all seeds: median {sz['q50']:.2f}, 10% below "
+             f"{sz['q10']:.3f}, 10% above {sz['q90']:.1f}; {sz['below_0.1']:.0%} are below a tenth (the lower cloud: "
+             "answers read on the plateau of a landmark's field).", y=-0.2, width=78)
 
     # (h) criteria
     ax = fig.add_subplot(low[0, 2])
@@ -306,7 +342,7 @@ def plot_grad_commands(run: GradRun) -> Path:
 
 def plot_grad_cues(run: GradRun) -> Path:
     fig = plt.figure(figsize=(15.5, 9.8))
-    gs = fig.add_gridspec(2, 3, left=0.16, right=0.985, top=0.9, bottom=0.15, hspace=0.66, wspace=0.26)
+    gs = fig.add_gridspec(2, 3, left=0.16, right=0.985, top=0.9, bottom=0.17, hspace=0.66, wspace=0.26)
     fig.suptitle("v3-M2 gradient diagnostic, cues and the backward-only soft gains (the forward pass is unchanged; the "
                  "backward pass uses the same softmax at a lower gain)", fontsize=11, fontweight="bold", x=0.012,
                  y=0.975, ha="left")
@@ -368,8 +404,8 @@ def plot_grad_cues(run: GradRun) -> Path:
             if row == 0 and col == 0:
                 ax.legend(loc="center left", fontsize=7.4)
     note(fig.axes[-1], "Expected: a softer backward gain gives the cue a gradient but no direction: two landmarks 8 "
-         "cells apart share no active place cell, so the gradient cannot see what is stored elsewhere.", y=-0.42,
-         width=64)
+         "cells apart share no active place cell, so the gradient cannot see what is stored elsewhere.", y=-0.4,
+         width=80)
 
     # (f) commands under the backward gains of the query by position
     ax = fig.add_subplot(gs[1, 2])
@@ -401,48 +437,64 @@ def plot_grad_cues(run: GradRun) -> Path:
 
 # ---- exit 1 ---------------------------------------------------------------------------------------------------------
 
-def plot_exit1(run_dir: Path) -> Path:
+def plot_exit1(run_dir: Path, control_dir: Path | None = None) -> Path:
     raw = json.loads((run_dir / "results.json").read_text())
     prm, per, stats = raw["exit1"], raw["summary"]["per"], raw["format_stats"]
     seeds = raw["summary"]["learned_seeds"]
     targets, formats, line = prm["targets"], prm["formats"], prm["pass_acc"]
     maps = np.load(run_dir / "r_maps.npz")
-    t_name = {"cells": "two cells ≤ 8 apart (v3-M0's question)", "sites": "two landmark sites (the tasks' geometry)"}
-    t_color = {"cells": BLUE, "sites": AQUA}
-    fig = plt.figure(figsize=(15.5, 9.6), constrained_layout=True)
-    gs = fig.add_gridspec(2, 3)
+    ctl = None if control_dir is None else json.loads((control_dir / "results.json").read_text())
+    t_name = {"cells": "two cells ≤ 8 apart (v3-M0's question)", "sites": "two landmark sites (the tasks' geometry)",
+              "shifts": "control: the displacements of b between any two cells"}
+    t_color = {"cells": BLUE, "sites": AQUA, "shifts": ORANGE}
+    fig = plt.figure(figsize=(15.5, 10.6))
+    gs = fig.add_gridspec(2, 3, left=0.055, right=0.985, top=0.875, bottom=0.115, hspace=0.62, wspace=0.22)
     fig.suptitle("v3-M2 exit 1 (r = P_r h): P_r pretrained on the whole square and frozen; a reader that has seen only "
                  "the training half names displacements in the test half.\nReaders are MLPs (PFC's stand-in); "
-                 f"{len(seeds)} P_r seeds, {prm['readers_per']} readers each.", fontsize=11, fontweight="bold", x=0.01,
-                 ha="left")
+                 f"{len(seeds)} P_r seeds, {prm['readers_per']} readers each.", fontsize=11, fontweight="bold", x=0.012,
+                 y=0.975, ha="left")
 
     def dots(ax, x, e, color):
         ax.plot([x] * len(e["test"]), e["test"], "o", color=color, markersize=6, zorder=3)
         if e["ceiling_test"] is not None:
             ax.plot([x - 0.3, x + 0.3], [e["ceiling_test"]] * 2, color=INK, linewidth=1.4, zorder=2)
 
-    # (a, b) learned P_r per seed and target
-    for col, target in enumerate(targets[:2]):
-        ax = fig.add_subplot(gs[0, col])
-        for s in seeds:
-            e = per.get(f"learned|{s}|{target}")
+    def seed_panel(ax, letter, target, per_t, seeds_t, n_carry):
+        for sd in seeds_t:
+            e = per_t.get(f"learned|{sd}|{target}")
             if e:
-                dots(ax, s, e, t_color[target] if e["carries"] else BAD)
+                dots(ax, sd, e, t_color[target] if e["carries"] else BAD)
         ax.axhline(line, color=INK, linewidth=1.0, linestyle=(0, (4, 3)))
-        n = raw["summary"]["n_carry"].get(target, 0)
-        ax.set_xticks(seeds)
+        ax.set_xticks(seeds_t)
         ax.set_ylim(-0.03, 1.06)
         ax.set_xlabel("P_r seed  (0-4: v3-M0's saved P_r; the others pretrained here the same way)")
         ax.set_ylabel("displacements named right, test half")
-        ax.set_title(f"{'ab'[col]}  {t_name[target]}:\n{n} of {len(seeds)} P_r carry over (every reader ≥ {line:g})")
-        ax.legend(handles=[Line2D([], [], marker="o", linestyle="", color=t_color[target], label="reader, carries over"),
-                           Line2D([], [], marker="o", linestyle="", color=BAD, label="reader, does not"),
+        ax.set_title(f"{letter}  {t_name[target]}:\n{n_carry} of {len(seeds_t)} P_r carry over (every reader ≥ "
+                     f"{line:g})")
+        ax.legend(handles=[Line2D([], [], marker="o", linestyle="", color=t_color[target],
+                                  label="reader of a P_r that carries over"),
+                           Line2D([], [], marker="o", linestyle="", color=BAD, label="of one that does not"),
                            Line2D([], [], color=INK, linewidth=1.4, label="ceiling: a reader that saw both halves")],
-                  loc="center right", fontsize=7.4)
-    note(fig.axes[0], "Expected: unknown (v3-M0: 3 of 5 carried over on the first question). Measured: see dots.")
+                  loc="upper left", bbox_to_anchor=(-0.02, -0.17), ncol=3, fontsize=7.4, columnspacing=1.0,
+                  handletextpad=0.3)
 
-    # (c) fixed formats
+    # (a, b) learned P_r per seed and target; (c) the control, if it was run
+    for col, target in enumerate(targets[:2]):
+        seed_panel(fig.add_subplot(gs[0, col]), "ab"[col], target, per, seeds, raw["summary"]["n_carry"].get(target, 0))
+    note(fig.axes[0], "Expected: unknown (v3-M0: 3 of 5 carried over on the first question; the sites were not asked).",
+         y=-0.3, width=95)
     ax = fig.add_subplot(gs[0, 2])
+    if ctl is not None:
+        ct = ctl["exit1"]["targets"][0]
+        seed_panel(ax, "c", ct, ctl["summary"]["per"], ctl["summary"]["learned_seeds"],
+                   ctl["summary"]["n_carry"].get(ct, 0))
+        note(ax, "Same displacements as b (whole sites, up to 3 along x and 7 along y), but the reader is trained on "
+             "every cell of the training half instead of its 32 sites.", y=-0.3, width=95)
+    else:
+        ax.axis("off")
+
+    # (d) fixed formats
+    ax = fig.add_subplot(gs[1, 0])
     xt, xl = [], []
     for i, f in enumerate(formats):
         for j, target in enumerate(targets):
@@ -458,12 +510,12 @@ def plot_exit1(run_dir: Path) -> Path:
     ax.set_ylim(-0.03, 1.06)
     ax.set_ylabel("displacements named right, test half")
     fit = ", ".join(f"{f}: {stats[f'{f}|0'].get('fit_r2', float('nan')):.3f}" for f in formats if f"{f}|0" in stats)
-    ax.set_title("c  Two fixed formats of r, measured only (not adopted):\nlinear = (x, y); periodic = cos / sin, "
+    ax.set_title("d  Two fixed formats of r, measured only (not adopted):\nlinear = (x, y); periodic = cos / sin, "
                  "periods ≤ 24 cells")
-    note(ax, f"R² of the ridge fit of each format from h: {fit}. Black bar: ceiling reader.")
+    note(ax, f"R² of the ridge fit of each format from h: {fit}. Black bar: ceiling reader.", y=-0.2, width=80)
 
-    # (d) format of r against the carry-over
-    ax = fig.add_subplot(gs[1, 0])
+    # (e) format of r against the carry-over
+    ax = fig.add_subplot(gs[1, 1])
     for target, marker in zip(targets, ("o", "s")):
         for s in seeds:
             e, st = per.get(f"learned|{s}|{target}"), stats.get(f"learned|{s}")
@@ -481,33 +533,16 @@ def plot_exit1(run_dir: Path) -> Path:
     ax.axhline(line, color=INK, linewidth=1.0, linestyle=(0, (4, 3)))
     ax.set_xscale("symlog", linthresh=1.0)
     ax.set_ylim(-0.03, 1.1)
-    ax.set_xlabel("new_codes: how far the test half's r is from anything in the training half (cells' worth of change)")
+    ax.set_xlabel("new_codes: how far the test half's r is from anything in the\ntraining half (in cells' worth of "
+                  "change of r)")
     ax.set_ylabel("worst reader, test half")
-    ax.set_title("d  Does the test half show the reader new codes?")
+    ax.set_title("e  Does the test half show the reader new codes?")
     ax.legend(handles=[Line2D([], [], marker=m, linestyle="", color=t_color[t], label=f"learned P_r, {t}")
                        for t, m in zip(targets, ("o", "s"))]
               + [Line2D([], [], marker="o", linestyle="", color=SURFACE, markeredgecolor=INK, label="fixed format")],
-              loc="lower left", fontsize=7.4)
-    note(ax, "Numbers: P_r seed. Guess to test: a P_r carries over when its r repeats within the training half.")
-
-    # (e) slow_x and lin_r2
-    ax = fig.add_subplot(gs[1, 1])
-    for s in seeds:
-        e, st = per.get(f"learned|{s}|{targets[0]}"), stats.get(f"learned|{s}")
-        if e and st:
-            ax.plot(st["slow_x"], e["test_min"], "o", color=t_color[targets[0]], markersize=7)
-            ax.text(st["slow_x"], e["test_min"] + 0.035, str(s), ha="center", fontsize=7.2, color=INK2)
-    for f in formats:
-        e, st = per.get(f"{f}|0|{targets[0]}"), stats.get(f"{f}|0")
-        if e and st:
-            ax.plot(st["slow_x"], e["test_min"], "o", color=SURFACE, markeredgecolor=INK, markersize=7,
-                    markeredgewidth=1.3)
-            ax.text(st["slow_x"], e["test_min"] - 0.06, f, ha="center", fontsize=7.2, color=INK2)
-    ax.axhline(line, color=INK, linewidth=1.0, linestyle=(0, (4, 3)))
-    ax.set_ylim(-0.03, 1.1)
-    ax.set_xlabel("slow_x: share of r's variation along x at one cycle per square (slower than the training half)")
-    ax.set_ylabel(f"worst reader, test half ({targets[0]})")
-    ax.set_title("e  Slow components of r along x")
+              loc="upper right", fontsize=7.4)
+    note(ax, "Numbers: P_r seed. Guess to test: a P_r carries over when the test half shows the reader no new codes.",
+         y=-0.24, width=80)
 
     # (f) r along x for the best and the worst learned seed
     sub = gs[1, 2].subgridspec(2, 1, hspace=0.1)
@@ -542,6 +577,7 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--grad", type=Path, help="run directory of scripts.v3_m2_grad_diag")
     ap.add_argument("--exit1", type=Path, help="run directory of scripts.v3_m2_exit1")
+    ap.add_argument("--exit1-control", type=Path, help="run directory of scripts.v3_m2_exit1 --targets shifts")
     args = ap.parse_args()
     if args.grad is None and args.exit1 is None:
         ap.error("give --grad and / or --exit1")
@@ -550,7 +586,7 @@ def main():
         for path in (plot_grad_commands(run), plot_grad_cues(run)):
             print(path)
     if args.exit1 is not None:
-        print(plot_exit1(args.exit1))
+        print(plot_exit1(args.exit1, args.exit1_control))
 
 
 if __name__ == "__main__":

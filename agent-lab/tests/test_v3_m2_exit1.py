@@ -57,6 +57,20 @@ def test_site_pairs():
     assert np.array_equal(ea, ia) and len(ex.eval_pairs("cells", (0, 30), PRM, side)[0]) == PRM.n_eval
 
 
+def test_shift_pairs():
+    side = 60
+    assert PRM.shift_max == (3, 7) and PRM.n_classes("shifts") == (15, 15) and PRM.whole("shifts") == (0, 60)
+    ia, ib, lab = ex.sample(np.random.default_rng(0), 4000, "shifts", (0, 30), PRM, side)
+    xa, ya, xb, yb = ia // side, ia % side, ib // side, ib % side
+    assert (xa < 30).all() and (xb < 30).all() and (xb >= 0).all() and (yb >= 0).all() and (yb < side).all()
+    assert np.array_equal((xb - xa), 8 * (lab[:, 0] - 7)) and np.array_equal((yb - ya), 8 * (lab[:, 1] - 7))
+    assert set(np.unique(lab[:, 0] - 7)) == {-3, -2, -1, 0, 1, 2, 3} and np.abs(lab[:, 1] - 7).max() == 7
+    assert len(np.unique(xa)) == 30                               # any cell of the region, not only the sites
+    ea, eb, el = ex.eval_pairs("shifts", (30, 60), PRM, side)
+    assert len(ea) == PRM.n_eval and (ea // side >= 30).all() and (eb // side >= 30).all()
+    assert ex.reader_seed(0, 0, "shifts") not in (ex.reader_seed(0, 0, "cells"), ex.reader_seed(0, 0, "sites"))
+
+
 def test_format_targets():
     T = ex.format_targets("linear", PRM, 60, 16)
     assert T.shape == (3600, 16) and np.allclose(T[:, :2].std(axis=0), 1.0) and not T[:, 2:].any()

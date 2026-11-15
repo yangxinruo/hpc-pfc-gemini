@@ -16,6 +16,9 @@ Questions put to a reader (targets):
     cells      v3-M0's: two cells at most disp_max apart on each axis, both with x inside the region; name (dx, dy)
     sites      the route tasks' geometry (task spec v2.0): two landmark sites of the region; name the displacement in
                sites (what B1, B3, B4 and "walk k sites" would need)
+    shifts     a control between the two (added after the first results): the displacements of "sites" (whole numbers
+               of sites, up to 3 along x and 7 along y) between any two cells of the region, so the reader is trained
+               on every place of the training region and not only on its 32 sites
 
 Per source and target: readers_per readers trained in the training region only (accuracy in both regions), and one
 "ceiling" reader trained on the whole square (what the code allows when the reader has seen the test region too).
@@ -43,7 +46,7 @@ from torch import nn
 from hpcpfc_lab.model import v3_m0_exit1 as m0
 from hpcpfc_lab.model.step import HPCModel
 
-TARGETS = ("cells", "sites")
+TARGETS = ("cells", "sites", "shifts")
 FORMATS = ("linear", "periodic")
 
 
@@ -62,7 +65,7 @@ class Exit1M2Params:
     p_seeds: tuple = (0, 1, 2, 3, 4, 5, 6, 7, 8, 9)
     reuse_run: str | None = "20261113-232951_v3_m0_exit1"
     readers_per: int = 3
-    targets: tuple = TARGETS
+    targets: tuple = ("cells", "sites")
     formats: tuple = FORMATS
     cells_regions: dict = field(default_factory=lambda: {"train": (0, 30), "test": (30, 60)})
     site_regions: dict = field(default_factory=lambda: {"train": (0, 4), "test": (4, 8)})
@@ -106,18 +109,28 @@ class Exit1M2Params:
                               regions=dict(self.cells_regions), disp_max=self.disp_max, hidden=tuple(self.hidden),
                               steps=self.steps, batch=self.batch, lr=self.lr, n_eval=self.n_eval)
 
+    def regions(self, target: str) -> dict:
+        """The regions of a target: site columns for "sites", x ranges in cells for "cells" and "shifts"."""
+        return self.site_regions if target == "sites" else self.cells_regions
+
     def whole(self, target: str) -> tuple:
         """The region that covers the training and the test region of a target."""
-        reg = self.cells_regions if target == "cells" else self.site_regions
+        reg = self.regions(target)
         return (min(v[0] for v in reg.values()), max(v[1] for v in reg.values()))
 
     def region(self, target: str, name: str) -> tuple:
-        return (self.cells_regions if target == "cells" else self.site_regions)[name]
+        return self.regions(target)[name]
 
     def n_classes(self, target: str) -> tuple:
         if target == "cells":
             return (2 * self.disp_max + 1, 2 * self.disp_max + 1)
         return (2 * self.n_sites - 1, 2 * self.n_sites - 1)
+
+    @property
+    def shift_max(self) -> tuple:
+        """Largest displacement in sites of "sites" (and "shifts") inside one region: along x, along y."""
+        width = max(hi - lo for lo, hi in self.site_regions.values())
+        return (width - 1, self.n_sites - 1)
 
 
 # ---- the two questions ----------------------------------------------------------------------------------------------
@@ -137,10 +150,33 @@ def site_pairs(cols: tuple, prm: Exit1M2Params, side: int) -> tuple[np.ndarray, 
     return flat[a], flat[b], (sites[b] - sites[a]) + (prm.n_sites - 1)
 
 
+def shift_pairs(rng: np.random.Generator, n: int, region: tuple, prm: Exit1M2Params, side: int):
+    """n pairs of cells a whole number of sites apart: A any cell with x in `region`, B = A + site_gap * (i, j) with
+    |i|, |j| up to shift_max and B inside the region and the square (rejection sampling, uniform over the admissible
+    pairs). Labels (n, 2) = (i, j) + (n_sites - 1), the classes of "sites"."""
+    lo, hi = region
+    mx, my = prm.shift_max
+    a_list, b_list, l_list = [], [], []
+    got = 0
+    while got < n:
+        m = 4 * (n - got) + 16
+        ax, ay = rng.integers(lo, hi, m), rng.integers(0, side, m)
+        i, j = rng.integers(-mx, mx + 1, m), rng.integers(-my, my + 1, m)
+        bx, by = ax + prm.site_gap * i, ay + prm.site_gap * j
+        ok = (bx >= lo) & (bx < hi) & (by >= 0) & (by < side)
+        a_list.append(ax[ok] * side + ay[ok])
+        b_list.append(bx[ok] * side + by[ok])
+        l_list.append(np.stack([i[ok], j[ok]], axis=1) + (prm.n_sites - 1))
+        got += int(ok.sum())
+    return np.concatenate(a_list)[:n], np.concatenate(b_list)[:n], np.concatenate(l_list)[:n]
+
+
 def sample(rng: np.random.Generator, n: int, target: str, region: tuple, prm: Exit1M2Params, side: int):
     """n pairs of a target inside a region: flat indices of A and B and labels (n, 2)."""
     if target == "cells":
         return m0.sample_pairs(rng, n, region, side, prm.disp_max)
+    if target == "shifts":
+        return shift_pairs(rng, n, region, prm, side)
     ia, ib, lab = site_pairs(region, prm, side)
     pick = rng.integers(0, len(ia), n)
     return ia[pick], ib[pick], lab[pick]
@@ -150,6 +186,8 @@ def eval_pairs(target: str, region: tuple, prm: Exit1M2Params, side: int, seed: 
     """The pairs a reader is tested on: n_eval drawn pairs of cells (v3-M0's seed), or every pair of sites."""
     if target == "cells":
         return m0.sample_pairs(np.random.default_rng(seed), prm.n_eval, region, side, prm.disp_max)
+    if target == "shifts":
+        return shift_pairs(np.random.default_rng(seed), prm.n_eval, region, prm, side)
     return site_pairs(region, prm, side)
 
 

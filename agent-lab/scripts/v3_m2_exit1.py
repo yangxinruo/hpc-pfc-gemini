@@ -3,6 +3,7 @@
 Run from agent-lab/ (about 15 s per training run of 12000 steps; about 25 minutes in all):
     .venv/bin/python -m scripts.v3_m2_exit1 --config configs/v3/m2_exit1.json
     .venv/bin/python -m scripts.v3_m2_exit1 --config configs/v3/m2_exit1.json --steps 300 --p-seeds 0 5 --tag v3_m2_exit1_smoke
+    .venv/bin/python -m scripts.v3_m2_exit1 --config configs/v3/m2_exit1.json --targets shifts --no-formats --tag v3_m2_exit1_shifts
 
 For every learned P_r (v3-M0's saved ones where they exist, the others pretrained by the same procedure) and for the
 two fixed formats: the readers of each target trained in the training region only and one ceiling reader trained on
@@ -49,7 +50,8 @@ def format_report(rows: list[dict], stats: dict, summary: dict, prm: ex.Exit1M2P
            f"a P_r carries over when every reader's test accuracy >= {prm.pass_acc:g}",
            f"targets: cells = (dx, dy) in -{prm.disp_max} .. {prm.disp_max} between two cells, x regions "
            f"{prm.cells_regions}, chance {1 / (2 * prm.disp_max + 1) ** 2:.4f}; sites = displacement in sites between "
-           f"two landmark sites, site columns {prm.site_regions}, chance {1 / (2 * prm.n_sites - 1) ** 2:.4f}",
+           f"two landmark sites, site columns {prm.site_regions}, chance {1 / (2 * prm.n_sites - 1) ** 2:.4f}; shifts "
+           f"(a control) = the displacements of 'sites' between any two cells of the x region",
            f"learned P_r: loaded {info['loaded']} from {prm.reuse_run}, pretrained here {info['pretrained']}", ""]
     sources = [("learned", s) for s in summary["learned_seeds"]] + [(f, 0) for f in prm.formats]
     for target in prm.targets:
@@ -86,14 +88,17 @@ def main():
     ap.add_argument("--config", required=True)
     ap.add_argument("--steps", type=int, default=None, help="override exit1.steps (smoke runs)")
     ap.add_argument("--p-seeds", type=int, nargs="*", help="override exit1.p_seeds")
+    ap.add_argument("--targets", nargs="*", choices=list(ex.TARGETS), help="override exit1.targets")
+    ap.add_argument("--no-formats", action="store_true", help="skip the fixed formats")
     ap.add_argument("--threads", type=int, default=4)
     ap.add_argument("--tag", default="v3_m2_exit1")
     args = ap.parse_args()
     torch.set_num_threads(args.threads)
 
     cfg, prm, raw = load_config(args.config)
-    changes = {k: v for k, v in (("steps", args.steps), ("p_seeds", tuple(args.p_seeds) if args.p_seeds else None))
-               if v is not None}
+    changes = {k: v for k, v in (("steps", args.steps), ("p_seeds", tuple(args.p_seeds) if args.p_seeds else None),
+                                 ("targets", tuple(args.targets) if args.targets else None),
+                                 ("formats", () if args.no_formats else None)) if v is not None}
     prm = dataclasses.replace(prm, **changes)
     reuse = None if prm.reuse_run is None else runs_root() / "lab" / prm.reuse_run
     if reuse is not None and not reuse.is_dir():
