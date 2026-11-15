@@ -17,6 +17,9 @@ Writes <first run>/figures/ (or --out):
     v3_m3_final.png      the final evaluation: every (rule, L) on the four splits against the "learned" line; what is
                          reported apart (replay strict / lenient, B0 with an item / empty, B2 far, A3 by k)
     v3_m3_report.txt     the same numbers as text
+    v3_m3_anneal.png     (--runs <runs> --anneal <their annealing runs>) the final evaluation before against after
+                         the annealing phase: every cell of the criterion, the cells below it, the lowest cell per split
+    v3_m3_anneal_report.txt   the same as text
 Lines are one per seed unless a panel says otherwise.
 """
 
@@ -579,6 +582,157 @@ def report(runs: list, out: Path) -> str:
     return text
 
 
+# ---- the annealing phase against the runs it continues --------------------------------------------------------------
+
+SPLIT_COLOR = {"train": BLUE, "test_region": ORANGE, "test_items": AQUA, "test_both": VIOLET}
+SPLIT_SHORT = {"train": "training split", "test_region": "test region", "test_items": "test objects",
+               "test_both": "test region + objects"}
+SEED_MARKER = ["o", "s", "^", "D"]
+DEFAULT_LEARNED = {"criterion": 0.98, "splits": ["train", "test_region", "test_items", "test_both"]}
+
+
+def criterion_cells(run: dict, learned: dict, lengths) -> dict:
+    """(split, rule, L, which) -> strict accuracy of every cell the "learned" criterion is judged on (the cells of
+    tasks.route_train.learned_verdict: B0's episodes with an item on the stop site and with none apart)."""
+    rows = [r for r in run["final"]["rows"] if r["L"] in lengths and r["split"] in learned["splits"]]
+    cells = {(s, ru, L, "all"): a for (s, ru, L), a in pooled(rows).items() if ru != "B0"}
+    b0 = [r for r in rows if r["rule"] == "B0"]
+    for which, num, den in (("item", "correct_item", "n_item"), ("empty", "correct_none", "n_none")):
+        cells.update({(s, ru, L, which): a for (s, ru, L), a in pooled(b0, num, den).items()})
+    return cells
+
+
+def anneal_pairs(base: list, annealed: list) -> list:
+    """[(run before, run after, cells before, cells after)] per seed present in both lists, by seed."""
+    by_seed = {r["seed"]: r for r in annealed if r["final"]}
+    out = []
+    for b in sorted((r for r in base if r["final"]), key=lambda r: r["seed"]):
+        a = by_seed.get(b["seed"])
+        if a is None:
+            continue
+        cfg = b["meta"]["config"]
+        learned = cfg.get("learned", DEFAULT_LEARNED)
+        lengths = learned.get("lengths", cfg["train"]["lengths"])
+        out.append((b, a, criterion_cells(b, learned, lengths), criterion_cells(a, learned, lengths)))
+    return out
+
+
+def plot_anneal(base: list, annealed: list, out: Path):
+    pairs = anneal_pairs(base, annealed)
+    cfg = pairs[0][0]["meta"]["config"]
+    learned = cfg.get("learned", DEFAULT_LEARNED)
+    crit, splits = learned["criterion"], learned["splits"]
+    an = pairs[0][1]["meta"]["config"]["anneal"]
+    lr_after = pairs[0][1]["meta"]["config"]["train"]["lr"]
+    fig, axes = plt.subplots(1, 3, figsize=(16.5, 6.4), gridspec_kw={"width_ratios": [1.1, 0.75, 1.3]})
+
+    ax = axes[0]
+    lo = crit
+    for i, (b, a, cb, ca) in enumerate(pairs):
+        for split in splits:
+            keys = [k for k in cb if k[0] == split and k in ca]
+            ax.scatter([cb[k] for k in keys], [ca[k] for k in keys], s=20, color=SPLIT_COLOR.get(split, INK2),
+                       alpha=0.75, linewidths=0, marker=SEED_MARKER[i % len(SEED_MARKER)])
+        lo = min(lo, min(cb.values()), min(ca.values()))
+    lo = np.floor((lo - 0.005) * 20) / 20
+    ax.plot([lo, 1.0], [lo, 1.0], color=MUTED, linewidth=0.9)
+    ax.axhline(crit, color=MUTED, linewidth=0.9, linestyle=":")
+    ax.axvline(crit, color=MUTED, linewidth=0.9, linestyle=":")
+    ax.set_xlim(lo, 1.004)
+    ax.set_ylim(lo, 1.004)
+    ax.set_aspect("equal")
+    ax.set_xlabel(f"before (learning rate {an['lr_before']:g})")
+    ax.set_ylabel(f"after {an['steps']} more steps at {lr_after:g}")
+    ax.set_title("Every cell of the criterion: before against after")
+    ax.legend(handles=[Line2D([], [], color=SPLIT_COLOR.get(s, INK2), marker="o", linestyle="", label=SPLIT_SHORT.get(s, s))
+                       for s in splits]
+              + [Line2D([], [], color=INK2, marker=SEED_MARKER[i % len(SEED_MARKER)], linestyle="",
+                        label=f"seed {b['seed']}") for i, (b, *_) in enumerate(pairs)], loc="lower right")
+    note(ax, "One point per (rule, L, split) of the trained L and per seed (B0: its two kinds of episodes apart); the "
+             "same evaluation episodes before and after. Above the diagonal: better after. Dotted: the criterion "
+             f"{crit}.", y=-0.2, width=62)
+
+    ax = axes[1]
+    for i, (b, a, cb, ca) in enumerate(pairs):
+        nb, na = sum(v < crit for v in cb.values()), sum(v < crit for v in ca.values())
+        ax.bar(i - 0.2, nb, 0.38, color=NEUTRAL)
+        ax.bar(i + 0.2, na, 0.38, color=BLUE)
+        ax.text(i - 0.2, nb, f"{nb}", ha="center", va="bottom", fontsize=8.5)
+        ax.text(i + 0.2, na, f"{na}", ha="center", va="bottom", fontsize=8.5)
+    ax.set_xticks(range(len(pairs)), [f"seed {b['seed']}" for b, *_ in pairs])
+    ax.set_ylim(0, 1.3 * max(1, max(sum(v < crit for v in cells.values()) for *_, cb, ca in pairs for cells in (cb, ca))))
+    ax.set_ylabel(f"cells below {crit} (of {len(pairs[0][2])})")
+    ax.set_title("Cells below the criterion")
+    ax.grid(axis="x", visible=False)
+    ax.legend(handles=[Line2D([], [], color=NEUTRAL, linewidth=6, label="before"),
+                       Line2D([], [], color=BLUE, linewidth=6, label="after")], loc="upper right")
+    note(ax, "\"Learned\" asks for 0 on every seed.", y=-0.13, width=40)
+
+    ax = axes[2]
+    ticks, names = [], []
+    y = 0
+    for split in splits:
+        for i, (b, a, cb, ca) in enumerate(pairs):
+            kb = min((k for k in cb if k[0] == split), key=lambda k: cb[k])
+            ka = min((k for k in ca if k[0] == split), key=lambda k: ca[k])
+            ax.plot([cb[kb], ca[ka]], [y, y], color=AXIS, linewidth=1.4, zorder=1)
+            ax.scatter([cb[kb]], [y], s=34, color=MUTED, zorder=2)
+            ax.scatter([ca[ka]], [y], s=34, color=BLUE, zorder=3)
+            name = lambda k: f"{k[1]} L{k[2]}" + ("" if k[3] == "all" else f" {k[3]}")
+            ax.text(1.006, y, f"{name(kb)} {cb[kb]:.3f} -> {name(ka)} {ca[ka]:.3f}", fontsize=7.4, va="center",
+                    color=INK2)
+            ticks.append(y)
+            names.append(f"{SPLIT_SHORT.get(split, split)}, seed {b['seed']}")
+            y += 1
+        y += 0.6
+    ax.axvline(crit, color=MUTED, linewidth=0.9, linestyle=":")
+    ax.set_yticks(ticks, names)
+    ax.invert_yaxis()
+    ax.set_xlim(right=1.004)
+    ax.set_xlabel("strict episode accuracy of the lowest cell")
+    ax.set_title("Lowest cell per split and seed: before (grey), after (blue)")
+    ax.grid(axis="y", visible=False)
+    note(ax, "The lowest cell can be another (rule, L) after than before; both are named on the right.", y=-0.13,
+         width=70)
+    fig.suptitle(f"Annealing phase: {an['steps']} more steps at a learning rate of {lr_after:g} (before: "
+                 f"{an['lr_before']:g}), from each seed's last step; final evaluation, strict", x=0.01, ha="left",
+                 fontsize=10.5, fontweight="bold")
+    fig.tight_layout(rect=(0, 0, 0.9, 0.95), w_pad=2.0)
+    fig.savefig(out / "v3_m3_anneal.png", dpi=150, bbox_inches="tight")
+    plt.close(fig)
+
+
+def anneal_report(base: list, annealed: list, out: Path) -> str:
+    pairs = anneal_pairs(base, annealed)
+    cfg = pairs[0][0]["meta"]["config"]
+    learned = cfg.get("learned", DEFAULT_LEARNED)
+    crit, splits = learned["criterion"], learned["splits"]
+    an = pairs[0][1]["meta"]["config"]["anneal"]
+    lines = [f"v3-M3 annealing phase: {an['steps']} more steps at a learning rate of "
+             f"{pairs[0][1]['meta']['config']['train']['lr']:g} (before: {an['lr_before']:g}); strict episode accuracy "
+             f"of the final evaluation (the same episodes) before -> after; criterion {crit}", ""]
+    for b, a, cb, ca in pairs:
+        nb, na = sum(v < crit for v in cb.values()), sum(v < crit for v in ca.values())
+        lines.append(f"seed {b['seed']}: {b['dir'].name} (step {b['final']['step']}) -> {a['dir'].name} (step "
+                     f"{a['final']['step']}); cells below: {nb} -> {na} of {len(cb)}; lowest cell {min(cb.values()):.3f} "
+                     f"-> {min(ca.values()):.3f}; learned {b['final']['learned']['pass']} -> "
+                     f"{a['final']['learned']['pass']}")
+        lines.append("  cells below per split: " + "; ".join(
+            f"{s} {sum(v < crit for k, v in cb.items() if k[0] == s)} -> {sum(v < crit for k, v in ca.items() if k[0] == s)}"
+            for s in splits))
+    lines += ["", "== cells below the criterion before or after"]
+    rows = []
+    for b, a, cb, ca in pairs:
+        for k in sorted(cb):
+            if cb[k] < crit or ca.get(k, 1.0) < crit:
+                rows.append([str(b["seed"]), k[0], k[1], f"L{k[2]}", k[3], f"{cb[k]:.3f}", f"{ca[k]:.3f}",
+                             f"{ca[k] - cb[k]:+.3f}"])
+    lines.append(table(["seed", "split", "rule", "L", "which", "before", "after", "change"], rows) if rows else "none")
+    text = "\n".join(lines)
+    (out / "v3_m3_anneal_report.txt").write_text(text + "\n")
+    return text
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--check", default=None, help="run directory of scripts/v3_m3_check.py")
@@ -587,6 +741,8 @@ def main():
                                                                "setting included")
     ap.add_argument("--grad-paths", default=None, help="run directory of scripts/v3_m3_grad_paths.py")
     ap.add_argument("--runs", nargs="*", default=[], help="run directories of scripts/v3_m3_train.py")
+    ap.add_argument("--anneal", nargs="*", default=[], help="annealing runs (scripts/v3_m3_train.py --anneal-from) "
+                                                             "of the runs given by --runs, paired by seed")
     ap.add_argument("--window", type=int, default=100, help="running mean of the training curves")
     ap.add_argument("--out", default=None, help="default: <first run>/figures")
     args = ap.parse_args()
@@ -612,6 +768,15 @@ def main():
             plot_final(done, out)
             print(report(done, out))
             print(f"wrote {out / 'v3_m3_final.png'}, {out / 'v3_m3_report.txt'}")
+        if args.anneal:
+            annealed = [load_run(r) for r in args.anneal]
+            if not anneal_pairs(runs, annealed):
+                ap.error("--anneal: no seed with a final evaluation both in --runs and in --anneal")
+            plot_anneal(runs, annealed, out)
+            print(anneal_report(runs, annealed, out))
+            print(f"wrote {out / 'v3_m3_anneal.png'}, {out / 'v3_m3_anneal_report.txt'}")
+    elif args.anneal:
+        ap.error("--anneal needs --runs (the runs it continues)")
 
 
 if __name__ == "__main__":

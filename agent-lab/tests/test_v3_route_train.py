@@ -198,6 +198,46 @@ def test_resumed_run_repeats_the_uninterrupted_one(tmp_path, forcing):
     assert kept["step"] == 4 and {"params", "optimizer", "numpy_rng", "torch_rng", "curriculum"} <= set(kept)
 
 
+def test_second_phase_continues_a_finished_run(tmp_path):
+    """train(start=, end_step=), the annealing phase: a new run that continues a finished one from its latest.pt.
+    With the source's learning rate it repeats the uninterrupted longer run exactly; with a lower one it takes that
+    rate, keeps the source's history and differs from then on. It stops at end_step whatever the stop rule says."""
+    raw = small_raw()
+    c6 = load_route_train_config(raw)
+    raw4 = copy.deepcopy(raw)
+    raw4["curriculum"]["max_steps"] = 4
+    c4 = load_route_train_config(raw4)
+    raw_low = copy.deepcopy(raw4)
+    raw_low["train"]["lr"] = raw4["train"]["lr"] * 0.1
+    c_low = load_route_train_config(raw_low)
+    quiet = lambda s: None
+
+    def run(c, run_dir, **kw):
+        model, pfc = setup(c)
+        res = train(model, pfc, c, 0, run_dir, log=quiet, **kw)
+        return res, {n: p.detach().clone() for n, p in trainable(model, pfc)}
+
+    res_a, params_a = run(c6, tmp_path / "a")
+    res_b, _ = run(c4, tmp_path / "b")
+    assert res_b["step"] == 4 and res_b["stop"] == "max_steps"
+    start = tmp_path / "b" / "checkpoints" / "latest.pt"
+    res_c, params_c = run(c4, tmp_path / "c", start=start, end_step=6)       # c4's own stop rule says stop at 4
+    res_d, params_d = run(c_low, tmp_path / "d", start=start, end_step=6)
+    assert res_c["step"] == res_d["step"] == 6 and res_c["stop"] == res_d["stop"] == "end_step"
+    for n in params_a:
+        assert torch.equal(params_a[n], params_c[n]), n
+    assert any(not torch.equal(params_a[n], params_d[n]) for n in params_a)
+    hist = lambda d: json.loads((tmp_path / d / "history.json").read_text())
+    ha, hb, hc, hd = hist("a"), hist("b"), hist("c"), hist("d")
+    assert hc["total"] == ha["total"] and hc["step"] == hd["step"] == list(range(6))
+    assert hd["total"][:5] == ha["total"][:5] and hd["total"][5] != ha["total"][5]     # step 4 is the first changed
+    assert hb["total"] == ha["total"][:4]
+    lr = lambda d: torch.load(tmp_path / d / "checkpoints" / "final.pt", weights_only=False)["optimizer"]["param_groups"][0]["lr"]
+    assert lr("c") == c4.train.lr and lr("d") == pytest.approx(0.1 * c4.train.lr)
+    evals = lambda d: [e["step"] for e in json.loads((tmp_path / d / "evals.json").read_text())]
+    assert evals("c") == evals("d") == [0, 3, 6]
+
+
 def test_train_rejects_lengths_that_differ_from_the_stop_rule(tmp_path):
     raw = small_raw()
     raw["curriculum"]["levels"] = [[2, 3, 4]]

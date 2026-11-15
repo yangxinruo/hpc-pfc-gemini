@@ -30,6 +30,11 @@ The stop rule is tasks.curriculum with a single level (every training length fro
 (rule, L) of the training lengths at or above `criterion` on the split `curriculum_split`, `patience` evaluations in
 a row; then `consolidate_steps` more steps; `max_steps` at the latest; fail_check stops a run that is stuck.
 
+Annealing phase (user 2026-11-15, after the first two seeds missed the 0.98 criterion by a few cells): a second run
+continues a finished one from its last checkpoint for a fixed number of steps with a lower learning rate (train()'s
+`start` and `end_step`; scripts/v3_m3_train.py --anneal-from), everything else unchanged, and is evaluated by the same
+final evaluation (the same episodes: FINAL_KEY does not depend on the step). Both results are reported.
+
 Random streams (all from the run's seed): training batches make_rng(seed, TRAIN_KEY); evaluation episodes
 make_rng(seed, EVAL_KEY, step); the final evaluation make_rng(seed, FINAL_KEY). PFC's noise during an evaluation
 comes from a forked torch generator, so evaluating does not change the training run, and a run resumed from
@@ -535,10 +540,18 @@ def _nanmean(values) -> float:
     return float(a.mean()) if len(a) else float("nan")
 
 
-def train(model, pfc, c: RouteTrainConfig, seed: int, run_dir: Path, resume: bool = False, log=print) -> dict:
+def train(model, pfc, c: RouteTrainConfig, seed: int, run_dir: Path, resume: bool = False, log=print,
+          start: Path | None = None, end_step: int | None = None) -> dict:
     """Train until the stop rule says so (tasks.curriculum.done). Writes run_dir/checkpoints/latest.pt every
     run.checkpoint_every steps, a kept step<N>.pt every run.keep_every steps, final.pt at the end, and history.json /
-    evals.json next to the checkpoints. resume: continue from latest.pt. Returns {"step", "stop", "curriculum"}."""
+    evals.json next to the checkpoints. resume: continue from latest.pt. Returns {"step", "stop", "curriculum"}.
+
+    A second phase on top of a finished run (the learning-rate annealing of v3-M3):
+    start:    another run's checkpoints/latest.pt. A new run continues from it: parameters, optimizer state, random
+              streams, step count, stop-rule state, history and evaluations; only the learning rate becomes tp.lr.
+              With the source run's own lr the continuation is that run's (as a resume). Ignored on resume.
+    end_step: stop at this step (stop = "end_step") whatever the stop rule says; the stop rule is still updated and
+              logged at every evaluation."""
     tp, cp, ep, rp = c.train, c.curriculum, c.eval, c.run
     if tuple(sorted(cp.lengths(cp.last))) != tuple(sorted(tp.lengths)):
         raise ValueError(f"the curriculum's lengths {cp.lengths(cp.last)} are not the training lengths {tp.lengths}")
@@ -547,15 +560,22 @@ def train(model, pfc, c: RouteTrainConfig, seed: int, run_dir: Path, resume: boo
     opt = make_optimizer(model, pfc, tp)
     rng = make_rng(seed, TRAIN_KEY)
     cstate, history, evals, step = CurriculumState(), new_history(), [], 0
-    if resume:
-        ck = load_params(ck_dir / "latest.pt", model, pfc, opt)
+    if resume or start is not None:
+        ck = load_params(ck_dir / "latest.pt" if resume else Path(start), model, pfc, opt)
         rng.bit_generator.state = ck["numpy_rng"]
         torch.set_rng_state(ck["torch_rng"])
         cstate = CurriculumState.from_dict(ck["curriculum"])
         history, evals, step = ck["history"], ck["evals"], ck["step"]
         for k in HISTORY_KEYS:
             history.setdefault(k, [float("nan")] * len(history["step"]))
-        log(f"resumed from step {step}")
+        if resume:
+            log(f"resumed from step {step}")
+        else:
+            lr_before = [group["lr"] for group in opt.param_groups]
+            for group in opt.param_groups:
+                group["lr"] = tp.lr
+            log(f"continuing {start} from step {step}: learning rate {lr_before} -> {tp.lr}"
+                f"{'' if end_step is None else f', until step {end_step}'}")
 
     def dump():
         (run_dir / "history.json").write_text(json.dumps(history, default=jsonable))
@@ -583,7 +603,10 @@ def train(model, pfc, c: RouteTrainConfig, seed: int, run_dir: Path, resume: boo
             for fc in chk.get("fail_checks", []):
                 log(f"fail check at step {step}: {fc['rule']} {ep.curriculum_split}-split mean over L {fc['lengths']} "
                     f"{fc['mean']:.3f} ({'below' if fc['failed'] else 'not below'} {fc['below']})")
-        stop = cur.done(cp, cstate, step)
+        if end_step is None:
+            stop = cur.done(cp, cstate, step)
+        else:
+            stop = "end_step" if step >= end_step else None
         if stop is not None:
             break
         mb = draw_batch(model, c.route, tp, rng)
