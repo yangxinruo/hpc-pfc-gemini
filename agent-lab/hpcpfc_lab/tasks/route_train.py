@@ -10,8 +10,8 @@ Not trained: every buffer of the model, and exit 1's P_r, which is the one pretr
 Training: every step draws a fresh mixed batch (tasks.route_mixed: each episode a (rule, L, delay) drawn uniformly;
 training region, training objects with fresh embeddings per episode, A3 with k <= k_max) and takes one optimizer step
 on the loss of tasks.route_rollout (PFC's own choices in the forward pass, the controllers' DAgger labels; the answer
-term reaches the commands and cues through HPC, the imitation terms go through PFC alone; Adam with global
-gradient-norm clipping).
+term reaches the earlier commands and cues through HPC, open loop, the imitation terms go through PFC alone
+(RouteTrainParams.hpc_grad); Adam with global gradient-norm clipping).
 
 Evaluation: PFC's own run, no labels used for the score. A split fixes the region, the object set and A3's range of k:
 
@@ -56,7 +56,7 @@ from hpcpfc_lab.tasks.m2_train import load_params, save_checkpoint, spread
 from hpcpfc_lab.tasks.route import REPLAY_RULES, RULES, TOKEN_DIM, RouteParams, make_route_batch
 from hpcpfc_lab.tasks.route_mixed import RouteMixedBatch, merge_routes, route_combos, sample_route_mixed
 from hpcpfc_lab.tasks.route_oracle import ControllerParams
-from hpcpfc_lab.tasks.route_rollout import SplitGradPFC, loss_masks, losses, rollout, score
+from hpcpfc_lab.tasks.route_rollout import HPC_GRADS, gradient_pfc, loss_masks, losses, rollout, score
 from hpcpfc_lab.tasks.seq import make_rng
 from hpcpfc_lab.tasks.train import trainable
 
@@ -76,9 +76,10 @@ class RouteTrainParams:
     delays are RouteParams.delays, for B0 b0_segments). region, items: names in RouteParams.regions / item_sets.
     lambda_aux: weight of the imitation terms (commands and cues). k_max: A3's k is drawn from [1, min(L, k_max)] in
     training (task spec v2.0: k <= 6); None = [1, L]. lr_warmup: the learning rate rises linearly over the first
-    lr_warmup steps (0: none). imitation_through_hpc: False (v3-M3): the imitation terms reach the parameters through
-    PFC alone and only the answer term goes back through HPC (tasks.route_rollout.SplitGradPFC); True: every term
-    goes back through HPC, as in v1.2's training (the overfit check does not converge with it)."""
+    lr_warmup steps (0: none). hpc_grad: which losses go back through HPC to the earlier commands and cues
+    (tasks.route_rollout.HPC_GRADS): "answer_open" (v3-M3): the answer term, open loop, the imitation terms through
+    PFC alone; "answer_closed": the answer term around the closed loop PFC -> HPC -> PFC (explodes); "all": every
+    term, as v1.2 (the overfit check does not converge); "none": a control."""
 
     rules: tuple = RULES
     lengths: tuple = (2, 3, 4, 6, 8)
@@ -90,7 +91,11 @@ class RouteTrainParams:
     lambda_aux: float = 1.0
     k_max: int | None = 6
     lr_warmup: int = 0
-    imitation_through_hpc: bool = False
+    hpc_grad: str = "answer_open"
+
+    def __post_init__(self):
+        if self.hpc_grad not in HPC_GRADS:
+            raise ValueError(f"unknown hpc_grad {self.hpc_grad!r}; expected one of {HPC_GRADS}")
 
     @classmethod
     def from_dict(cls, d: dict) -> RouteTrainParams:
@@ -269,7 +274,7 @@ def train_step(model, pfc, opt: torch.optim.Optimizer, mb: RouteMixedBatch, tp: 
     agreement with the labels, the gradient norm before clipping and timings."""
     t0 = time.perf_counter()
     opt.zero_grad(set_to_none=True)
-    ro = rollout(model, pfc if tp.imitation_through_hpc else SplitGradPFC(pfc), mb, labels=True, cp=cp)
+    ro = rollout(model, gradient_pfc(pfc, tp.hpc_grad), mb, labels=True, cp=cp, hard=tp.hpc_grad == "none")
     t1 = time.perf_counter()
     loss = losses(ro, mb, tp.lambda_aux, model.cfg.activity_cost)
     sc = score(ro, mb)
@@ -588,6 +593,7 @@ def config_summary(c: RouteTrainConfig) -> str:
     tp, cp, ep = c.train, c.curriculum, c.eval
     return (f"rules {tp.rules}, L {tp.lengths}, delays {c.route.delays} (B0: {c.route.b0_segments} segments), "
             f"k_max {tp.k_max}, batch {tp.batch}, lr {tp.lr}, clip {tp.grad_clip}, lambda_aux {tp.lambda_aux}, "
+            f"hpc_grad {tp.hpc_grad}, rejoin {c.controller.rejoin}, "
             f"sigma {c.model.noise_sigma}, lambda_z {c.model.activity_cost}, N_a {c.model.n_a}; stop rule: "
             f"criterion {cp.criterion} x {cp.patience}, consolidate {cp.consolidate_steps}, max {cp.max_steps}, "
             f"fail check {cp.fail_check}; eval every {ep.every}, n {ep.n}, lengths {ep.lengths}, splits "

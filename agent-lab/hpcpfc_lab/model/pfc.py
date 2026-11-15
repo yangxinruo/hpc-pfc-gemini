@@ -34,7 +34,7 @@ class PFCOut:
     z: torch.Tensor | None = None             # hidden state
     w_logits: torch.Tensor | None = None      # (B, 2) write gate (no write, write); None: PFC does not write
     # Logits with the same values as cmd_logits / cue_logits and another gradient path, for the imitation loss
-    # (tasks.route_rollout.SplitGradPFC: no path through HPC). None: the loss uses cmd_logits / cue_logits
+    # (tasks.route_rollout.SplitGradPFC with answer_path "closed"). None: the loss uses cmd_logits / cue_logits
     imit_cmd_logits: torch.Tensor | None = None
     imit_cue_logits: torch.Tensor | None = None
 

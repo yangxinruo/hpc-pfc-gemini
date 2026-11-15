@@ -1,8 +1,9 @@
 """v3-M3: how large is each loss term's gradient through HPC next to its gradient through PFC alone?
 (hpcpfc_lab.tasks.v3_m3_check.gradient_paths). Measured while a fresh GRU PFC overfits the fixed batch of
-scripts/v3_m3_overfit.py with no gradient through HPC. It is the reason why v3-M3's imitation terms go back through
-PFC alone (train.imitation_through_hpc false): their gradient through HPC grows to 10 - 1000 times the direct one
-within a few hundred steps, the answer term's stays of the order of the direct one.
+scripts/v3_m3_overfit.py with no gradient through HPC. It is the reason for v3-M3's gradient paths (train.hpc_grad =
+"answer_open"): the imitation terms' gradient through HPC grows to 10 - 1000 times the direct one within a few
+hundred steps, so they go back through PFC alone; the answer term's is reported with the closed loop (PFC's later
+commands react, in the derivative, to earlier ones) and with the open loop that training uses.
 
 Run from agent-lab/:
     .venv/bin/python -m scripts.v3_m3_grad_paths --config configs/v3/m3_checks.json --seeds 0 1 2
@@ -51,12 +52,16 @@ def main():
     for s in args.seeds:
         model, _ = build_training_model(c, s)
         results[s] = gradient_paths(model, c, prm, s, args.steps, args.every, log)
-    terms = ("answer", "cmd", "cue")
+    measured = [r for res in results.values() for r in res["rows"] if r["step"] > 0]
     rows = []
-    for k in terms:
-        ratio = [r[f"{k}_hpc"] / r[f"{k}_direct"] for res in results.values() for r in res["rows"] if r["step"] > 0]
-        hpc = [r[f"{k}_hpc"] for res in results.values() for r in res["rows"] if r["step"] > 0]
-        rows.append([k, f"{np.median(hpc):.3g}", f"{np.max(hpc):.3g}", f"{np.median(ratio):.3g}", f"{np.max(ratio):.3g}"])
+    for name, key, base in (("answer, closed loop", "answer_hpc", "answer_direct"),
+                            ("answer, open loop", "answer_open", "answer_direct"),
+                            ("command (imitation)", "cmd_hpc", "cmd_direct"),
+                            ("cue (imitation)", "cue_hpc", "cue_direct")):
+        hpc = [r[key] for r in measured]
+        ratio = [r[key] / r[base] for r in measured]
+        rows.append([name, f"{np.median(hpc):.3g}", f"{np.max(hpc):.3g}", f"{np.median(ratio):.3g}",
+                     f"{np.max(ratio):.3g}"])
     log("gradient through HPC, over the measured steps after step 0 and the seeds "
         f"{args.seeds} (norm on the trained parameters; ratio to the same term's direct gradient):")
     log(table(["term", "median", "max", "median ratio", "max ratio"], rows))

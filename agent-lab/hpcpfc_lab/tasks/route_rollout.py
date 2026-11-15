@@ -23,15 +23,25 @@ Loss of one batch (each episode weighs the same, whatever its length):
                 tasks.route.score are among these steps whenever PFC does what the controller says
     |z|^2(b)    mean over b's steps of the squared norm of z_t
 
-Gradient paths. The executed commands and cues are straight-through one-hots, so a loss at a later step also depends
-on the earlier commands and cues through HPC (where the pointer went, what it read there).
-    * The answer term keeps that path (decisions 2026-11-14; with gradient clipping in tasks.route_train, no
-      backward-only soft gains).
-    * The imitation terms do not take it when PFC is wrapped in SplitGradPFC (v3-M3's training): their labels already
-      say what to do at every step, given where the pointer is, and their gradient through HPC ("change an earlier
-      command so that a later state suits its label") was measured 10 to 1000 times larger than the direct one and
-      kept the overfit check from converging (handoff 2026-11-15_v3-m3-train.md). Without the wrapper every term
-      takes the path through HPC, as in v1.2's tasks.rollout.
+Gradient paths (HPC_GRADS; tasks.route_train.RouteTrainParams.hpc_grad). The executed commands and cues are
+straight-through one-hots, so a loss at a later step also depends on the earlier commands and cues through HPC (where
+the pointer went, what it read there). Which of those paths the backward pass takes:
+
+    "answer_open"    (v3-M3's training) the imitation terms go back through PFC alone; the answer term also goes back
+                     through HPC to every earlier command and cue, open loop: in the derivative an earlier command
+                     changes what PFC reads later, not what PFC does later. This is the gradient v3-M2 measured (its
+                     open mode) and the one the user's decision of 2026-11-14 rests on
+    "answer_closed"  as "answer_open", but the derivative also follows PFC's own reaction: an earlier command changes
+                     what PFC reads, hence its later commands, hence what it reads after that, and so on. The loop
+                     PFC -> HPC -> PFC is multiplied along the whole query and explodes: in training 10 - 26% of the
+                     steps had a gradient norm above 10 and up to 1e14 before clipping (handoff
+                     2026-11-15_v3-m3-train.md)
+    "all"            every term through HPC, closed loop: the plain PFC, as v1.2's tasks.rollout. The imitation terms'
+                     gradient through HPC ("change an earlier command so that a later state suits its label") was
+                     10 to 1000 times the direct one and kept the overfit check from converging
+    "none"           (a control) no term goes back through HPC: the executed commands and cues are plain one-hots
+
+SplitGradPFC gives the two "answer" paths; rollout(hard=True) gives "none". The forward values are the same in all.
 Padding steps (RouteMixedBatch.valid False) count nowhere.
 
 Scoring is the tasks' own (tasks.route.score), per group on the group's own steps: `strict` is the spec's definition,
@@ -114,23 +124,33 @@ class RouteMixedOraclePFC:
         self.go.observe(t, out)
 
 
+HPC_GRADS = ("answer_open", "answer_closed", "all", "none")
+
+
 class SplitGradPFC:
     """A GRU PFC with two gradient paths for the same forward values (module docstring, "Gradient paths").
 
     Two chains of the hidden state run side by side with identical values:
-        full   z_t = GRU(z_{t-1}, readouts)            the readouts keep their gradient (through HPC)
+        full   z_t = GRU(z_{t-1}, readouts)             the readouts keep their gradient (through HPC)
         cut    z'_t = GRU(z'_{t-1}, readouts.detach())  the readouts are constants
-    The executed command and cue and the answer come from the full chain (PFCOut.cmd_logits, cue_logits, y), so the
-    answer loss reaches every earlier command and cue through HPC exactly as without the wrapper. The imitation loss
-    is taken on the cut chain's command and cue logits (PFCOut.imit_cmd_logits, imit_cue_logits): it reaches the
-    parameters through PFC alone. One noise draw per step serves both chains, so the random numbers and every value
-    are those of the plain GRUPFC. The cut chain's state is kept here and starts again whenever a state without z
-    comes in (the first step of a rollout)."""
+    The answer comes from the full chain, so the answer loss goes back through HPC; the imitation loss is taken on
+    the cut chain's command and cue logits, so it reaches the parameters through PFC alone. answer_path says which
+    logits give the executed command and cue (the values are the same):
+        "open"    the cut chain's: the answer loss reaches every earlier command and cue through HPC and stops there
+                  (PFCOut.cmd_logits and cue_logits are the cut chain's, also for the imitation loss)
+        "closed"  the full chain's: the answer loss goes on from each command into the readouts before it, around the
+                  loop PFC -> HPC -> PFC (the imitation loss's logits are PFCOut.imit_cmd_logits, imit_cue_logits)
+    One noise draw per step serves both chains, so the random numbers and every value are those of the plain GRUPFC.
+    The cut chain's state is kept here and starts again whenever a state without z comes in (the first step of a
+    rollout)."""
 
     n_neurons = 0
 
-    def __init__(self, pfc):
+    def __init__(self, pfc, answer_path: str = "open"):
+        if answer_path not in ("open", "closed"):
+            raise ValueError(f"unknown answer_path {answer_path!r}; expected 'open' or 'closed'")
         self.pfc = pfc
+        self.answer_path = answer_path
         self.n_neurons = pfc.n_neurons
         self._z_cut = None
 
@@ -151,8 +171,22 @@ class SplitGradPFC:
             z, z_cut = z + eps, z_cut + eps
         self._z_cut = z_cut
         E_ep = getattr(inp, "E", None)
-        return PFCOut(pfc.W_cmd(z), pfc.item_logits(pfc.U_c, z, E_ep), pfc.answer_logits(z, E_ep), z,
-                      imit_cmd_logits=pfc.W_cmd(z_cut), imit_cue_logits=pfc.item_logits(pfc.U_c, z_cut, E_ep))
+        cmd_cut, cue_cut = pfc.W_cmd(z_cut), pfc.item_logits(pfc.U_c, z_cut, E_ep)
+        y = pfc.answer_logits(z, E_ep)
+        if self.answer_path == "open":
+            return PFCOut(cmd_cut, cue_cut, y, z)
+        return PFCOut(pfc.W_cmd(z), pfc.item_logits(pfc.U_c, z, E_ep), y, z, imit_cmd_logits=cmd_cut,
+                      imit_cue_logits=cue_cut)
+
+
+def gradient_pfc(pfc, hpc_grad: str):
+    """PFC as the rollout of a training step takes it, for a gradient path of HPC_GRADS ("none" also needs
+    rollout(hard=True))."""
+    if hpc_grad not in HPC_GRADS:
+        raise ValueError(f"unknown hpc_grad {hpc_grad!r}; expected one of {HPC_GRADS}")
+    if hpc_grad in ("all", "none"):
+        return pfc
+    return SplitGradPFC(pfc, "open" if hpc_grad == "answer_open" else "closed")
 
 
 @dataclass
@@ -176,12 +210,16 @@ class RouteRollout:
 
 
 def rollout(model, pfc, mb: RouteMixedBatch, labels: bool = True, cp: ControllerParams = ControllerParams(),
-            record_pos: bool = False) -> RouteRollout:
+            record_pos: bool = False, hard: bool = False) -> RouteRollout:
     """Run every step of mb with PFC's own choices; with labels, the controllers label each step (DAgger).
-    record_pos decodes MEC's position after every step (slow; for figures and checks)."""
+    record_pos decodes MEC's position after every step (slow; for figures and checks). hard: the executed commands
+    and cues are one-hots without the straight-through gradient (StepInput.hard), so nothing goes back through HPC."""
+    import dataclasses
+
     dt = model.cfg.torch_dtype
     dev = model.cortex.E.device
     st = model.init_state(mb.start)
+    hard_rows = torch.ones(mb.B, dtype=torch.bool, device=dev) if hard else None
     go = RouteGroupOracles(mb, model, cp) if labels else None
     T, B = mb.T, mb.B
     n_cls = n_answers(mb.n_items)
@@ -196,7 +234,8 @@ def rollout(model, pfc, mb: RouteMixedBatch, labels: bool = True, cp: Controller
             got = go.label(t, st)
             for k in lab:
                 lab[k].append(getattr(got, k))
-        st, out = step(model, pfc, st, mb.step_input(t, dt, dev))
+        inp = mb.step_input(t, dt, dev)
+        st, out = step(model, pfc, st, dataclasses.replace(inp, hard=hard_rows) if hard else inp)
         if observe is not None:
             observe(t, out)
         if go is not None:

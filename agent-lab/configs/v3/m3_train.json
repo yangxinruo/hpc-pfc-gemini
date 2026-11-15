@@ -36,7 +36,7 @@
     "freeze": true
   },
   "train": {
-    "_doc": "RouteTrainParams. Each episode of a batch draws (rule, L, delay) uniformly: 6 rules x 5 lengths x 3 delays (B0: 1, 2, 3 carried segments). Training region, training objects (fresh embeddings per episode), A3 with k <= k_max. Adam, global gradient-norm clipping, full BPTT; the imitation weight lambda_aux stays at 1. sigma and lambda_z are the model's defaults (0.05, 1e-4). imitation_through_hpc false: the answer loss goes back through HPC to the earlier commands and cues (user 2026-11-14), the imitation losses go back through PFC alone; with true (every loss through HPC, as v1.2) the imitation terms' gradient through HPC was 10 to 1000 times the direct one and the overfit check did not converge.",
+    "_doc": "RouteTrainParams. Each episode of a batch draws (rule, L, delay) uniformly: 6 rules x 5 lengths x 3 delays (B0: 1, 2, 3 carried segments). Training region, training objects (fresh embeddings per episode), A3 with k <= k_max. Adam, global gradient-norm clipping, full BPTT; the imitation weight lambda_aux stays at 1. sigma and lambda_z are the model's defaults (0.05, 1e-4). hpc_grad 'answer_open': the answer loss goes back through HPC to every earlier command and cue (user 2026-11-14), open loop (an earlier command changes what PFC reads later, not what PFC does later: the gradient v3-M2 measured); the imitation losses go back through PFC alone. The other values were tried and dropped: 'all' (every loss through HPC, as v1.2: the imitation terms' gradient through HPC is 10 to 1000 times the direct one, the overfit check does not converge), 'answer_closed' (the answer term around the loop PFC -> HPC -> PFC: the first training run had 10 - 26% of its steps with a gradient norm above 10, up to 1e14, and was stopped at step 2400), 'none' (a control).",
     "rules": ["A1", "A2", "A3", "A5", "B0", "B2"],
     "lengths": [2, 3, 4, 6, 8],
     "region": "train",
@@ -47,7 +47,7 @@
     "lambda_aux": 1.0,
     "k_max": 6,
     "lr_warmup": 0,
-    "imitation_through_hpc": false
+    "hpc_grad": "answer_open"
   },
   "curriculum": {
     "_doc": "the stop rule (hpcpfc_lab/tasks/curriculum.py with a single level: every training length from the first step, no curriculum over L). pass = every (rule, L) at or above 'criterion' on the training split (strict episode accuracy), 'patience' evaluations in a row; then 'consolidate_steps' more steps, stopping only once the latest evaluation passes; 'max_steps' at the latest. fail_check: at 20000 steps a rule whose training-split accuracy averaged over L is below 0.5 stops the run ('failed'), to be reported instead of running on.",

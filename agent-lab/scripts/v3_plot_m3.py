@@ -216,13 +216,28 @@ def plot_checks(check_dir: Path | None, overfit_dirs: list, out: Path):
     plt.close(fig)
 
 
-VARIANT_NAME = {("direct", False, False): "final: labels 'direct', imitation through PFC alone",
-                ("strict", False, False): "labels 'strict' (v3-M1's), imitation through PFC alone",
-                ("direct", True, False): "labels 'direct', every loss through HPC (as v1.2)",
-                ("strict", True, False): "first version: labels 'strict', every loss through HPC",
-                ("direct", False, True): "control: labels 'direct', no loss through HPC"}
-VARIANT_COLOR = {("direct", False, False): BLUE, ("strict", False, False): AQUA, ("direct", True, False): ORANGE,
-                 ("strict", True, False): BAD, ("direct", False, True): MUTED}
+VARIANT_NAME = {("direct", "answer_open"): "final: labels 'direct'; answer through HPC, open loop",
+                ("direct", "answer_closed"): "labels 'direct'; answer through HPC, closed loop",
+                ("strict", "answer_open"): "labels 'strict' (v3-M1's); answer through HPC, open loop",
+                ("strict", "answer_closed"): "labels 'strict'; answer through HPC, closed loop",
+                ("direct", "all"): "labels 'direct'; every loss through HPC (as v1.2)",
+                ("strict", "all"): "first version: labels 'strict'; every loss through HPC",
+                ("direct", "none"): "control: labels 'direct'; no loss through HPC"}
+VARIANT_COLOR = {("direct", "answer_open"): BLUE, ("direct", "answer_closed"): VIOLET, ("strict", "answer_open"): AQUA,
+                 ("strict", "answer_closed"): "#7fc8a9", ("direct", "all"): ORANGE, ("strict", "all"): BAD,
+                 ("direct", "none"): MUTED}
+
+
+def variant_key(v: dict | None) -> tuple:
+    """(rejoin, hpc_grad) of an overfit run; runs from before train.hpc_grad existed recorded the two switches it
+    replaced (the answer term then went around the closed loop), or nothing (the settings of that time)."""
+    if v is None:
+        return ("direct", "answer_closed")
+    if "hpc_grad" in v:
+        return (v["rejoin"], v["hpc_grad"])
+    if v.get("no_hpc_path"):
+        return (v["rejoin"], "none")
+    return (v["rejoin"], "all" if v["imitation_through_hpc"] else "answer_closed")
 
 
 def plot_variants(overfit_dirs: list, grad_dir: Path | None, out: Path, window: int = 100):
@@ -233,11 +248,10 @@ def plot_variants(overfit_dirs: list, grad_dir: Path | None, out: Path, window: 
     lines = []
     for d in overfit_dirs:
         o = json.loads((Path(d) / "results.json").read_text())
-        v = o.get("variant", {"rejoin": "direct", "imitation_through_hpc": False, "no_hpc_path": False})
-        key = (v["rejoin"], bool(v["imitation_through_hpc"]), bool(v["no_hpc_path"]))
+        key = variant_key(o.get("variant"))
         acc = o["history"]["episode_acc"]
         ax_v.plot(np.arange(window, len(acc) + 1), running_mean(acc, window), color=VARIANT_COLOR[key],
-                  linewidth=2.0 if key == ("direct", False, False) else 1.4, label=VARIANT_NAME[key])
+                  linewidth=2.2 if key == ("direct", "answer_open") else 1.4, label=VARIANT_NAME[key])
         lines.append(f"{VARIANT_NAME[key].split(':')[0]}: all right from step {o['first_all_right']}, last-100 mean "
                      f"{o['tail_acc']:.2f}")
     ax_v.set_ylim(-0.02, 1.03)
@@ -257,11 +271,17 @@ def plot_variants(overfit_dirs: list, grad_dir: Path | None, out: Path, window: 
                           linestyle=SEED_STYLE[k % 3], marker="o", markersize=3.5)
                 ax_g.plot(steps, [x[f"{term}_direct"] for x in r["rows"]], color=TERM_COLOR[term],
                           linestyle=SEED_STYLE[k % 3], linewidth=0.8, alpha=0.45)
+            if "answer_open" in r["rows"][0]:
+                ax_g.plot(steps, [x["answer_open"] for x in r["rows"]], color=VIOLET, linestyle=SEED_STYLE[k % 3],
+                          marker="s", markersize=3.2)
         ax_g.set_yscale("log")
         ax_g.set_xlabel("optimizer step of an overfit with no gradient through HPC")
         ax_g.set_ylabel("gradient norm on the trained parameters")
-        handles = [Line2D([], [], color=TERM_COLOR[t], marker="o", markersize=3.5, label=f"{TERM_NAME[t]}: through HPC")
+        handles = [Line2D([], [], color=TERM_COLOR[t], marker="o", markersize=3.5,
+                          label=f"{TERM_NAME[t]}: through HPC" + (", closed loop" if t == "answer" else ""))
                    for t in ("answer", "cmd", "cue")]
+        handles.insert(1, Line2D([], [], color=VIOLET, marker="s", markersize=3.2,
+                                 label="answer: through HPC, open loop (training)"))
         handles.append(Line2D([], [], color=INK2, linewidth=0.8, alpha=0.6, label="thin lines: the same term's "
                                                                                  "direct gradient"))
         ax_g.legend(handles=handles, loc="upper left", fontsize=7.4)

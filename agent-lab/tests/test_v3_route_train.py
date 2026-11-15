@@ -56,7 +56,9 @@ def test_training_config_loads():
     assert c.eval.lengths[-1] == 12 and c.exit1["freeze"] and c.exit1["rms"] == 1.0
     assert len(c.curriculum.fail_check) == len(RULES)
     # the two changes the overfit check asked for: the labels after a deviation, the imitation terms' gradient path
-    assert c.controller.rejoin == "direct" and c.controller.align == "jump" and not c.train.imitation_through_hpc
+    assert c.controller.rejoin == "direct" and c.controller.align == "jump" and c.train.hpc_grad == "answer_open"
+    with pytest.raises(ValueError, match="hpc_grad"):
+        load_route_train_config({**c.raw, "train": {**c.raw["train"], "hpc_grad": "everything"}})
 
 
 def test_setup_exit1_loads_rescales_and_freezes(cfg, tmp_path, monkeypatch):
@@ -212,8 +214,11 @@ def test_overfit_runs(cfg):
     res = overfit(model, cfg, prm, 0, log=lambda s: None)
     assert res["n"] == len(cfg.train.rules) and len(res["history"]["total"]) == 3
     assert res["history"]["total"][-1] < res["history"]["total"][0]
-    control = overfit(model, cfg, prm, 0, log=lambda s: None, no_hpc_path=True)
-    assert control["history"]["total"][0] == res["history"]["total"][0]      # the same forward values
+    import dataclasses
+    for mode in ("none", "all", "answer_closed"):       # the variants: the same forward values at the first step
+        other = dataclasses.replace(cfg, train=dataclasses.replace(cfg.train, hpc_grad=mode))
+        control = overfit(model, other, prm, 0, log=lambda s: None)
+        assert control["history"]["total"][0] == res["history"]["total"][0], mode
 
 
 def test_gradient_paths_measures_both_parts(cfg):
@@ -222,5 +227,7 @@ def test_gradient_paths_measures_both_parts(cfg):
     res = gradient_paths(model, cfg, prm, 0, steps=2, every=2, log=lambda s: None)
     assert [r["step"] for r in res["rows"]] == [0, 2]
     for r in res["rows"]:
+        assert set(r) == {"step", "answer_open", "answer_direct", "answer_hpc", "cmd_direct", "cmd_hpc", "cue_direct",
+                          "cue_hpc"}
         assert all(np.isfinite(r[k]) and r[k] >= 0 for k in r if k != "step")
         assert r["cmd_direct"] > 0 and r["answer_direct"] > 0

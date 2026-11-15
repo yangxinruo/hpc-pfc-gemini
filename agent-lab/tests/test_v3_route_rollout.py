@@ -291,59 +291,77 @@ def test_missed_jump_onto_the_next_landmark(model, mixed, cp):
     assert sc["episode_correct"][others].all()
 
 
-# ---- the two gradient paths (SplitGradPFC) --------------------------------------------------------------------------
+# ---- the gradient paths (HPC_GRADS, SplitGradPFC) -------------------------------------------------------------------
+
+from hpcpfc_lab.tasks.route_rollout import HPC_GRADS, gradient_pfc  # noqa: E402
+
 
 def _flat_grad(value, params):
     g = torch.autograd.grad(value, params, allow_unused=True, retain_graph=True)
     return torch.cat([torch.zeros_like(p).ravel() if x is None else x.ravel() for p, x in zip(params, g)])
 
 
-def test_split_gradient_paths(model, mixed):
-    """With the wrapper every value is the plain GRU PFC's; the gradient of the loss is the answer term's through
-    the full graph (HPC included) plus the imitation terms' with nothing flowing through HPC."""
-    import dataclasses
+def _run(model, mixed, pfc, hpc_grad):
+    with torch.random.fork_rng(devices=[]):
+        torch.manual_seed(11)
+        ro = rollout(model, gradient_pfc(pfc, hpc_grad), mixed, labels=True, hard=hpc_grad == "none")
+    return ro, losses(ro, mixed, 1.0, 1e-4)
+
+
+def test_every_gradient_path_has_the_same_forward_values(model, mixed):
     pfc = make_route_pfc(model, 2)
+    runs = {k: _run(model, mixed, pfc, k) for k in HPC_GRADS}
+    ro0, ls0 = runs["all"]
+    for k, (ro, ls) in runs.items():
+        for name in ("cmd", "cue", "pred", "lab_cmd", "lab_answer"):
+            assert np.array_equal(getattr(ro, name), getattr(ro0, name)), (k, name)
+        assert torch.equal(ro.y, ro0.y) and torch.equal(ro.cmd_logits, ro0.cmd_logits), k
+        assert torch.equal(ro.cue_logits, ro0.cue_logits) and torch.equal(ro.z, ro0.z), k
+        for name in ("answer", "cmd", "cue", "activity", "total"):
+            assert float(ls[name].detach()) == float(ls0[name].detach()), (k, name)
+    with pytest.raises(ValueError, match="hpc_grad"):
+        gradient_pfc(pfc, "sideways")
+    with pytest.raises(ValueError, match="answer_path"):
+        SplitGradPFC(pfc, "ajar")
+
+
+def test_gradient_paths_decompose(model, mixed):
+    """The imitation terms of both "answer" paths are the ones with nothing flowing through HPC; the answer term of
+    "answer_closed" is the plain PFC's (every path through HPC); "answer_open" keeps a part of it that is neither
+    that nor the direct one, and still reaches the command head, which the answer can only through HPC."""
+    pfc = make_route_pfc(model, 2)
+    opt = torch.optim.Adam(pfc.parameters(), lr=1e-3)
+    for _ in range(25):                 # a few steps away from the initialization, where the path through HPC is tiny
+        opt.zero_grad()
+        _run(model, mixed, pfc, "none")[1]["total"].backward()
+        opt.step()
     params = list(pfc.parameters())
-
-    def run(p, hard=False):
-        mb = mixed
-        if hard:        # executed commands and cues without the straight-through gradient
-            mb = dataclasses.replace(mixed, _cache={})
-            orig, rows = mixed.step_input, torch.ones(mixed.B, dtype=torch.bool)
-            mb.step_input = lambda t, dt=torch.float64, dev=None: dataclasses.replace(orig(t, dt, dev), hard=rows)
-        with torch.random.fork_rng(devices=[]):
-            torch.manual_seed(11)
-            ro = rollout(model, p, mb, labels=True)
-        return ro, losses(ro, mixed, 1.0, 1e-4)
-
-    ro_split, ls_split = run(SplitGradPFC(pfc))
-    ro_plain, ls_plain = run(pfc)
-    _, ls_hard = run(pfc, hard=True)
-    for k in ("cmd", "cue", "pred", "lab_cmd", "lab_answer"):
-        assert np.array_equal(getattr(ro_split, k), getattr(ro_plain, k)), k
-    assert torch.equal(ro_split.y, ro_plain.y) and torch.equal(ro_split.cmd_logits, ro_plain.cmd_logits)
-    assert torch.equal(ro_split.cue_logits, ro_plain.cue_logits) and torch.equal(ro_split.z, ro_plain.z)
-    for k in ("answer", "cmd", "cue", "activity", "total"):
-        assert float(ls_split[k].detach()) == float(ls_plain[k].detach()) == float(ls_hard[k].detach()), k
-    g_split = _flat_grad(ls_split["total"], params)
-    g_answer = _flat_grad(ls_plain["answer"] + 1e-4 * ls_plain["activity"], params)
-    g_imit = _flat_grad(ls_hard["cmd"] + ls_hard["cue"], params)
-    assert torch.allclose(g_split, g_answer + g_imit, rtol=1e-9, atol=1e-12)
-    # the plain PFC sends the imitation terms through HPC too: a different gradient
-    g_plain = _flat_grad(ls_plain["total"], params)
-    assert not torch.allclose(g_plain, g_split, rtol=1e-6, atol=1e-9)
-    # the answer term still reaches the command head, which it can only through HPC
+    ls = {k: _run(model, mixed, pfc, k)[1] for k in HPC_GRADS}
+    g = {k: {t: _flat_grad(ls[k][t], params) for t in ("answer", "cmd", "cue")} for k in HPC_GRADS}
+    close = lambda a, b: torch.allclose(a, b, rtol=1e-8, atol=1e-11)
+    for k in ("answer_open", "answer_closed"):
+        assert close(g[k]["cmd"], g["none"]["cmd"]) and close(g[k]["cue"], g["none"]["cue"]), k
+    assert close(g["answer_closed"]["answer"], g["all"]["answer"])
+    assert not close(g["all"]["cmd"], g["none"]["cmd"])                 # the plain PFC: imitation through HPC too
+    assert not close(g["answer_open"]["answer"], g["none"]["answer"])   # the open loop still goes through HPC
+    assert not close(g["answer_open"]["answer"], g["all"]["answer"])    # and leaves out PFC's reaction
+    # the whole training gradient of "answer_open" is its three terms; the answer term reaches the command head
+    total = _flat_grad(ls["answer_open"]["total"], params)
+    act = _flat_grad(ls["answer_open"]["activity"], params)
+    assert close(total, sum(g["answer_open"].values()) + 1e-4 * act)
     w_cmd = [i for i, (n, _) in enumerate(pfc.named_parameters()) if n == "W_cmd.weight"][0]
-    g = torch.autograd.grad(ls_split["answer"], params, allow_unused=True)[w_cmd]
-    assert g is not None and g.abs().sum() > 0
+    for k, reaches in (("answer_open", True), ("answer_closed", True), ("all", True), ("none", False)):
+        gk = torch.autograd.grad(ls[k]["answer"], params, allow_unused=True, retain_graph=True)[w_cmd]
+        assert (gk is not None and bool(gk.abs().sum() > 0)) == reaches, k
 
 
 def test_split_wrapper_restarts_its_chain_with_each_rollout(model, mixed):
     pfc = make_route_pfc(model, 2)
-    wrapped = SplitGradPFC(pfc)
-    outs = []
-    for _ in range(2):
-        with torch.random.fork_rng(devices=[]), torch.no_grad():
-            torch.manual_seed(5)
-            outs.append(rollout(model, wrapped, mixed, labels=False))
-    assert torch.equal(outs[0].cmd_logits, outs[1].cmd_logits) and torch.equal(outs[0].y, outs[1].y)
+    for path in ("open", "closed"):
+        wrapped = SplitGradPFC(pfc, path)
+        outs = []
+        for _ in range(2):
+            with torch.random.fork_rng(devices=[]), torch.no_grad():
+                torch.manual_seed(5)
+                outs.append(rollout(model, wrapped, mixed, labels=False))
+        assert torch.equal(outs[0].cmd_logits, outs[1].cmd_logits) and torch.equal(outs[0].y, outs[1].y)
