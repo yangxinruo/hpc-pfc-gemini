@@ -243,7 +243,7 @@ def variant_key(v: dict | None) -> tuple:
 def plot_variants(overfit_dirs: list, grad_dir: Path | None, out: Path, window: int = 100):
     """The overfit under the variants that were tried (one seed each), and each loss term's gradient through HPC
     next to its direct gradient."""
-    fig, (ax_v, ax_g) = plt.subplots(1, 2, figsize=(14.5, 5.6))
+    fig, (ax_v, ax_g) = plt.subplots(1, 2, figsize=(15.5, 5.8))
     ax_v.set_title("Overfit of the fixed batch under the variants (seed 0)", pad=10)
     lines = []
     for d in overfit_dirs:
@@ -252,14 +252,14 @@ def plot_variants(overfit_dirs: list, grad_dir: Path | None, out: Path, window: 
         acc = o["history"]["episode_acc"]
         ax_v.plot(np.arange(window, len(acc) + 1), running_mean(acc, window), color=VARIANT_COLOR[key],
                   linewidth=2.2 if key == ("direct", "answer_open") else 1.4, label=VARIANT_NAME[key])
-        lines.append(f"{VARIANT_NAME[key].split(':')[0]}: all right from step {o['first_all_right']}, last-100 mean "
-                     f"{o['tail_acc']:.2f}")
+        when = f"all right from step {o['first_all_right']}" if o["first_all_right"] else "never all right"
+        lines.append(f"[{VARIANT_NAME[key]}] {when}, last-100 mean {o['tail_acc']:.2f}")
     ax_v.set_ylim(-0.02, 1.03)
     ax_v.set_xlabel(f"optimizer step (running mean over {window})")
     ax_v.set_ylabel("episodes right (strict)")
-    ax_v.legend(loc="center right", fontsize=7.4)
+    ax_v.legend(loc="upper left", bbox_to_anchor=(0.0, -0.13), fontsize=7.6, ncol=2, columnspacing=1.2)
     note(ax_v, "24 episodes (6 rules x 4, L = 3), the same at every step. Expected of a working pipeline: every "
-               "episode right. " + "; ".join(lines) + ".", y=-0.16, width=100)
+               "episode right. " + "; ".join(lines) + ".", y=-0.36, width=118)
 
     ax_g.set_title("Gradient of each loss term through HPC, against its direct gradient", pad=10)
     if grad_dir is not None:
@@ -284,16 +284,20 @@ def plot_variants(overfit_dirs: list, grad_dir: Path | None, out: Path, window: 
                                  label="answer: through HPC, open loop (training)"))
         handles.append(Line2D([], [], color=INK2, linewidth=0.8, alpha=0.6, label="thin lines: the same term's "
                                                                                  "direct gradient"))
-        ax_g.legend(handles=handles, loc="upper left", fontsize=7.4)
+        ax_g.legend(handles=handles, loc="upper left", bbox_to_anchor=(0.0, -0.13), fontsize=7.6, ncol=2,
+                    columnspacing=1.2)
         rows = [x for r in res["results"].values() for x in r["rows"] if x["step"] > 0]
         med = lambda t: np.median([x[f"{t}_hpc"] / x[f"{t}_direct"] for x in rows])
         mx = lambda t: np.max([x[f"{t}_hpc"] for x in rows])
+        has_open = "answer_open" in rows[0]
+        opened = (f"; open loop (what training uses): up to {np.max([x['answer_open'] for x in rows]):.1f}, median "
+                  f"{np.median([x['answer_open'] / x['answer_direct'] for x in rows]):.1f} times") if has_open else ""
         note(ax_g, "Same batch and noise, executed commands and cues with and without their straight-through "
                    "gradient; \"through HPC\" = the difference. Measured after step 0, "
-                   f"{len(res['results'])} seeds: imitation terms through HPC up to {mx('cmd'):.0f} (command) and "
-                   f"{mx('cue'):.0f} (cue), median {med('cmd'):.0f} and {med('cue'):.0f} times their direct gradient; "
-                   f"the answer term through HPC up to {mx('answer'):.1f}, median {med('answer'):.1f} times its direct "
-                   "gradient. Training clips the total at 1.", y=-0.16, width=100)
+                   f"{len(res['results'])} seeds. Imitation terms through HPC: up to {mx('cmd'):.0f} (command) and "
+                   f"{mx('cue'):.0f} (cue), median {med('cmd'):.0f} and {med('cue'):.0f} times their direct gradient. "
+                   f"Answer term through HPC, closed loop: up to {mx('answer'):.1f}, median {med('answer'):.1f} times "
+                   f"its direct gradient{opened}. Training clips the total at 1.", y=-0.36, width=118)
     fig.tight_layout()
     fig.savefig(out / "v3_m3_overfit_variants.png", dpi=150, bbox_inches="tight")
     plt.close(fig)
