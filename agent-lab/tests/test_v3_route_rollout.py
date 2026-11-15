@@ -400,3 +400,60 @@ def test_split_wrapper_restarts_its_chain_with_each_rollout(model, mixed):
                 torch.manual_seed(5)
                 outs.append(rollout(model, wrapped, mixed, labels=False))
         assert torch.equal(outs[0].cmd_logits, outs[1].cmd_logits) and torch.equal(outs[0].y, outs[1].y)
+
+
+# ---- teacher forcing ------------------------------------------------------------------------------------------------
+
+def test_forced_episodes_run_along_the_controllers_track(model, mixed):
+    pfc = make_route_pfc(model, 4)
+    half = np.arange(mixed.B) % 2 == 0
+
+    def run(force):
+        with torch.random.fork_rng(devices=[]), torch.no_grad():
+            torch.manual_seed(9)
+            return rollout(model, pfc, mixed, labels=True, cp=DIRECT, force=force)
+
+    plain, forced = run(None), run(half)
+    assert plain.force is None and np.array_equal(forced.force, half)
+    act = mixed.act & mixed.valid
+    rows = act & half[None, :]
+    assert (forced.cmd == forced.lab_cmd)[rows].all()                                   # the labels were executed
+    assert (forced.cue == forced.lab_cue)[rows & forced.lab_cue_used].all()
+    for orc, sl in zip(forced.oracles.oracles, mixed.slices):                          # so the controllers stay on track
+        f = half[sl]
+        assert orc.n_off[f].sum() == 0 and orc.n_home[f].sum() == 0 and orc.n_missed[f].sum() == 0
+    sc = score(forced, mixed)
+    for g, sl in zip(mixed.groups, mixed.slices):                                       # every landmark is reached
+        if g.rule in REPLAY_RULES:
+            assert (sc["n_given"][sl][half[sl]] == g.L + 2).all()
+    # the other episodes are PFC's own run, exactly as without forcing
+    own = ~half
+    for k in ("cmd", "cue", "pred", "lab_cmd", "lab_answer"):
+        assert np.array_equal(getattr(forced, k)[:, own], getattr(plain, k)[:, own]), k
+    # PFC's own choice is still what the agreement and the loss look at: a random PFC does not agree on forced rows
+    assert sc["cmd_agree"] < 0.9 and sc["own_episode_acc"] is not None
+    with pytest.raises(ValueError, match="needs the labels"):
+        rollout(model, pfc, mixed, labels=False, force=half)
+
+
+def test_forced_episodes_send_no_gradient_through_hpc(model, mixed):
+    """The executed command of a forced episode is a constant, so the answer term reaches the command head through
+    HPC only from the episodes PFC drives itself; the imitation terms are taken on PFC's own logits everywhere."""
+    pfc = make_route_pfc(model, 4)
+    w_cmd = [i for i, (n, _) in enumerate(pfc.named_parameters()) if n == "W_cmd.weight"][0]
+    params = list(pfc.parameters())
+
+    def grads(force):
+        with torch.random.fork_rng(devices=[]):
+            torch.manual_seed(9)
+            ro = rollout(model, gradient_pfc(pfc, "answer_open"), mixed, labels=True, cp=DIRECT, force=force)
+        ls = losses(ro, mixed, 1.0, 1e-4)
+        ans = torch.autograd.grad(ls["answer"], params, allow_unused=True, retain_graph=True)[w_cmd]
+        cmd = torch.autograd.grad(ls["cmd"], params, allow_unused=True, retain_graph=True)[w_cmd]
+        return ans, cmd
+
+    ans_all, cmd_all = grads(np.ones(mixed.B, dtype=bool))
+    assert ans_all is None or float(ans_all.abs().sum()) == 0.0
+    assert cmd_all is not None and float(cmd_all.abs().sum()) > 0
+    ans_none, _ = grads(None)
+    assert ans_none is not None and float(ans_none.abs().sum()) > 0

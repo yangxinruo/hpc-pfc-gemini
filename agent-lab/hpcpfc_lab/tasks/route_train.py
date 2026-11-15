@@ -65,7 +65,7 @@ EVAL_KEY = 41
 FINAL_KEY = 42
 
 HISTORY_KEYS = ("step", "total", "answer", "cmd", "cue", "activity", "episode_acc", "lenient_acc", "cmd_agree",
-                "cue_agree", "answer_agree", "grad_norm", "sec", "T", "n_groups")
+                "cue_agree", "answer_agree", "grad_norm", "sec", "T", "n_groups", "force_frac", "own_episode_acc")
 
 
 # ---- parameters -----------------------------------------------------------------------------------------------------
@@ -79,7 +79,10 @@ class RouteTrainParams:
     lr_warmup steps (0: none). hpc_grad: which losses go back through HPC to the earlier commands and cues
     (tasks.route_rollout.HPC_GRADS): "answer_open" (v3-M3): the answer term, open loop, the imitation terms through
     PFC alone; "answer_closed": the answer term around the closed loop PFC -> HPC -> PFC (explodes); "all": every
-    term, as v1.2 (the overfit check does not converge); "none": a control."""
+    term, as v1.2 (the overfit check does not converge); "none": a control.
+    force_start, force_steps: teacher forcing (tasks.route_rollout "Teacher forcing"): at step s each episode of the
+    batch executes the controller's labels with probability force_start * max(0, 1 - s / force_steps), drawn from
+    the training batch's random stream after the batch; force_steps 0: never (every episode is PFC's own run)."""
 
     rules: tuple = RULES
     lengths: tuple = (2, 3, 4, 6, 8)
@@ -92,10 +95,20 @@ class RouteTrainParams:
     k_max: int | None = 6
     lr_warmup: int = 0
     hpc_grad: str = "answer_open"
+    force_start: float = 1.0
+    force_steps: int = 0
 
     def __post_init__(self):
         if self.hpc_grad not in HPC_GRADS:
             raise ValueError(f"unknown hpc_grad {self.hpc_grad!r}; expected one of {HPC_GRADS}")
+        if not 0.0 <= self.force_start <= 1.0 or self.force_steps < 0:
+            raise ValueError("need 0 <= force_start <= 1 and force_steps >= 0")
+
+    def force_prob(self, step: int) -> float:
+        """Probability that an episode of the batch of `step` executes the controller's labels."""
+        if self.force_steps <= 0:
+            return 0.0
+        return float(self.force_start * max(0.0, 1.0 - step / self.force_steps))
 
     @classmethod
     def from_dict(cls, d: dict) -> RouteTrainParams:
@@ -269,12 +282,15 @@ def draw_batch(model, rp: RouteParams, tp: RouteTrainParams, rng: np.random.Gene
 
 
 def train_step(model, pfc, opt: torch.optim.Optimizer, mb: RouteMixedBatch, tp: RouteTrainParams,
-               cp: ControllerParams = ControllerParams()) -> dict:
+               cp: ControllerParams = ControllerParams(), force: np.ndarray | None = None) -> dict:
     """One optimizer step on mb. Returns the loss terms, the batch's strict and lenient episode accuracy, the
-    agreement with the labels, the gradient norm before clipping and timings."""
+    agreement of PFC's own choices with the labels, the gradient norm before clipping and timings.
+    force: (B,) bool, the episodes that execute the controller's labels (teacher forcing); the result then also has
+    force_frac and own_episode_acc (the strict accuracy of the episodes PFC drove itself)."""
     t0 = time.perf_counter()
     opt.zero_grad(set_to_none=True)
-    ro = rollout(model, gradient_pfc(pfc, tp.hpc_grad), mb, labels=True, cp=cp, hard=tp.hpc_grad == "none")
+    ro = rollout(model, gradient_pfc(pfc, tp.hpc_grad), mb, labels=True, cp=cp, hard=tp.hpc_grad == "none",
+                 force=force)
     t1 = time.perf_counter()
     loss = losses(ro, mb, tp.lambda_aux, model.cfg.activity_cost)
     sc = score(ro, mb)
@@ -289,7 +305,8 @@ def train_step(model, pfc, opt: torch.optim.Optimizer, mb: RouteMixedBatch, tp: 
     return {**{k: float(v.detach()) for k, v in loss.items()}, "episode_acc": sc["episode_acc"],
             "lenient_acc": sc["lenient_acc"], "cmd_agree": sc["cmd_agree"], "cue_agree": sc["cue_agree"],
             "answer_agree": sc["answer_agree"], "grad_norm": float(gnorm), "t_forward": t1 - t0,
-            "t_backward": t2 - t1}
+            "t_backward": t2 - t1, "force_frac": 0.0 if force is None else float(np.mean(force)),
+            "own_episode_acc": sc.get("own_episode_acc", sc["episode_acc"])}
 
 
 # ---- evaluation -----------------------------------------------------------------------------------------------------
@@ -510,6 +527,14 @@ def new_history() -> dict:
     return {k: [] for k in HISTORY_KEYS}
 
 
+def _nanmean(values) -> float:
+    """Mean of the values that are not NaN; NaN if there is none (a window in which every episode was forced has no
+    accuracy of PFC's own episodes)."""
+    a = np.asarray(values, dtype=float)
+    a = a[~np.isnan(a)]
+    return float(a.mean()) if len(a) else float("nan")
+
+
 def train(model, pfc, c: RouteTrainConfig, seed: int, run_dir: Path, resume: bool = False, log=print) -> dict:
     """Train until the stop rule says so (tasks.curriculum.done). Writes run_dir/checkpoints/latest.pt every
     run.checkpoint_every steps, a kept step<N>.pt every run.keep_every steps, final.pt at the end, and history.json /
@@ -528,6 +553,8 @@ def train(model, pfc, c: RouteTrainConfig, seed: int, run_dir: Path, resume: boo
         torch.set_rng_state(ck["torch_rng"])
         cstate = CurriculumState.from_dict(ck["curriculum"])
         history, evals, step = ck["history"], ck["evals"], ck["step"]
+        for k in HISTORY_KEYS:
+            history.setdefault(k, [float("nan")] * len(history["step"]))
         log(f"resumed from step {step}")
 
     def dump():
@@ -564,7 +591,9 @@ def train(model, pfc, c: RouteTrainConfig, seed: int, run_dir: Path, resume: boo
         if tp.lr_warmup > 0:
             for group in opt.param_groups:
                 group["lr"] = tp.lr * min(1.0, (step + 1) / tp.lr_warmup)
-        r = train_step(model, pfc, opt, mb, tp, c.controller)
+        p_force = tp.force_prob(step)       # drawn only while it is on: without it the random stream is unchanged
+        force = rng.random(mb.B) < p_force if p_force > 0 else None
+        r = train_step(model, pfc, opt, mb, tp, c.controller, force)
         rec = {**r, "step": step, "sec": time.perf_counter() - t0, "T": mb.T, "n_groups": len(mb.groups)}
         for k in HISTORY_KEYS:
             v = rec.get(k)
@@ -572,13 +601,15 @@ def train(model, pfc, c: RouteTrainConfig, seed: int, run_dir: Path, resume: boo
         step += 1
         if step % rp.log_every == 0:
             w = slice(-rp.log_every, None)
-            m = {k: float(np.nanmean(history[k][w])) for k in ("total", "answer", "cmd", "cue", "episode_acc",
-                                                                 "lenient_acc", "cmd_agree", "cue_agree", "grad_norm",
-                                                                 "sec")}
+            m = {k: _nanmean(history[k][w]) for k in ("total", "answer", "cmd", "cue", "episode_acc", "lenient_acc",
+                                                       "cmd_agree", "cue_agree", "grad_norm", "sec", "force_frac",
+                                                       "own_episode_acc")}
+            forced = (f"  forced {m['force_frac']:.2f}, own episodes acc {m['own_episode_acc']:.3f}"
+                      if m["force_frac"] > 0 else "")
             log(f"step {step:6d}  total {m['total']:.4f}  answer {m['answer']:.4f}  cmd {m['cmd']:.4f}  "
                 f"cue {m['cue']:.4f}  batch acc {m['episode_acc']:.3f} (lenient {m['lenient_acc']:.3f})  "
                 f"agree cmd {m['cmd_agree']:.3f} cue {m['cue_agree']:.3f}  |grad| {m['grad_norm']:.3g}  "
-                f"{m['sec']:.2f} s/step")
+                f"{m['sec']:.2f} s/step{forced}")
         if step % rp.checkpoint_every == 0:
             save_checkpoint(ck_dir / "latest.pt", step, model, pfc, opt, rng, cstate, history, evals)
             dump()
@@ -593,7 +624,8 @@ def config_summary(c: RouteTrainConfig) -> str:
     tp, cp, ep = c.train, c.curriculum, c.eval
     return (f"rules {tp.rules}, L {tp.lengths}, delays {c.route.delays} (B0: {c.route.b0_segments} segments), "
             f"k_max {tp.k_max}, batch {tp.batch}, lr {tp.lr}, clip {tp.grad_clip}, lambda_aux {tp.lambda_aux}, "
-            f"hpc_grad {tp.hpc_grad}, rejoin {c.controller.rejoin}, "
+            f"hpc_grad {tp.hpc_grad}, rejoin {c.controller.rejoin}, teacher forcing {tp.force_start} over "
+            f"{tp.force_steps} steps, "
             f"sigma {c.model.noise_sigma}, lambda_z {c.model.activity_cost}, N_a {c.model.n_a}; stop rule: "
             f"criterion {cp.criterion} x {cp.patience}, consolidate {cp.consolidate_steps}, max {cp.max_steps}, "
             f"fail check {cp.fail_check}; eval every {ep.every}, n {ep.n}, lengths {ep.lengths}, splits "

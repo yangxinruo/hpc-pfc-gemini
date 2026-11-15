@@ -42,6 +42,13 @@ the pointer went, what it read there). Which of those paths the backward pass ta
     "none"           (a control) no term goes back through HPC: the executed commands and cues are plain one-hots
 
 SplitGradPFC gives the two "answer" paths; rollout(hard=True) gives "none". The forward values are the same in all.
+Teacher forcing (rollout(force=...); tasks.route_train.RouteTrainParams.force_start / force_steps). On the rows of
+`force` the executed command is the controller's label on every step PFC's command acts on, and the executed cue is
+the label's wherever the label uses a cue (its jumps); PFC's own logits are still what the losses are taken on. Such
+an episode runs along the controller's own track from beginning to end, so PFC sees every landmark of the route and
+every label of the rule in every episode, also the ones its own run does not reach yet (DAgger's mixture of the
+expert's and the learner's choices, here per episode). Evaluation never forces.
+
 Padding steps (RouteMixedBatch.valid False) count nowhere.
 
 Scoring is the tasks' own (tasks.route.score), per group on the group's own steps: `strict` is the spec's definition,
@@ -189,6 +196,43 @@ def gradient_pfc(pfc, hpc_grad: str):
     return SplitGradPFC(pfc, "open" if hpc_grad == "answer_open" else "closed")
 
 
+class ForcedPFC:
+    """PFC with the executed command and cue of some rows replaced by given labels (module docstring, "Teacher
+    forcing"). set(cmd, cue, rows_cmd, rows_cue) before a step gives that step's labels and the rows they replace
+    ((B,) arrays); the replaced logits are constant one-hots, and PFC's own logits go out as the imitation loss's."""
+
+    def __init__(self, pfc):
+        self.pfc = pfc
+        self.n_neurons = getattr(pfc, "n_neurons", 0)
+        self._lab = None
+
+    def set(self, cmd: np.ndarray, cue: np.ndarray, rows_cmd: np.ndarray, rows_cue: np.ndarray) -> None:
+        self._lab = (cmd, cue, rows_cmd, rows_cue)
+
+    def __call__(self, st, inp) -> PFCOut:
+        out = self.pfc(st, inp)
+        if self._lab is None:
+            return out
+        cmd, cue, rows_cmd, rows_cue = self._lab
+        self._lab = None
+        if not (rows_cmd.any() or rows_cue.any()):
+            return out
+        dt, dev = out.cmd_logits.dtype, out.cmd_logits.device
+        ten = lambda a, d: torch.as_tensor(a, dtype=d, device=dev)
+        own_cmd = out.cmd_logits if out.imit_cmd_logits is None else out.imit_cmd_logits
+        own_cue = out.cue_logits if out.imit_cue_logits is None else out.imit_cue_logits
+        f_cmd = onehot_logits(ten(cmd, torch.long), out.cmd_logits.shape[-1], dtype=dt)
+        f_cue = onehot_logits(ten(cue, torch.long), out.cue_logits.shape[-1], dtype=dt)
+        return PFCOut(torch.where(ten(rows_cmd, torch.bool).unsqueeze(-1), f_cmd, out.cmd_logits),
+                      torch.where(ten(rows_cue, torch.bool).unsqueeze(-1), f_cue, out.cue_logits), out.y, out.z,
+                      out.w_logits, imit_cmd_logits=own_cmd, imit_cue_logits=own_cue)
+
+    def observe(self, t: int, out) -> None:
+        inner = getattr(self.pfc, "observe", None)
+        if inner is not None:
+            inner(t, out)
+
+
 @dataclass
 class RouteRollout:
     """One pass over a mixed batch. Logits are tensors (T, B, ...) in the autograd graph; the rest is numpy (T, B)."""
@@ -205,15 +249,17 @@ class RouteRollout:
     lab_cue: np.ndarray | None = None
     lab_cue_used: np.ndarray | None = None
     lab_answer: np.ndarray | None = None     # the controller's answer, -1 where it gives none
+    force: np.ndarray | None = None          # (B,) bool: the episodes that executed the controller's labels
     pos: np.ndarray | None = None            # (T, B, 2) lattice point nearest to MEC's state (record_pos only)
     oracles: RouteGroupOracles | None = None
 
 
 def rollout(model, pfc, mb: RouteMixedBatch, labels: bool = True, cp: ControllerParams = ControllerParams(),
-            record_pos: bool = False, hard: bool = False) -> RouteRollout:
+            record_pos: bool = False, hard: bool = False, force: np.ndarray | None = None) -> RouteRollout:
     """Run every step of mb with PFC's own choices; with labels, the controllers label each step (DAgger).
     record_pos decodes MEC's position after every step (slow; for figures and checks). hard: the executed commands
-    and cues are one-hots without the straight-through gradient (StepInput.hard), so nothing goes back through HPC."""
+    and cues are one-hots without the straight-through gradient (StepInput.hard), so nothing goes back through HPC.
+    force: (B,) bool, the episodes that execute the controller's labels (module docstring, "Teacher forcing")."""
     import dataclasses
 
     dt = model.cfg.torch_dtype
@@ -221,6 +267,13 @@ def rollout(model, pfc, mb: RouteMixedBatch, labels: bool = True, cp: Controller
     st = model.init_state(mb.start)
     hard_rows = torch.ones(mb.B, dtype=torch.bool, device=dev) if hard else None
     go = RouteGroupOracles(mb, model, cp) if labels else None
+    if force is not None and bool(np.any(force)):
+        if go is None:
+            raise ValueError("teacher forcing needs the labels")
+        force = np.asarray(force, dtype=bool)
+        pfc = ForcedPFC(pfc)
+    else:
+        force = None
     T, B = mb.T, mb.B
     n_cls = n_answers(mb.n_items)
     observe = getattr(pfc, "observe", None)
@@ -234,6 +287,9 @@ def rollout(model, pfc, mb: RouteMixedBatch, labels: bool = True, cp: Controller
             got = go.label(t, st)
             for k in lab:
                 lab[k].append(getattr(got, k))
+            if force is not None:
+                rows = force & mb.act[t]
+                pfc.set(got.cmd, got.cue, rows, rows & got.cue_used)
         inp = mb.step_input(t, dt, dev)
         st, out = step(model, pfc, st, dataclasses.replace(inp, hard=hard_rows) if hard else inp)
         if observe is not None:
@@ -258,7 +314,8 @@ def rollout(model, pfc, mb: RouteMixedBatch, labels: bool = True, cp: Controller
     return RouteRollout(cmd_logits=torch.stack(cmd_l), cue_logits=torch.stack(cue_l), y=torch.stack(y_l),
                         z=torch.stack(z_l) if z_l else None, cmd=rec["cmd"], cue=rec["cue"], pred=rec["pred"],
                         blank=blank, lab_cmd=stack(lab["cmd"]), lab_cue=stack(lab["cue"]),
-                        lab_cue_used=stack(lab["cue_used"]), lab_answer=stack(lab["answer"]), pos=pos, oracles=go)
+                        lab_cue_used=stack(lab["cue_used"]), lab_answer=stack(lab["answer"]), pos=pos, oracles=go,
+                        force=force)
 
 
 def loss_masks(ro: RouteRollout, mb: RouteMixedBatch) -> dict[str, np.ndarray]:
@@ -312,7 +369,13 @@ def score(ro: RouteRollout, mb: RouteMixedBatch) -> dict:
     if ro.lab_cmd is not None:
         m = loss_masks(ro, mb)
         frac = lambda same, mask: float(same[mask].mean()) if mask.any() else None
-        out["cmd_agree"] = frac(ro.cmd == ro.lab_cmd, m["cmd"])
-        out["cue_agree"] = frac(ro.cue == ro.lab_cue, m["cue"])
+        with torch.no_grad():       # PFC's own choice (the argmax of the loss's logits; on forced rows not executed)
+            own_cmd = ro.cmd_logits.argmax(dim=-1).cpu().numpy()
+            own_cue = ro.cue_logits.argmax(dim=-1).cpu().numpy()
+        out["cmd_agree"] = frac(own_cmd == ro.lab_cmd, m["cmd"])
+        out["cue_agree"] = frac(own_cue == ro.lab_cue, m["cue"])
         out["answer_agree"] = frac(ro.pred == ro.lab_answer, m["answer"])
+        if ro.force is not None:    # the episodes PFC drove itself, apart
+            own = ~ro.force
+            out["own_episode_acc"] = float(correct[own].mean()) if own.any() else None
     return out

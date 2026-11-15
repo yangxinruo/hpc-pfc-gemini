@@ -153,10 +153,20 @@ def test_learned_verdict():
     assert not learned_verdict([], [2], 0.98)["pass"]
 
 
-def test_resumed_run_repeats_the_uninterrupted_one(tmp_path):
+def test_force_probability():
+    tp = load_route_train_config(small_raw(force_start=0.8, force_steps=4)).train
+    assert [tp.force_prob(s) for s in (0, 1, 2, 4, 9)] == pytest.approx([0.8, 0.6, 0.4, 0.0, 0.0])
+    assert load_route_train_config(small_raw()).train.force_prob(0) == 0.0          # off unless asked for
+    with pytest.raises(ValueError, match="force_start"):
+        load_route_train_config(small_raw(force_start=1.5))
+
+
+@pytest.mark.parametrize("forcing", [{}, {"force_start": 1.0, "force_steps": 5}], ids=["own_runs", "teacher_forcing"])
+def test_resumed_run_repeats_the_uninterrupted_one(tmp_path, forcing):
     """6 steps in one go against 4 steps, then a resume from latest.pt to 6: the same parameters, history and
-    evaluations; kept checkpoints and the final one are written."""
-    raw = small_raw()
+    evaluations; kept checkpoints and the final one are written. Also with teacher forcing on (its draws come from
+    the training stream, which the checkpoint keeps)."""
+    raw = small_raw(**forcing)
     c6 = load_route_train_config(raw)
     raw4 = copy.deepcopy(raw)
     raw4["curriculum"]["max_steps"] = 4
@@ -176,8 +186,9 @@ def test_resumed_run_repeats_the_uninterrupted_one(tmp_path):
         assert torch.equal(params_a[n], params_b[n]), n
     hist = lambda d: json.loads((d / "history.json").read_text())
     ha, hb = hist(tmp_path / "a"), hist(tmp_path / "b")
-    for k in ("total", "answer", "cmd", "cue", "episode_acc", "grad_norm"):
+    for k in ("total", "answer", "cmd", "cue", "episode_acc", "grad_norm", "force_frac"):
         assert ha[k] == hb[k], k
+    assert (max(ha["force_frac"]) > 0) == bool(forcing) and ha["force_frac"][-1] == 0.0
     evals = lambda d: [(e["step"], [r["correct"] for r in e["rows"]]) for e in
                        json.loads((d / "evals.json").read_text())]
     assert evals(tmp_path / "a") == evals(tmp_path / "b") and [s for s, _ in evals(tmp_path / "a")] == [0, 3, 6]
