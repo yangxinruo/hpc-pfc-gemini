@@ -5,22 +5,28 @@
                v3-M1's ceiling conditions, the same episodes (the same random keys as tasks.v3_m1_check): every
                (rule, L, delay, region, item set), shuffled and merged a few conditions per mixed batch. Reference:
                v3-M1's own runner (tasks.route_episode.run) on each condition alone, on a model with the preset's
-               N_a (reference_n_a). Criteria: the executed commands, cues and given answers are identical step by
+               N_a (reference_n_a) and v3-M1's controller (rejoin "strict"; the pipeline uses the training config's).
+               Criteria: the executed commands, cues and given answers are identical step by
                step, so are the scores; every condition is at the ceiling (1.0); the labels agree with what was
                executed; the null weight a_0 differs by rounding only (the training model has fewer CA1 cells)
     imitation  a "perfect imitation" PFC (the controllers' labels as logits scale * one-hot, with controllers of its
                own) on batches of the training distribution: the command, cue and answer terms sit at their floors,
                log(1 + (C - 1) exp(-scale)) for C classes; the event-based scoring gives every episode right
-    gradients  a randomly initialized GRU PFC, one backward pass on a training batch: every trained parameter gets a
-               finite non-zero gradient, the frozen P_r none. Reported: the gradient norm of each loss term on each
-               parameter; the answer term's on the command and cue heads is the path through HPC (kept in v3-M3)
+    gradients  a randomly initialized GRU PFC, one backward pass on a training batch, with the gradient paths of
+               the training (tasks.route_rollout.SplitGradPFC unless train.imitation_through_hpc): every trained
+               parameter gets a finite non-zero gradient, the frozen P_r none. Reported: the gradient norm of each
+               loss term on each parameter; the answer term's on the command and cue heads is the path through HPC
+               (kept in v3-M3)
     timing     a few optimizer steps on fresh training batches: seconds per step (for the estimate of the runs)
 
 overfit() (scripts/v3_m3_overfit.py) trains on one small fixed batch with every rule until every episode is right.
+gradient_paths() (scripts/v3_m3_grad_paths.py) measures, while such a batch is being overfitted, how large each loss
+term's gradient through HPC is next to its gradient through PFC alone (why the imitation terms do not take that path).
 """
 
 from __future__ import annotations
 
+import dataclasses
 import time
 from dataclasses import dataclass
 
@@ -33,7 +39,7 @@ from hpcpfc_lab.tasks.route import RULES, make_route_batch, n_answers
 from hpcpfc_lab.tasks.route_episode import run_and_score
 from hpcpfc_lab.tasks.route_mixed import merge_routes
 from hpcpfc_lab.tasks.route_oracle import RouteOracle, RouteOraclePFC
-from hpcpfc_lab.tasks.route_rollout import RouteMixedOraclePFC, loss_masks, losses, rollout, score
+from hpcpfc_lab.tasks.route_rollout import RouteMixedOraclePFC, SplitGradPFC, loss_masks, losses, rollout, score
 from hpcpfc_lab.tasks.route_train import (RouteTrainConfig, draw_batch, make_optimizer, make_route_pfc, setup_exit1,
                                           train_step, trained_params)
 from hpcpfc_lab.tasks.seq import make_rng
@@ -68,7 +74,7 @@ class V3M3CheckParams:
     timing_steps: int = 5
     overfit_per_rule: int = 4
     overfit_L: int = 3
-    overfit_steps: int = 1500
+    overfit_steps: int = 5000
     overfit_tail: int = 100
     overfit_pass: float = 0.98
 
@@ -88,6 +94,7 @@ def build_training_model(c: RouteTrainConfig, seed: int):
 
 def check_pipeline(model, c: RouteTrainConfig, prm: V3M3CheckParams, seed: int, rules=RULES) -> dict:
     rp, cp = c.route, c.controller
+    ref_cp = dataclasses.replace(cp, rejoin="strict")        # v3-M1's controller, whatever the training labels use
     ref_model = build_model(c.model.replace(n_a=prm.reference_n_a), seed)
     E_fixed = model.cortex.E.detach().cpu().numpy()
     conds = [(ki, rule, *cond) for ki, rule in enumerate(RULES) if rule in rules for cond in conditions(rp, rule)]
@@ -104,7 +111,7 @@ def check_pipeline(model, c: RouteTrainConfig, prm: V3M3CheckParams, seed: int, 
         sc = score(ro, mb)
         m = loss_masks(ro, mb)
         for (ki, rule, L, delay, ri, region, ii, items), g, sl in zip(chunk, mb.groups, mb.slices):
-            ref, ref_sc = run_and_score(ref_model, RouteOraclePFC(ref_model, RouteOracle(g, ref_model, cp)), g)
+            ref, ref_sc = run_and_score(ref_model, RouteOraclePFC(ref_model, RouteOracle(g, ref_model, ref_cp)), g)
             same_run = (np.array_equal(ref.cmd, ro.cmd[:g.T, sl]) and np.array_equal(ref.cue, ro.cue[:g.T, sl])
                         and np.array_equal(ref.pred, ro.pred[:g.T, sl]))
             same_score = (np.array_equal(ref_sc["episode_correct"], sc["episode_correct"][sl])
@@ -171,7 +178,8 @@ def check_gradients(model, c: RouteTrainConfig, prm: V3M3CheckParams, seed: int)
     mb = draw_batch(model, c.route, c.train, make_rng(seed, KEY["gradients"]))
     with torch.random.fork_rng(devices=[]):
         torch.manual_seed(seed)
-        ro = rollout(model, pfc, mb, labels=True, cp=c.controller)
+        ro = rollout(model, pfc if c.train.imitation_through_hpc else SplitGradPFC(pfc), mb, labels=True,
+                     cp=c.controller)
     ls = losses(ro, mb, c.train.lambda_aux, model.cfg.activity_cost)
     named = [(n, p) for n, p in trainable(model, pfc) if p.requires_grad]
     frozen = [n for n, p in trainable(model, pfc) if not p.requires_grad]
@@ -268,12 +276,16 @@ def overfit_batch(model, c: RouteTrainConfig, prm: V3M3CheckParams, seed: int):
     return merge_routes(groups, E)
 
 
-def overfit(model, c: RouteTrainConfig, prm: V3M3CheckParams, seed: int, log=print, log_every: int = 100) -> dict:
+def overfit(model, c: RouteTrainConfig, prm: V3M3CheckParams, seed: int, log=print, log_every: int = 100,
+            no_hpc_path: bool = False) -> dict:
     """Train a fresh GRU PFC on the fixed batch for overfit_steps steps (PFC's own choices, labels at every step,
-    noise and activity cost on, as in training). Returns the history and the summary."""
+    noise and activity cost on, as in training). Returns the history and the summary.
+    no_hpc_path (a control): no term's gradient goes back through HPC, the answer term's neither."""
     pfc = make_route_pfc(model, seed)
     opt = make_optimizer(model, pfc, c.train)
     mb = overfit_batch(model, c, prm, seed)
+    if no_hpc_path:
+        mb = _hard_inputs(mb)
     keys = ("total", "answer", "cmd", "cue", "activity", "episode_acc", "lenient_acc", "cmd_agree", "cue_agree",
             "answer_agree", "grad_norm")
     hist = {k: [] for k in keys}
@@ -291,3 +303,55 @@ def overfit(model, c: RouteTrainConfig, prm: V3M3CheckParams, seed: int, log=pri
             "first_all_right": int(right[0]) + 1 if len(right) else None, "tail_acc": tail,
             "final": {k: hist[k][-1] for k in keys}, "pass": bool(tail >= prm.overfit_pass),
             "n_trained_params": int(sum(p.numel() for p in trained_params(model, pfc)))}
+
+
+# ---- the gradient through HPC, term by term --------------------------------------------------------------------------
+
+def _hard_inputs(mb):
+    """mb with every executed command and cue a plain one-hot (StepInput.hard): nothing flows back through HPC."""
+    hard_mb = dataclasses.replace(mb, _cache={})
+    rows = torch.ones(mb.B, dtype=torch.bool)
+    hard_mb.step_input = lambda t, dt=torch.float64, dev=None: dataclasses.replace(mb.step_input(t, dt, dev), hard=rows)
+    return hard_mb
+
+
+def gradient_paths(model, c: RouteTrainConfig, prm: V3M3CheckParams, seed: int, steps: int, every: int,
+                   log=print) -> dict:
+    """While a fresh GRU PFC is trained on the overfit's fixed batch with no gradient through HPC at all (so that the
+    measurement does not depend on the path it measures), every `every` steps: each loss term's gradient on the
+    trained parameters through PFC alone ("direct": executed commands and cues as constants) and the rest of its
+    gradient on the full straight-through graph ("through HPC": full minus direct), on the same batch and noise.
+    Returns rows {"step", "<term>_direct", "<term>_hpc"} for the answer, command and cue terms."""
+    pfc = make_route_pfc(model, seed)
+    opt = make_optimizer(model, pfc, c.train)
+    mb = overfit_batch(model, c, prm, seed)
+    hard_mb = _hard_inputs(mb)
+    params = trained_params(model, pfc)
+    tp_hard = dataclasses.replace(c.train, imitation_through_hpc=True)     # the plain PFC; hard_mb cuts every path
+
+    def term_grads(batch) -> dict:
+        with torch.random.fork_rng(devices=[]):
+            torch.manual_seed(seed)
+            ro = rollout(model, pfc, batch, labels=True, cp=c.controller)
+        ls = losses(ro, mb, c.train.lambda_aux, model.cfg.activity_cost)
+        out = {}
+        for k in ("answer", "cmd", "cue"):
+            g = torch.autograd.grad(ls[k], params, retain_graph=True, allow_unused=True)
+            out[k] = torch.cat([torch.zeros_like(p).ravel() if x is None else x.ravel() for p, x in zip(params, g)])
+        return out
+
+    rows = []
+    for i in range(steps + 1):
+        if i % every == 0:
+            full, direct = term_grads(mb), term_grads(hard_mb)
+            row = {"step": i}
+            for k in ("answer", "cmd", "cue"):
+                row[f"{k}_direct"] = float(direct[k].norm())
+                row[f"{k}_hpc"] = float((full[k] - direct[k]).norm())
+            rows.append(row)
+            log(f"  seed {seed} step {i:5d}  " + "  ".join(
+                f"{k}: direct {row[k + '_direct']:.3g}, through HPC {row[k + '_hpc']:.3g}" for k in ("answer", "cmd",
+                                                                                                    "cue")))
+        if i < steps:
+            train_step(model, pfc, opt, hard_mb, tp_hard, c.controller)
+    return {"rows": rows, "n": mb.B, "T": mb.T}

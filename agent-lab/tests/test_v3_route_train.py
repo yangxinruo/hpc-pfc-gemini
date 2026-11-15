@@ -17,7 +17,7 @@ from hpcpfc_lab.tasks.route_train import (draw_batch, eval_conditions, final_eva
 from hpcpfc_lab.tasks.seq import make_rng
 from hpcpfc_lab.tasks.train import trainable
 from hpcpfc_lab.tasks.v3_m3_check import (V3M3CheckParams, check_gradients, check_imitation, check_pipeline, criteria,
-                                          overfit)
+                                          gradient_paths, overfit)
 
 CONFIG = Path(__file__).resolve().parents[1] / "configs" / "v3" / "m3_train.json"
 
@@ -55,6 +55,8 @@ def test_training_config_loads():
     assert c.curriculum.lengths(c.curriculum.last) == c.train.lengths
     assert c.eval.lengths[-1] == 12 and c.exit1["freeze"] and c.exit1["rms"] == 1.0
     assert len(c.curriculum.fail_check) == len(RULES)
+    # the two changes the overfit check asked for: the labels after a deviation, the imitation terms' gradient path
+    assert c.controller.rejoin == "direct" and c.controller.align == "jump" and not c.train.imitation_through_hpc
 
 
 def test_setup_exit1_loads_rescales_and_freezes(cfg, tmp_path, monkeypatch):
@@ -210,3 +212,15 @@ def test_overfit_runs(cfg):
     res = overfit(model, cfg, prm, 0, log=lambda s: None)
     assert res["n"] == len(cfg.train.rules) and len(res["history"]["total"]) == 3
     assert res["history"]["total"][-1] < res["history"]["total"][0]
+    control = overfit(model, cfg, prm, 0, log=lambda s: None, no_hpc_path=True)
+    assert control["history"]["total"][0] == res["history"]["total"][0]      # the same forward values
+
+
+def test_gradient_paths_measures_both_parts(cfg):
+    prm = V3M3CheckParams(overfit_per_rule=1, overfit_L=2)
+    model, _ = setup(cfg)
+    res = gradient_paths(model, cfg, prm, 0, steps=2, every=2, log=lambda s: None)
+    assert [r["step"] for r in res["rows"]] == [0, 2]
+    for r in res["rows"]:
+        assert all(np.isfinite(r[k]) and r[k] >= 0 for k in r if k != "step")
+        assert r["cmd_direct"] > 0 and r["answer_direct"] > 0

@@ -2,7 +2,7 @@
   "_doc": "v3-M3 checks without training (hpcpfc_lab/tasks/v3_m3_check.py; scripts/v3_m3_check.py, scripts/v3_m3_overfit.py). The model, tasks, controller, exit 1 and training settings are those of the training config named in 'train_config' (relative to agent-lab/), so the checks run exactly what the training runs.",
   "train_config": "configs/v3/m3_train.json",
   "checks": {
-    "_doc": "V3M3CheckParams. pipeline: v3-M1's ceiling conditions (the same episodes: 64 per (rule, L, delay, region, item set)), 4 conditions merged per mixed batch, against v3-M1's own runner on a model with the preset's 512 CA1 cells. imitation: 4 batches of the training distribution, labels as logits 30 x one-hot. timing: 5 optimizer steps. overfit: 4 episodes of each rule at L = 3, delay 0 (B0: 1 segment), 1500 steps; pass = mean strict accuracy over the last 100 steps >= 0.98.",
+    "_doc": "V3M3CheckParams. pipeline: v3-M1's ceiling conditions (the same episodes: 64 per (rule, L, delay, region, item set)), 4 conditions merged per mixed batch, against v3-M1's own runner on a model with the preset's 512 CA1 cells. imitation: 4 batches of the training distribution, labels as logits 30 x one-hot. timing: 5 optimizer steps. overfit: 4 episodes of each rule at L = 3, delay 0 (B0: 1 segment), 5000 steps; pass = mean strict accuracy over the last 100 steps >= 0.98 (the first budget, 1500 steps as in v1.2's M2a, was too short: with the final settings seed 0 has every episode right from about step 3250).",
     "n_per_condition": 64,
     "groups_per_batch": 4,
     "reference_n_a": 512,
@@ -13,7 +13,7 @@
     "timing_steps": 5,
     "overfit_per_rule": 4,
     "overfit_L": 3,
-    "overfit_steps": 1500,
+    "overfit_steps": 5000,
     "overfit_tail": 100,
     "overfit_pass": 0.98
   },

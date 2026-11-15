@@ -33,6 +33,10 @@ class PFCOut:
     y: torch.Tensor | None = None             # answer logits, (B, n_answers)
     z: torch.Tensor | None = None             # hidden state
     w_logits: torch.Tensor | None = None      # (B, 2) write gate (no write, write); None: PFC does not write
+    # Logits with the same values as cmd_logits / cue_logits and another gradient path, for the imitation loss
+    # (tasks.route_rollout.SplitGradPFC: no path through HPC). None: the loss uses cmd_logits / cue_logits
+    imit_cmd_logits: torch.Tensor | None = None
+    imit_cue_logits: torch.Tensor | None = None
 
 
 class StubPFC:
@@ -116,7 +120,8 @@ class GRUPFC(nn.Module):
             return self.cfg.head_beta * head(z) @ self.E.T
         return self.cfg.head_beta * torch.einsum("bn,bvn->bv", head(z), E_ep)
 
-    def forward(self, st, inp) -> PFCOut:
+    def read(self, st, inp) -> torch.Tensor:
+        """The GRU's input of this step: the token and last step's readouts (module docstring)."""
         B = st.g.shape[0]
         tok = inp.token
         if tok is None:
@@ -127,16 +132,21 @@ class GRUPFC(nn.Module):
                 parts.append(st.blank.unsqueeze(-1))
             if self.cfg.heading == "landmark":
                 parts += [st.v_in, st.v_out]
-            x = torch.cat(parts, dim=-1)
-        else:
-            x = torch.cat([tok, self.R_p(st.x_perc), self.R_r(st.x_rec), st.r,
-                           self.cfg.n_scale * st.n.unsqueeze(-1)], dim=-1)
-        z_prev = st.z if st.z is not None else x.new_zeros(B, self.cfg.n_z)
+            return torch.cat(parts, dim=-1)
+        return torch.cat([tok, self.R_p(st.x_perc), self.R_r(st.x_rec), st.r,
+                          self.cfg.n_scale * st.n.unsqueeze(-1)], dim=-1)
+
+    def answer_logits(self, z: torch.Tensor, E_ep: torch.Tensor | None = None) -> torch.Tensor:
+        y = self.item_logits(self.U_y, z, E_ep)
+        if self.W_y is not None:
+            y = torch.cat([y, self.W_y(z)], dim=-1)
+        return y
+
+    def forward(self, st, inp) -> PFCOut:
+        x = self.read(st, inp)
+        z_prev = st.z if st.z is not None else x.new_zeros(x.shape[0], self.cfg.n_z)
         z = self.gru(x, z_prev)
         if self.cfg.noise_sigma > 0:
             z = z + self.cfg.noise_sigma * torch.randn_like(z)
         E_ep = getattr(inp, "E", None)
-        y = self.item_logits(self.U_y, z, E_ep)
-        if self.W_y is not None:
-            y = torch.cat([y, self.W_y(z)], dim=-1)
-        return PFCOut(self.W_cmd(z), self.item_logits(self.U_c, z, E_ep), y, z)
+        return PFCOut(self.W_cmd(z), self.item_logits(self.U_c, z, E_ep), self.answer_logits(z, E_ep), z)

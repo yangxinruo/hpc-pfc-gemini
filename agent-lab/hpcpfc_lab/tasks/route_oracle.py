@@ -34,6 +34,26 @@ From any state (v3-M3 uses the labels DAgger-style: the forward pass executes PF
 A jump back repeats the report of that landmark, so under the spec's scoring a replay episode with any such jump is
 wrong; tasks.route.score also gives the `lenient` count that drops repeats.
 
+Variant rejoin = "direct" (v3-M3's training labels; the default "strict" is v3-M1's rule above). Under "strict" the
+label after a deviation depends on the deviation and not on anything PFC reads, in two cases that imitation gets
+stuck on (found by v3-M3's overfit check):
+    * a jump onto the landmark the controller would jump back to (its anchor: the last landmark it reached on track,
+      the rule's start item before that), executed when the label was something else, puts the controller off track
+      and its next label is that same jump. A PFC that repeats the jump stays on the landmark with unchanged readouts
+      and gets labels alternating between "walk on" and "jump back";
+    * a PFC that reads the next landmark c and does not jump onto it (label: cue c + jump) is sent back to the anchor
+      (cue: the anchor) while it still reads c, so "reading c" is labelled with the cue c once and with the cue of
+      the anchor on every step after.
+"direct" rejoins the track where the pointer is, when that is safe:
+    * an executed jump whose cue is the anchor counts as the jump back whatever the label was (also when the
+      controller was on track or had stopped): the next label is what follows a jump back, report the landmark again
+      and walk on;
+    * once the controller, on track, has asked for the jump onto the next landmark c, it keeps asking for that jump
+      (cue c) until a jump is executed as labelled, whatever PFC does in between. A jump by content lands on c from
+      anywhere, and c was identified while on track, so this cannot skip a landmark.
+A wrong move while walking still puts the controller off track (it cannot tell where the pointer went). On track the
+two rules give the same labels.
+
 Variant align = "none" (v3-M2's gradient diagnostic only; the tasks use the default "jump"): the controller does not
 jump onto the landmark it reads while walking. The step it first reads an item other than the landmark just left is
 its arrival: it counts and reports it there, 2 - 3 cells before the landmark, reads the heading from where it stands
@@ -60,6 +80,7 @@ ANCHOR, ARRIVE = 0, 1                  # what the pending jump is: back to a kno
 PLUS_X = move_index((1, 0))
 HPC_ALONE_VARIANTS = ("here", "begin_plus_x")
 ALIGNS = ("jump", "none")
+REJOINS = ("strict", "direct")
 
 
 @dataclass(frozen=True)
@@ -68,16 +89,22 @@ class ControllerParams:
     shorter than this means the route ends here. lost_after: blank steps in a row, while following a route, before
     the controller jumps back to the landmark it left (task spec v2.0 section 4). align: "jump" (the spec's default):
     a landmark read while walking is cued and jumped onto; "none": it is taken as reached where it is first read
-    (module docstring; a variant for v3-M2's gradient diagnostic)."""
+    (module docstring; a variant for v3-M2's gradient diagnostic). rejoin: "strict" (v3-M1): an executed command other
+    than the label that moves the pointer or jumps puts the controller off track; "direct": except a jump onto its
+    anchor, which counts as the jump back, and a missed jump onto the next landmark, which is asked again (module
+    docstring; the labels v3-M3 trains on)."""
 
     blank_threshold: float = 0.5
     heading_min: float = 0.5
     lost_after: int = 6
     align: str = "jump"
+    rejoin: str = "strict"
 
     def __post_init__(self):
         if self.align not in ALIGNS:
             raise ValueError(f"unknown align {self.align!r}; expected one of {ALIGNS}")
+        if self.rejoin not in REJOINS:
+            raise ValueError(f"unknown rejoin {self.rejoin!r}; expected one of {REJOINS}")
 
     @classmethod
     def from_dict(cls, d: dict) -> ControllerParams:
@@ -131,6 +158,10 @@ class RouteOracle:
         # diagnostics
         self.reports = [[] for _ in range(B)]       # (steps after t_act, item) of every landmark read after a jump
         self.n_off = np.zeros(B, dtype=np.int64)    # executed commands that put the controller off track
+        self.pending = np.full(B, -1)               # rejoin "direct": the next landmark, read and not yet jumped onto
+        self.n_home = np.zeros(B, dtype=np.int64)   # rejoin "direct": unlabelled jumps onto the anchor
+        self.n_missed = np.zeros(B, dtype=np.int64)  # rejoin "direct": moves or wrong jumps in place of the jump onto
+        #                                              the next landmark (the jump is asked again)
         self.n_lost = np.zeros(B, dtype=np.int64)   # walks given up after lost_after blank steps
         self.stuck = np.zeros(B, dtype=bool)        # a jump executed as labelled did not land on its cue
 
@@ -211,6 +242,9 @@ class RouteOracle:
                 return STAY, 0, False, -1
             return self._arrive(i, q, item, v_in, v_out, counted=self.kind[i] == ARRIVE)
         # WALK: along the held direction, until an item other than the landmark just left is read
+        if self.pending[i] >= 0:                    # rejoin "direct": that item was read, its jump is still due
+            self.kind[i] = ARRIVE
+            return JUMP, int(self.pending[i]), True, -1
         if item >= 0 and item != self.last[i]:
             if self.prm.align == "none":            # reached where it is read: no aligning jump
                 return self._arrive(i, q, item, v_in, v_out, counted=True)
@@ -254,6 +288,20 @@ class RouteOracle:
         cue = out.cue.argmax(dim=-1).cpu().numpy()
         same = (cmd == self.lab_cmd) & ((cmd != JUMP) | (cue == self.lab_cue))
         jumped = same & (cmd == JUMP)
+        if self.prm.rejoin == "direct":
+            # a jump onto the anchor is the jump back, labelled or not
+            start = self.x_item if b.n_show else np.full(b.B, self._start_item(0))
+            home = ~same & (cmd == JUMP) & (cue == np.where(self.last >= 0, self.last, start))
+            self.kind[home] = ANCHOR
+            self.done_q[home & (self.stage == DONE)] = -1       # it had stopped: it arrives on the anchor again
+            self.n_home += home
+            jumped, same = jumped | home, same | home
+            # the jump onto the next landmark was asked for and not executed: it is asked again (no jump back)
+            missed = ~same & (self.lab_cmd == JUMP) & (self.kind == ARRIVE) & (self.stage == WALK) & ~self.off
+            self.pending[missed] = self.lab_cue[missed]
+            self.n_missed += missed & (cmd != STAY)
+            same = same | missed
+            self.pending[jumped] = -1
         self.stage[jumped] = ON
         self.off[jumped] = False
         self.jump_cue[jumped] = cue[jumped]

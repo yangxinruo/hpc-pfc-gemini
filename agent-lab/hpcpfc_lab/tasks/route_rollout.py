@@ -23,8 +23,15 @@ Loss of one batch (each episode weighs the same, whatever its length):
                 tasks.route.score are among these steps whenever PFC does what the controller says
     |z|^2(b)    mean over b's steps of the squared norm of z_t
 
-The commands and cues are straight-through one-hots, so the answer term also reaches the command and cue heads
-through HPC (kept, with gradient clipping in tasks.route_train; no backward-only soft gains: decisions 2026-11-14).
+Gradient paths. The executed commands and cues are straight-through one-hots, so a loss at a later step also depends
+on the earlier commands and cues through HPC (where the pointer went, what it read there).
+    * The answer term keeps that path (decisions 2026-11-14; with gradient clipping in tasks.route_train, no
+      backward-only soft gains).
+    * The imitation terms do not take it when PFC is wrapped in SplitGradPFC (v3-M3's training): their labels already
+      say what to do at every step, given where the pointer is, and their gradient through HPC ("change an earlier
+      command so that a later state suits its label") was measured 10 to 1000 times larger than the direct one and
+      kept the overfit check from converging (handoff 2026-11-15_v3-m3-train.md). Without the wrapper every term
+      takes the path through HPC, as in v1.2's tasks.rollout.
 Padding steps (RouteMixedBatch.valid False) count nowhere.
 
 Scoring is the tasks' own (tasks.route.score), per group on the group's own steps: `strict` is the spec's definition,
@@ -107,11 +114,52 @@ class RouteMixedOraclePFC:
         self.go.observe(t, out)
 
 
+class SplitGradPFC:
+    """A GRU PFC with two gradient paths for the same forward values (module docstring, "Gradient paths").
+
+    Two chains of the hidden state run side by side with identical values:
+        full   z_t = GRU(z_{t-1}, readouts)            the readouts keep their gradient (through HPC)
+        cut    z'_t = GRU(z'_{t-1}, readouts.detach())  the readouts are constants
+    The executed command and cue and the answer come from the full chain (PFCOut.cmd_logits, cue_logits, y), so the
+    answer loss reaches every earlier command and cue through HPC exactly as without the wrapper. The imitation loss
+    is taken on the cut chain's command and cue logits (PFCOut.imit_cmd_logits, imit_cue_logits): it reaches the
+    parameters through PFC alone. One noise draw per step serves both chains, so the random numbers and every value
+    are those of the plain GRUPFC. The cut chain's state is kept here and starts again whenever a state without z
+    comes in (the first step of a rollout)."""
+
+    n_neurons = 0
+
+    def __init__(self, pfc):
+        self.pfc = pfc
+        self.n_neurons = pfc.n_neurons
+        self._z_cut = None
+
+    def __call__(self, st, inp) -> PFCOut:
+        import dataclasses
+
+        pfc, cfg = self.pfc, self.pfc.cfg
+        det = lambda a: None if a is None else a.detach()
+        st_cut = dataclasses.replace(st, x_perc=det(st.x_perc), x_rec=det(st.x_rec), r=det(st.r), n=det(st.n),
+                                     blank=det(st.blank), v_in=det(st.v_in), v_out=det(st.v_out))
+        x, x_cut = pfc.read(st, inp), pfc.read(st_cut, inp)
+        zeros = x.new_zeros(x.shape[0], cfg.n_z)
+        z_prev = st.z if st.z is not None else zeros
+        z_cut_prev = self._z_cut if (st.z is not None and self._z_cut is not None) else zeros
+        z, z_cut = pfc.gru(x, z_prev), pfc.gru(x_cut, z_cut_prev)
+        if cfg.noise_sigma > 0:
+            eps = cfg.noise_sigma * torch.randn_like(z)
+            z, z_cut = z + eps, z_cut + eps
+        self._z_cut = z_cut
+        E_ep = getattr(inp, "E", None)
+        return PFCOut(pfc.W_cmd(z), pfc.item_logits(pfc.U_c, z, E_ep), pfc.answer_logits(z, E_ep), z,
+                      imit_cmd_logits=pfc.W_cmd(z_cut), imit_cue_logits=pfc.item_logits(pfc.U_c, z_cut, E_ep))
+
+
 @dataclass
 class RouteRollout:
     """One pass over a mixed batch. Logits are tensors (T, B, ...) in the autograd graph; the rest is numpy (T, B)."""
 
-    cmd_logits: torch.Tensor
+    cmd_logits: torch.Tensor     # the logits the imitation loss is taken on (module docstring, "Gradient paths")
     cue_logits: torch.Tensor
     y: torch.Tensor
     z: torch.Tensor | None
@@ -153,9 +201,9 @@ def rollout(model, pfc, mb: RouteMixedBatch, labels: bool = True, cp: Controller
             observe(t, out)
         if go is not None:
             go.observe(t, out)
-        p = out.pfc
-        cmd_l.append(p.cmd_logits)
-        cue_l.append(p.cue_logits)
+        p = out.pfc             # the imitation loss's logits: the cut chain's if PFC gives them (SplitGradPFC)
+        cmd_l.append(p.cmd_logits if p.imit_cmd_logits is None else p.imit_cmd_logits)
+        cue_l.append(p.cue_logits if p.imit_cue_logits is None else p.imit_cue_logits)
         y_l.append(p.y[:, :n_cls])
         if p.z is not None:
             z_l.append(p.z)

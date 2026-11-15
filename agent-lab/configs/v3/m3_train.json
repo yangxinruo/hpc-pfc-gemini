@@ -23,10 +23,11 @@
     "max_redraw": 1000
   },
   "controller": {
-    "_doc": "the scripted controller that gives the labels, as configs/v3/m1.json (the task's walk: align = 'jump').",
+    "_doc": "the scripted controller that gives the labels, as configs/v3/m1.json (the task's walk: align = 'jump'), with one change to how it labels after PFC deviates: rejoin = 'direct' (ControllerParams in hpcpfc_lab/tasks/route_oracle.py). v3-M1's rule ('strict') sends the controller back to the last landmark after any deviation; in two cases its labels then do not depend on anything PFC reads, and the overfit check of v3-M3 got stuck on them. 'direct': (1) an executed jump onto the landmark the controller would jump back to counts as that jump back, labelled or not; (2) a jump onto the next landmark that was asked for and not executed is asked again instead of a jump back. A wrong move while walking still means a jump back. On track the labels are the same (handoff 2026-11-15_v3-m3-train.md).",
     "blank_threshold": 0.5,
     "heading_min": 0.5,
-    "lost_after": 6
+    "lost_after": 6,
+    "rejoin": "direct"
   },
   "exit1": {
     "_doc": "exit 1's P_r: the one pretrained on the whole square in v3-M0 for the model of the same seed, multiplied by one constant so that the RMS of r over all lattice points is 'rms' (as saved it is about 10, every other input of PFC is of order 1), and frozen. The six tasks do not need r.",
@@ -35,7 +36,7 @@
     "freeze": true
   },
   "train": {
-    "_doc": "RouteTrainParams. Each episode of a batch draws (rule, L, delay) uniformly: 6 rules x 5 lengths x 3 delays (B0: 1, 2, 3 carried segments). Training region, training objects (fresh embeddings per episode), A3 with k <= k_max. Adam, global gradient-norm clipping, full BPTT; the imitation weight lambda_aux stays at 1. sigma and lambda_z are the model's defaults (0.05, 1e-4).",
+    "_doc": "RouteTrainParams. Each episode of a batch draws (rule, L, delay) uniformly: 6 rules x 5 lengths x 3 delays (B0: 1, 2, 3 carried segments). Training region, training objects (fresh embeddings per episode), A3 with k <= k_max. Adam, global gradient-norm clipping, full BPTT; the imitation weight lambda_aux stays at 1. sigma and lambda_z are the model's defaults (0.05, 1e-4). imitation_through_hpc false: the answer loss goes back through HPC to the earlier commands and cues (user 2026-11-14), the imitation losses go back through PFC alone; with true (every loss through HPC, as v1.2) the imitation terms' gradient through HPC was 10 to 1000 times the direct one and the overfit check did not converge.",
     "rules": ["A1", "A2", "A3", "A5", "B0", "B2"],
     "lengths": [2, 3, 4, 6, 8],
     "region": "train",
@@ -45,7 +46,8 @@
     "grad_clip": 1.0,
     "lambda_aux": 1.0,
     "k_max": 6,
-    "lr_warmup": 0
+    "lr_warmup": 0,
+    "imitation_through_hpc": false
   },
   "curriculum": {
     "_doc": "the stop rule (hpcpfc_lab/tasks/curriculum.py with a single level: every training length from the first step, no curriculum over L). pass = every (rule, L) at or above 'criterion' on the training split (strict episode accuracy), 'patience' evaluations in a row; then 'consolidate_steps' more steps, stopping only once the latest evaluation passes; 'max_steps' at the latest. fail_check: at 20000 steps a rule whose training-split accuracy averaged over L is below 0.5 stops the run ('failed'), to be reported instead of running on.",
