@@ -33,6 +33,12 @@ From any state (v3-M3 uses the labels DAgger-style: the forward pass executes PF
       signal, only the CA1 readouts.
 A jump back repeats the report of that landmark, so under the spec's scoring a replay episode with any such jump is
 wrong; tasks.route.score also gives the `lenient` count that drops repeats.
+
+Variant align = "none" (v3-M2's gradient diagnostic only; the tasks use the default "jump"): the controller does not
+jump onto the landmark it reads while walking. The step it first reads an item other than the landmark just left is
+its arrival: it counts and reports it there, 2 - 3 cells before the landmark, reads the heading from where it stands
+and walks on (or stops and answers). Its only jumps are the first one and the jumps back. tasks.route.score cannot
+score its replay episodes (the reports do not follow jumps); tasks.route_grad compares the reports with the answers.
 """
 
 from __future__ import annotations
@@ -53,17 +59,25 @@ START, ON, WALK, DONE = range(4)       # stages of the controller
 ANCHOR, ARRIVE = 0, 1                  # what the pending jump is: back to a known landmark, or on to a new one
 PLUS_X = move_index((1, 0))
 HPC_ALONE_VARIANTS = ("here", "begin_plus_x")
+ALIGNS = ("jump", "none")
 
 
 @dataclass(frozen=True)
 class ControllerParams:
     """blank_threshold: READ is BLANK where a_0 exceeds it (model spec v3.1 section 6). heading_min: a heading
     shorter than this means the route ends here. lost_after: blank steps in a row, while following a route, before
-    the controller jumps back to the landmark it left (task spec v2.0 section 4)."""
+    the controller jumps back to the landmark it left (task spec v2.0 section 4). align: "jump" (the spec's default):
+    a landmark read while walking is cued and jumped onto; "none": it is taken as reached where it is first read
+    (module docstring; a variant for v3-M2's gradient diagnostic)."""
 
     blank_threshold: float = 0.5
     heading_min: float = 0.5
     lost_after: int = 6
+    align: str = "jump"
+
+    def __post_init__(self):
+        if self.align not in ALIGNS:
+            raise ValueError(f"unknown align {self.align!r}; expected one of {ALIGNS}")
 
     @classmethod
     def from_dict(cls, d: dict) -> ControllerParams:
@@ -195,22 +209,11 @@ class RouteOracle:
                 self.stuck[i] = True
                 self.stage[i], self.done_q[i] = DONE, q
                 return STAY, 0, False, -1
-            if self.kind[i] == ARRIVE:
-                self.count[i] += 1
-            self.last[i] = item
-            self.reports[i].append((q, item))
-            replay = rule in REPLAY_RULES
-            v = self._heading(i, v_in, v_out)
-            if self._finished(i, item) or np.linalg.norm(v) < self.prm.heading_min:
-                self.stage[i], self.done_q[i] = DONE, q
-                self.held[i] = -1 if replay else item
-                return STAY, 0, False, item
-            self.head[i] = int(np.argmax(DIR_VEC @ v))
-            self.blank_run[i] = 0
-            self.stage[i] = WALK
-            return int(self.head[i]), 0, False, (item if replay else -1)
+            return self._arrive(i, q, item, v_in, v_out, counted=self.kind[i] == ARRIVE)
         # WALK: along the held direction, until an item other than the landmark just left is read
         if item >= 0 and item != self.last[i]:
+            if self.prm.align == "none":            # reached where it is read: no aligning jump
+                return self._arrive(i, q, item, v_in, v_out, counted=True)
             self.kind[i] = ARRIVE
             return JUMP, item, True, -1
         self.blank_run[i] = self.blank_run[i] + 1 if item < 0 else 0
@@ -220,6 +223,27 @@ class RouteOracle:
             self.kind[i] = ANCHOR
             return JUMP, int(self.last[i]), True, -1
         return int(self.head[i]), 0, False, -1
+
+    def _arrive(self, i: int, q: int, item: int, v_in: np.ndarray, v_out: np.ndarray,
+                counted: bool) -> tuple[int, int, bool, int]:
+        """The pointer reads the landmark `item` it was heading for (on it after a jump; align "none": where the item
+        is first read). counted: it was reached by walking. Report it, then stop (the rule is finished or the route
+        ends here) or take its heading and walk on."""
+        rule = self.batch.rule
+        if counted:
+            self.count[i] += 1
+        self.last[i] = item
+        self.reports[i].append((q, item))
+        replay = rule in REPLAY_RULES
+        v = self._heading(i, v_in, v_out)
+        if self._finished(i, item) or np.linalg.norm(v) < self.prm.heading_min:
+            self.stage[i], self.done_q[i] = DONE, q
+            self.held[i] = -1 if replay else item
+            return STAY, 0, False, item
+        self.head[i] = int(np.argmax(DIR_VEC @ v))
+        self.blank_run[i] = 0
+        self.stage[i] = WALK
+        return int(self.head[i]), 0, False, (item if replay else -1)
 
     def observe(self, t: int, out) -> None:
         """Follow the command and cue executed at step t (PFC's own in training)."""
