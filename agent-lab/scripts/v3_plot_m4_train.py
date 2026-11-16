@@ -42,7 +42,12 @@ HARD = {"B1": ("correct_empty", "n_empty", "'me' on an empty site"),
         "B3": ("correct_plain", "n_plain", "questions that are not a shortcut"),
         "B4": ("correct_plain", "n_plain", "questions that are not a shortcut")}
 RULE_TITLE = {"B1": "B1: where is X from me", "B3": "B3: is X or Y nearer", "B4": "B4: which side of Y is X"}
-SETTING_COLOR = [BLUE, AQUA, ORANGE, VIOLET]
+PINK = "#d6409f"
+# a colour and a line style per setting (the colour follows the setting, not its place in the list of runs); the two
+# continued runs share a colour and differ by the line style. A setting that is not listed takes the next of OTHER
+SETTING_STYLE = {"v3_m4_x32_all": (BLUE, "-"), "v3_m4_x32_b1": (PINK, "-"), "v3_m4_learned_all": (ORANGE, "-"),
+                 "v3_m4_x32_all_more": (AQUA, "-"), "v3_m4_x32_all_lr0p1": (AQUA, (0, (4, 2)))}
+OTHER = [VIOLET, BLUE, AQUA, ORANGE, PINK]
 SETTING_NAME = {"v3_m4_x32_all": "repeating r (x32), B1 + B3 + B4", "v3_m4_x32_b1": "repeating r (x32), B1 alone",
                 "v3_m4_learned_all": "learned P_r (control), B1 + B3 + B4",
                 "v3_m4_x32_all_more": "x32, all three: continued, same learning rate",
@@ -56,6 +61,9 @@ def load_run(path) -> dict:
     final = json.loads((d / "final_eval.json").read_text()) if (d / "final_eval.json").exists() else None
     setting = re.sub(r"^\d{8}-\d{6}_", "", re.sub(r"_s\d+$", "", d.name))
     cfg = meta["config"]
+    start = cfg.get("continue", {}).get("from_step")     # a continued run (scripts/v3_m4_continue.py): its evals.json
+    if start is not None:                                # begins with the source run's; those are the source's line
+        evals = [e for e in evals if e["step"] >= start]
     return {"dir": d, "seed": int(meta["seed"]), "setting": setting, "rules": cfg["train"]["rules"],
             "lengths": cfg["train"]["lengths"], "evals": evals, "final": final}
 
@@ -82,7 +90,8 @@ def series(run, fn):
 
 def plot_training(runs: list, base: dict | None, out: Path):
     settings = list(dict.fromkeys(r["setting"] for r in runs))
-    color = {s: SETTING_COLOR[i % len(SETTING_COLOR)] for i, s in enumerate(settings)}
+    unlisted = [s for s in settings if s not in SETTING_STYLE]
+    style = {s: SETTING_STYLE.get(s) or (OTHER[unlisted.index(s) % len(OTHER)], "-") for s in settings}
     fig, axes = plt.subplots(4, 3, figsize=(13.5, 11.5), sharex=True, sharey=True)
     fig.subplots_adjust(left=0.06, right=0.985, top=0.9, bottom=0.085, hspace=0.34, wspace=0.07)
     cols = (("train", None, "training region"), ("train", "hard", "training region: the harder questions"),
@@ -95,7 +104,7 @@ def plot_training(runs: list, base: dict | None, out: Path):
                     continue
                 num, den = (HARD[rule][0], HARD[rule][1]) if kind else ("correct", "n")
                 xs, ys = series(run, lambda rows: pooled(rows, rule, split, run["lengths"], num, den))
-                ax.plot(xs, ys, color=color[run["setting"]], lw=1.5, alpha=0.9)
+                ax.plot(xs, ys, color=style[run["setting"]][0], ls=style[run["setting"]][1], lw=1.5, alpha=0.9)
             if base and rule in base and kind is None:
                 b = base[rule]["test" if split == "test_region" else "train"]
                 for key, name in (("majority", "most frequent answer"), ("route_order", "later on the route = nearer"),
@@ -112,11 +121,12 @@ def plot_training(runs: list, base: dict | None, out: Path):
         for run in runs:
             old = [r for r in run["rules"] if r not in NEW]
             xs, ys = series(run, lambda rows: lowest(rows, old, split, run["lengths"]))
-            ax.plot(xs, ys, color=color[run["setting"]], lw=1.5, alpha=0.9)
+            ax.plot(xs, ys, color=style[run["setting"]][0], ls=style[run["setting"]][1], lw=1.5, alpha=0.9)
         ax.set_title(("The six old rules: the lowest of them\n" if j == 0 else "\n")
                      + ("training region" if split == "train" else "test region"), fontsize=9)
     axes[3, 1].axis("off")
-    axes[3, 1].legend(handles=[Line2D([], [], color=color[s], lw=2, label=SETTING_NAME.get(s, s)) for s in settings],
+    axes[3, 1].legend(handles=[Line2D([], [], color=style[s][0], ls=style[s][1], lw=2, label=SETTING_NAME.get(s, s))
+                               for s in settings],
                       loc="center", fontsize=9, title="one line per seed", title_fontsize=8.5)
     for ax in axes.ravel():
         ax.set_ylim(-0.03, 1.03)
