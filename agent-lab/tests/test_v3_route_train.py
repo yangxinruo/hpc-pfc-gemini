@@ -10,8 +10,8 @@ import pytest
 import torch
 
 from hpcpfc_lab.model.build import build_model
-from hpcpfc_lab.tasks.route import RULES
-from hpcpfc_lab.tasks.route_train import (draw_batch, eval_conditions, final_eval, learned_verdict,
+from hpcpfc_lab.tasks.route import RULES, make_route_batch
+from hpcpfc_lab.tasks.route_train import (draw_batch, eval_conditions, final_eval, final_report, learned_verdict,
                                           load_route_train_config, make_optimizer, make_route_pfc, periodic_eval,
                                           pooled, setup_exit1, train, train_step, trained_params)
 from hpcpfc_lab.tasks.seq import make_rng
@@ -136,6 +136,40 @@ def test_evaluation_rows(cfg):
     fe = final_eval(model, pfc, cfg, 0)
     assert {r["split"] for r in fe["rows"]} == {"train", "test_region", "test_items", "test_both"}   # no A3: no k_extrap
     assert all(len(r["ok"]) == r["n"] for r in fe["rows"])
+
+
+def test_final_evaluation_with_test_objects_drawn_afresh(cfg):
+    """scripts/v3_m3_reeval.py: "test" added to RouteParams.resample_sets. The test objects' episodes get their own
+    embeddings; the splits before the first changed item set keep their episodes; nothing else changes."""
+    raw = copy.deepcopy(cfg.raw)
+    raw["route"]["resample_sets"] = ["train", "test"]
+    fresh = load_route_train_config(raw)
+    assert fresh.route.resample_sets == ("train", "test") and cfg.route.resample_sets == ("train",)
+    assert fresh.model == cfg.model and fresh.train == cfg.train and fresh.eval == cfg.eval
+
+    model, pfc = setup(cfg)
+    E = model.cortex.E.detach().cpu().numpy()
+    n_items = model.cfg.n_items
+    fixed = make_route_batch("A1", 3, 0, 4, make_rng(0, 7), n_items, cfg.route, "train", "test", E)
+    drawn = make_route_batch("A1", 3, 0, 4, make_rng(0, 7), n_items, fresh.route, "train", "test", E)
+    lo, hi = cfg.route.item_sets["test"]
+    assert fixed.E is None and drawn.E.shape == (4, n_items + 3, E.shape[1])
+    assert np.array_equal(fixed.tokens, drawn.tokens) and (lo <= drawn.tokens[:, 1:-1]).all() \
+        and (drawn.tokens[:, 1:-1] < hi).all()                                     # the same objects' indices
+    assert np.allclose(np.abs(drawn.E[:, :n_items]), 1.0 / np.sqrt(E.shape[1]))    # fresh rows of E's distribution
+    assert not np.allclose(drawn.E[0, :n_items], drawn.E[1, :n_items])             # of their own per episode
+    assert np.array_equal(drawn.E[:, n_items:], np.broadcast_to(E[n_items:], drawn.E[:, n_items:].shape))   # markers
+
+    own, again = final_eval(model, pfc, cfg, 0), final_eval(model, pfc, fresh, 0)
+    key = lambda r: (r["split"], r["L"], r["rule"], r["delay_index"])
+    assert [key(r) for r in own["rows"]] == [key(r) for r in again["rows"]]
+    for a, b in zip(own["rows"], again["rows"]):
+        assert a["n"] == b["n"]
+        if a["split"] in ("train", "test_region"):
+            assert a["ok"] == b["ok"]
+    verdict, lines = final_report(again, fresh, raw, 0, {"step": 0, "stop": None})
+    assert verdict == learned_verdict(again["rows"], list(cfg.train.lengths), 0.98)
+    assert lines[0].startswith("final evaluation of seed 0 at step 0") and any("learned" in ln for ln in lines)
 
 
 def test_learned_verdict():

@@ -39,8 +39,8 @@ from hpcpfc_lab.model.counts import model_counts
 from hpcpfc_lab.paths import git_state, new_run_dir, write_run_meta
 from hpcpfc_lab.report import jsonable
 from hpcpfc_lab.tasks.m2_train import load_params
-from hpcpfc_lab.tasks.route_train import (config_summary, final_eval, format_eval, learned_verdict,
-                                          load_route_train_config, make_route_pfc, setup_exit1, train)
+from hpcpfc_lab.tasks.route_train import (config_summary, final_eval, final_report, load_route_train_config,
+                                          make_route_pfc, setup_exit1, train)
 
 
 def main():
@@ -140,21 +140,9 @@ def main():
                         end_step=end_step)
         log(f"training: {time.time() - t0:.0f} s; final evaluation ...")
         fe = final_eval(model, pfc, c, seed)
-        learned = raw.get("learned", {})
-        verdict = learned_verdict(fe["rows"], learned.get("lengths", list(c.train.lengths)),
-                                  float(learned.get("criterion", 0.98)), learned.get("splits"))
+        verdict, lines = final_report(fe, c, raw, seed, res)
         (run_dir / "final_eval.json").write_text(json.dumps({"seed": seed, **res, **fe, "learned": verdict},
                                                             default=jsonable))
-        lines = [f"final evaluation of seed {seed} at step {res['step']} (stop: {res['stop']}); strict episode "
-                 f"accuracy per (split, rule) and L; {c.eval.final_n} episodes per (rule, L, delay, split)"]
-        lines += format_eval(fe, c.eval, c.train.rules)
-        lines.append(f"learned (every (rule, split, L) of L {learned.get('lengths', list(c.train.lengths))} >= "
-                     f"{verdict['criterion']}; B0 with an item / empty apart): {'YES' if verdict['pass'] else 'NO'}; "
-                     f"lowest cell {verdict['min']:.3f} of {verdict['n_cells']}")
-        for split, rule, L, which, a in verdict["failed"][:40]:
-            lines.append(f"  below the criterion: {split} {rule} L{L} ({which}) {a:.3f}")
-        if len(verdict["failed"]) > 40:
-            lines.append(f"  ... and {len(verdict['failed']) - 40} more cells (all in final_eval.json)")
         (run_dir / "final_report.txt").write_text("\n".join(lines) + "\n")
         log(f"final evaluation: {fe['seconds']:.0f} s")
         for line in lines:

@@ -35,6 +35,12 @@ continues a finished one from its last checkpoint for a fixed number of steps wi
 `start` and `end_step`; scripts/v3_m3_train.py --anneal-from), everything else unchanged, and is evaluated by the same
 final evaluation (the same episodes: FINAL_KEY does not depend on the step). Both results are reported.
 
+Test objects drawn afresh (user 2026-11-15, after one seed's failures on the test objects came from a single one of
+the 20 fixed vectors): scripts/v3_m3_reeval.py repeats the final evaluation of a finished run's checkpoint with "test"
+added to RouteParams.resample_sets, i.e. the test objects get fresh embeddings per episode like the training objects.
+The training objects are already fresh vectors of the same distribution in every episode, so the splits test_items and
+test_both then measure the same thing as train and test_region, on other episodes (object indices 80 .. 99 only).
+
 Random streams (all from the run's seed): training batches make_rng(seed, TRAIN_KEY); evaluation episodes
 make_rng(seed, EVAL_KEY, step); the final evaluation make_rng(seed, FINAL_KEY). PFC's noise during an evaluation
 comes from a forked torch generator, so evaluating does not change the training run, and a run resumed from
@@ -524,6 +530,26 @@ def learned_verdict(rows: list[dict], lengths, criterion: float = 0.98, splits=N
     failed = sorted((*k, a) for k, a in cells.items() if a < criterion)
     return {"pass": bool(cells) and not failed, "min": min(cells.values()) if cells else None,
             "n_cells": len(cells), "failed": failed, "criterion": criterion}
+
+
+def final_report(fe: dict, c: RouteTrainConfig, raw: dict, seed: int, res: dict) -> tuple[dict, list[str]]:
+    """The "learned" verdict of a final evaluation `fe` (the config block "learned": lengths, criterion, splits;
+    default: the training lengths, 0.98, every split of the training range of k) and the lines of final_report.txt.
+    res: {"step", "stop"} of the evaluated checkpoint."""
+    learned = raw.get("learned", {})
+    lengths = learned.get("lengths", list(c.train.lengths))
+    verdict = learned_verdict(fe["rows"], lengths, float(learned.get("criterion", 0.98)), learned.get("splits"))
+    lines = [f"final evaluation of seed {seed} at step {res['step']} (stop: {res['stop']}); strict episode "
+             f"accuracy per (split, rule) and L; {c.eval.final_n} episodes per (rule, L, delay, split)"]
+    lines += format_eval(fe, c.eval, c.train.rules)
+    lines.append(f"learned (every (rule, split, L) of L {lengths} >= {verdict['criterion']}; B0 with an item / empty "
+                 f"apart): {'YES' if verdict['pass'] else 'NO'}; lowest cell {verdict['min']:.3f} of "
+                 f"{verdict['n_cells']}")
+    for split, rule, L, which, a in verdict["failed"][:40]:
+        lines.append(f"  below the criterion: {split} {rule} L{L} ({which}) {a:.3f}")
+    if len(verdict["failed"]) > 40:
+        lines.append(f"  ... and {len(verdict['failed']) - 40} more cells (all in final_eval.json)")
+    return verdict, lines
 
 
 # ---- the training loop ----------------------------------------------------------------------------------------------
