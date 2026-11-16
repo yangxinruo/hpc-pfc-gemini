@@ -3,8 +3,15 @@
 Run from agent-lab/:
     .venv/bin/python -m scripts.v3_plot_m4 --exit1 <run of v3_m4_exit1> [--swap <runs of v3_m4_swap_r, one per seed>]
         [--out <directory>]
+    .venv/bin/python -m scripts.v3_plot_m4 --ceiling <run of v3_m4_ceiling> [--out <directory>]
 
-Writes <exit1 run>/figures/ (or --out):
+--ceiling writes <ceiling run>/figures/ (or --out):
+    v3_m4_ceiling.png   part 2: B1, B3, B4 with the scripted controller's commands and a reader of r in the answer's
+                        place, per source of P_r and way of reading: accuracy in the training and in the test region,
+                        with the baselines that need no r
+    v3_m4_ceiling.txt   the numbers as text (the run's report.txt)
+
+--exit1 writes <exit1 run>/figures/ (or --out):
     v3_m4_exit1.png     part 1 in one figure: (a) the fitted r along x for a format that repeats with the shift between
                         the regions and for the control that does not; (b) per question, the accuracy of the readers
                         trained in the training region only, in the training and in the test region, for the learned
@@ -198,13 +205,85 @@ def report(run: dict, sw: dict | None) -> str:
     return "\n".join(out)
 
 
+# ---- part 2: the no-training ceiling of B1, B3, B4 ------------------------------------------------------------------
+
+CEIL_SOURCE = {"learned_s0": "learned P_r, seed 0", "learned_s1": "learned P_r, seed 1",
+               "learned_s2": "learned P_r, seed 2", "x32": "x periods 32", "x32_16": "x periods 32, 16",
+               "x64_32_16": "control: x periods 64, 32, 16"}
+CEIL_PANELS = (("B1", "direct", "B1: where is X from me\n(dx, dy) in sites"),
+               ("B3", "direct", "B3: is X or Y nearer\nread directly"),
+               ("B3", "via_disp", "B3\nthrough the two displacements"),
+               ("B4", "direct", "B4: which side of Y is X\nread directly"),
+               ("B4", "via_disp", "B4\nthrough the displacement"))
+BASE_NAME = {"majority": "most frequent\nanswer", "route_order": "later on the\nroute = nearer",
+             "heading": "stored\nheading"}
+
+
+def plot_ceiling(run_dir: Path, out: Path):
+    res = json.loads((run_dir / "results.json").read_text())
+    rows, base, prm = res["rows"], res["baselines"], res["ceiling"]
+    sources = list(prm["sources"])
+    fig, axes = plt.subplots(1, len(CEIL_PANELS), figsize=(15.5, 5.3), sharey=True)
+    fig.subplots_adjust(left=0.165, right=0.99, top=0.77, bottom=0.19, wspace=0.08)
+    for ax, (rule, style, title) in zip(axes, CEIL_PANELS):
+        for i, src in enumerate(sources):
+            mine = [r for r in rows if (r["source"], r["rule"], r["style"]) == (src, rule, style)]
+            for dy, region, color in ((-0.14, "train", BLUE), (0.14, "test", ORANGE)):
+                vals = [r[f"{region}|trained_L"] for r in mine]
+                ax.plot(vals, np.full(len(vals), i + dy), ls="none", marker="o", ms=6.5, color=color,
+                        markeredgecolor=SURFACE, markeredgewidth=1.0, zorder=3, clip_on=False)
+            if mine:
+                ax.text(1.07, i + 0.14, f"{min(r['test|trained_L'] for r in mine):.2f}", fontsize=7.8, color=INK,
+                        va="center", ha="left")
+        b = base[rule]["test"]
+        short = "route_order" if rule == "B3" else "heading" if rule == "B4" else None
+        for key in ("majority", short):
+            if key is None:
+                continue
+            ax.axvline(b[key], color=MUTED, lw=1.0, zorder=1)
+            right_of_line = key != "majority" or b[key] < 0.4      # the two labels of a panel point apart
+            ax.text(b[key] + (0.02 if right_of_line else -0.02), -1.5, f"{BASE_NAME[key]}\n{b[key]:.2f}", fontsize=7,
+                    color=INK2, ha="left" if right_of_line else "right", va="top", linespacing=1.15)
+        ax.set_xlim(-0.03, 1.22)
+        ax.set_xticks([0, 0.25, 0.5, 0.75, 1.0], ["0", "", "0.5", "", "1"])
+        ax.set_ylim(len(sources) - 0.4, -1.6)
+        ax.set_yticks(range(len(sources)), [CEIL_SOURCE.get(s, s) for s in sources], fontsize=8.5)
+        ax.grid(axis="y", visible=False)
+        ax.set_title(title, fontsize=9)
+        ax.set_xlabel("episodes answered right")
+    axes[0].legend(handles=[Line2D([], [], ls="none", marker="o", color=BLUE, label="training region (held-out "
+                                                                                    "episodes)"),
+                            Line2D([], [], ls="none", marker="o", color=ORANGE, label="test region")],
+                   loc="upper left", bbox_to_anchor=(-0.9, -0.2), ncol=2, fontsize=8.5, columnspacing=1.5)
+    fig.suptitle("B1, B3, B4 without training PFC: the scripted controller's commands in the model, and a reader of r "
+                 "(MLP, trained on the training region) in the answer's place", x=0.01, ha="left", fontsize=10.5,
+                 fontweight="bold", y=0.985)
+    fig.text(0.01, 0.905, f"One dot per reader ({prm['readers_per']} per source). Number at the right: the lowest "
+                          f"test-region accuracy. Grey lines: what needs no r, on the test region's episodes. "
+                          f"Episodes of L {prm['train_lengths']}.", fontsize=8.2, color=INK2)
+    out.mkdir(parents=True, exist_ok=True)
+    fig.savefig(out / "v3_m4_ceiling.png", dpi=150)
+    plt.close(fig)
+    text = (run_dir / "report.txt").read_text()
+    (out / "v3_m4_ceiling.txt").write_text(text)
+    print(f"figures: {out}")
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--exit1", required=True, help="run directory of scripts/v3_m4_exit1.py")
+    ap.add_argument("--exit1", default=None, help="run directory of scripts/v3_m4_exit1.py")
     ap.add_argument("--swap", nargs="*", default=[], help="run directories of scripts/v3_m4_swap_r.py, one per seed")
-    ap.add_argument("--out", default=None, help="default: <exit1 run>/figures")
+    ap.add_argument("--ceiling", default=None, help="run directory of scripts/v3_m4_ceiling.py")
+    ap.add_argument("--out", default=None, help="default: <run>/figures")
     ap.add_argument("--y", type=int, default=18, help="the row of (a): r along x at this y")
     args = ap.parse_args()
+    if not (args.exit1 or args.ceiling):
+        ap.error("give --exit1 and / or --ceiling")
+    if args.ceiling:
+        d = Path(args.ceiling).expanduser().resolve()
+        plot_ceiling(d, Path(args.out) if args.out else d / "figures")
+    if not args.exit1:
+        return
     run = load_exit1(args.exit1)
     sw = load_swaps(args.swap) if args.swap else None
     out = Path(args.out) if args.out else run["dir"] / "figures"
