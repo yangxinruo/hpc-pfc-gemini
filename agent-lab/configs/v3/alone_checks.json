@@ -1,0 +1,31 @@
+{
+  "_doc": "Checks without training of the control 'PFC alone' (hpcpfc_lab/tasks/v3_alone_check.py; scripts/v3_alone_check.py, scripts/v3_alone_overfit.py). The model, tasks, exit 1 and training settings are those of the training config named in 'train_config' (relative to agent-lab/), so the checks run exactly what the training runs.",
+  "train_config": "configs/v3/alone_train.json",
+  "checks": {
+    "_doc": "AloneCheckParams. reads: 4 batches of 96 episodes over every evaluated length (L = 12 too), the stand-in's logits 30 x one-hot. lesion: 96 episodes, random commands and cues on every step. main: the main network's final.pt on 50 episodes per (rule, L, delay) of the splits train and test_region, intact with 16 and with 32 CA1 cells, and under the lesion with both scorings; 'about 0' = at most 0.05 per rule (chance of a single answer is 1 / 103). timing: 5 optimizer steps. overfit: 4 episodes of each rule at L = 3, delay 0 (B0: 1 segment), 3000 steps; pass = mean strict accuracy over the last 100 steps >= 0.98.",
+    "read_batches": 4,
+    "read_batch": 96,
+    "read_scale": 30.0,
+    "floor_slack": 0.01,
+    "b0_read_pass": 0.98,
+    "lesion_batch": 96,
+    "pointer_tol": 1e-9,
+    "main_final_n": 50,
+    "main_splits": ["train", "test_region"],
+    "main_n_a": 32,
+    "lesioned_max": 0.05,
+    "timing_steps": 5,
+    "overfit_per_rule": 4,
+    "overfit_L": 3,
+    "overfit_steps": 3000,
+    "overfit_tail": 100,
+    "overfit_pass": 0.98
+  },
+  "main_runs": {
+    "_doc": "the main network's finished runs (v3-M3, after the annealing phase), relative to $HPC_PFC_RUNS, per seed: their checkpoints/final.pt are what the check 'main' loads and what the comparison's figures use.",
+    "0": "lab/20261115-121130_v3_m3_anneal_s0",
+    "1": "lab/20261115-124524_v3_m3_anneal_s1",
+    "2": "lab/20261115-131915_v3_m3_anneal_s2"
+  },
+  "seeds": [0, 1, 2]
+}

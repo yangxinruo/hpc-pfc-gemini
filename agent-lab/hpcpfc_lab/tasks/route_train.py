@@ -361,6 +361,39 @@ _COUNTS = ("n", "correct", "lenient", "answered", "agree", "labelled", "n_item",
            "correct_none", "n_far", "correct_far", "n_right_count")
 
 
+def eval_groups(model, rp: RouteParams, conds: list[dict], counts: list[int], rng: np.random.Generator,
+                batch_max: int) -> list[tuple]:
+    """Fresh episodes of each condition, counts[i] per (condition, delay index i), in groups of at most batch_max:
+    [(condition index, delay index, RouteBatch)] in the order they are drawn from rng."""
+    E_fixed = model.cortex.E.detach().cpu().numpy()
+    groups = []
+    for ci, c in enumerate(conds):
+        for di, n in enumerate(counts):
+            left = int(n)
+            while left > 0:
+                b = make_route_batch(c["rule"], c["L"], delay_of(rp, c["rule"], di), min(left, batch_max), rng,
+                                     model.cfg.n_items, rp, c["region"], c["items"], E_fixed, c["k_range"])
+                groups.append((ci, di, b))
+                left -= b.B
+    return groups
+
+
+def pack_groups(groups: list[tuple], batch_max: int) -> list[list[tuple]]:
+    """The groups of eval_groups sorted by length (less padding) and packed into rollouts of at most batch_max
+    episodes."""
+    groups = sorted(groups, key=lambda g: g[2].T)
+    packs, pack, size = [], [], 0
+    for g in groups:
+        if size + g[2].B > batch_max and pack:
+            packs.append(pack)
+            pack, size = [], 0
+        pack.append(g)
+        size += g[2].B
+    if pack:
+        packs.append(pack)
+    return packs
+
+
 def run_eval(model, pfc, rp: RouteParams, cp: ControllerParams, conds: list[dict], counts: list[int],
              rng: np.random.Generator, noise_seed: int, batch_max: int, keep_episodes: bool = False) -> list[dict]:
     """PFC's own run on fresh episodes of each condition, counts[i] episodes per (condition, delay index i).
@@ -372,25 +405,7 @@ def run_eval(model, pfc, rp: RouteParams, cp: ControllerParams, conds: list[dict
     replay rules: n_right_count (episodes that reported exactly as many items as the route has).
     keep_episodes: also per episode "ok" (strict), and "lenient_ok" (replay), "k" (A3), "far" (B2), "has_item" (B0)."""
     E_fixed = model.cortex.E.detach().cpu().numpy()
-    groups = []
-    for ci, c in enumerate(conds):
-        for di, n in enumerate(counts):
-            left = int(n)
-            while left > 0:
-                b = make_route_batch(c["rule"], c["L"], delay_of(rp, c["rule"], di), min(left, batch_max), rng,
-                                     model.cfg.n_items, rp, c["region"], c["items"], E_fixed, c["k_range"])
-                groups.append((ci, di, b))
-                left -= b.B
-    groups.sort(key=lambda g: g[2].T)          # pack groups of similar length together (less padding)
-    packs, pack, size = [], [], 0
-    for g in groups:
-        if size + g[2].B > batch_max and pack:
-            packs.append(pack)
-            pack, size = [], 0
-        pack.append(g)
-        size += g[2].B
-    if pack:
-        packs.append(pack)
+    packs = pack_groups(eval_groups(model, rp, conds, counts, rng, batch_max), batch_max)
 
     acc = {}
     with torch.random.fork_rng(devices=[]), torch.no_grad():

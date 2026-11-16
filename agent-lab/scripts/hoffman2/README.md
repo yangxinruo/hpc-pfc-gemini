@@ -56,6 +56,44 @@ $R -a /tmp/m2e-cue-s2/ h2agent:data/hpc-pfc/m2e-cue-s2/
 4. `ssh h2agent "submit runs/hpc-pfc/<runid> job.sh --dry-run"`，再去掉 `--dry-run`；超过 24 小时用 `--chain N`。
    训练在离时限 `MARGIN_SEC` 秒时停在一步的边界、写 `latest.pt`，下一个作业从那里接着跑；跑完写 `DONE`，后面的作业直接退出。
 
+## PFC alone（v3-M3 的对照，2026-11-15 起）
+
+入口是 `scripts.v3_alone_train`（`configs/v3/alone_train.json`、`alone_long.json`），作业脚本是 `alone_job.sh`：
+一个 array 任务跑一个 run，任务 i 读 `sweep.txt` 的第 i + 1 行（`CONFIG N_Z TAG SEED`）。和上面不同的地方：
+
+- **出口 1 的预训练文件**：config 在 `$HPC_PFC_RUNS/lab/20261113-232951_v3_m0_exit1/` 下找 `exit1_v3.3_seed<seed>.pt`。
+  把这几个文件放到 data 区，作业开始时自己复制到 run 的 `outputs/lab/` 下：
+  ```bash
+  R=/opt/homebrew/bin/rsync
+  SRC=~/Dev/runs/hpc_pfc/lab/20261113-232951_v3_m0_exit1
+  $R -a --include='exit1_v3.3_seed[0-2].pt' --exclude='*' $SRC/ h2agent:data/hpc-pfc/v3-m0-exit1/
+  ```
+- staging 目录里放 `job.sh`（复制 `alone_job.sh`）、`sweep.txt` 和 `job.conf`：
+  ```bash
+  EXIT1_DATA=v3-m0-exit1
+  EXIT1_NAME=20261113-232951_v3_m0_exit1
+  EXTRA_ARGS=""
+  MARGIN_SEC=3600
+  ```
+  `sweep.txt` 例如（12 行：三个宽度和加长组，各 3 个 seed）：
+  ```text
+  configs/v3/alone_train.json 128 v3_alone_z128 0
+  configs/v3/alone_train.json 256 v3_alone_z256 0
+  configs/v3/alone_long.json 128 v3_alone_long_z128 0
+  ```
+- pilot：同一个脚本，`--array` 只留每种设置一行，`--time=00:45:00`，
+  `EXTRA_ARGS="--steps 30 --anneal-steps 0 --eval-every 30 --final-n 1"`。
+- 训练在离时限 `MARGIN_SEC` 秒时停下；最终评估要在剩下的时间里跑完。没跑完的话，下一个作业看到 `final.pt` 只补评估。
+- **主网络在更长路线上的重新评估**（不训练）：`reeval_job.sh`。把主网络三个 run 的 `run_meta.json` 和
+  `checkpoints/final.pt` 放到 data 区（`data/hpc-pfc/v3-m3-main/<run 名>/`），`sweep.txt` 每行 `RUN_NAME SEED`，`job.conf`：
+  ```bash
+  MAIN_DATA=v3-m3-main
+  EXIT1_DATA=v3-m0-exit1
+  EXIT1_NAME=20261113-232951_v3_m0_exit1
+  TAG=v3_m3_reeval_long
+  REEVAL_ARGS="--resample-sets train test --lengths 2 3 4 6 8 12 16 20 24 --n-a 32"
+  ```
+
 ## 取回
 
 ```bash

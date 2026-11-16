@@ -1,0 +1,73 @@
+{
+  "_doc": "The control 'PFC alone' of v3-M3 (user 2026-11-15; hpcpfc_lab/tasks/route_alone.py, scripts/v3_alone_train.py): a GRU PFC that reads nothing from HPC in the query phase and whose commands do not move the pointer there, trained from scratch on the answers of the same six route tasks as the main network. Everything not named here is configs/v3/m3_train.json's: the blocks 'route', 'exit1', 'eval' and 'run' are copies, with the three changes marked below. The GRU width is model.n_z (128 = the main network's; scripts/v3_alone_train.py --n-z 256 / 512 for the wider ones). The blocks 'controller' and 'curriculum' of the main network's config have no use here (no imitation, no stop rule).",
+  "preset": "v3.3",
+  "model": {
+    "_doc": "lesion 'pfc_alone' (ModelConfig.lesion, model/step.py): on query steps PFC reads 0 for x_rec, r, n, the blank signal a_0 and the headings v_in / v_out, and its command does not move MEC. n_a: CA1 cells, as the main network (an episode uses L + 2 <= 14).",
+    "lesion": "pfc_alone",
+    "n_a": 16,
+    "n_z": 128
+  },
+  "route": {
+    "_doc": "as configs/v3/m3_train.json, with one change: resample_sets has 'test' too, so the test objects get fresh embeddings per episode like the training objects (the user's decision of 2026-11-15 for the main network's evaluation, scripts/v3_m3_reeval.py; training episodes only use the set 'train' and are drawn exactly as the main network's).",
+    "site_gap": 8,
+    "site_origin": 2,
+    "n_sites": 8,
+    "regions": {"train": [0, 4], "test": [4, 8]},
+    "lengths": [2, 3, 4, 6, 8, 12],
+    "delays": [0, 5, 20],
+    "b0_segments": [1, 2, 3],
+    "item_sets": {"train": [0, 100], "test": [80, 100]},
+    "resample_sets": ["train", "test"],
+    "query_slack": 8,
+    "k_scale": 12,
+    "b2_far_frac": 0.5,
+    "read_radius": 2,
+    "max_redraw": 1000
+  },
+  "exit1": {
+    "_doc": "as the main network: the P_r pretrained in v3-M0 for the model of the same seed, rescaled to RMS 1 and frozen. PFC alone reads r in the study and the delay only.",
+    "pretrained": "lab/20261113-232951_v3_m0_exit1/exit1_v3.3_seed{seed}.pt",
+    "rms": 1.0,
+    "freeze": true
+  },
+  "train": {
+    "_doc": "RouteTrainParams, the main network's values: each episode of a batch draws (rule, L, delay) uniformly, 6 rules x 5 lengths x 3 delays; training region, training objects, A3 with k <= k_max; Adam, global gradient-norm clipping. lr is the first phase's (block 'alone'). Not used here: lambda_aux, hpc_grad, lr_warmup, force_* (no imitation terms, nothing goes back through HPC).",
+    "rules": ["A1", "A2", "A3", "A5", "B0", "B2"],
+    "lengths": [2, 3, 4, 6, 8],
+    "region": "train",
+    "items": "train",
+    "batch": 64,
+    "lr": 0.001,
+    "grad_clip": 1.0,
+    "k_max": 6
+  },
+  "alone": {
+    "_doc": "AloneParams: a fixed number of steps instead of the main network's stop rule (user 2026-11-15): 'steps' at train.lr, then 'anneal_steps' at train.lr * anneal_lr_scale. The main network's three seeds stopped at 22500 / 16750 / 21000 steps and were then annealed for 3000 at a tenth of the learning rate.",
+    "steps": 25000,
+    "anneal_steps": 3000,
+    "anneal_lr_scale": 0.1
+  },
+  "eval": {
+    "_doc": "RouteEvalParams, as configs/v3/m3_train.json with one change: 'every' is 500 instead of 250 (the periodic evaluations only draw the learning curves here; nothing is decided on them). L = 12 is not trained. The final evaluation runs every split with final_n episodes per (rule, L, delay, split): the same episodes as the main network's final evaluation with fresh test objects.",
+    "lengths": [2, 3, 4, 6, 8, 12],
+    "splits": {
+      "train": {"region": "train", "items": "train", "k": "train"},
+      "test_region": {"region": "test", "items": "train", "k": "train"},
+      "test_items": {"region": "train", "items": "test", "k": "train"},
+      "test_both": {"region": "test", "items": "test", "k": "train"},
+      "k_extrap": {"region": "train", "items": "train", "k": "extrap"}
+    },
+    "periodic_splits": ["train", "test_region", "test_items"],
+    "every": 500,
+    "n": 64,
+    "final_n": 200,
+    "batch_max": 128
+  },
+  "run": {
+    "_doc": "as configs/v3/m3_train.json: checkpoints/latest.pt every checkpoint_every steps, a kept step<N>.pt every keep_every steps (so step025000.pt is the state before the annealing).",
+    "checkpoint_every": 250,
+    "log_every": 50,
+    "keep_every": 1000
+  },
+  "seeds": [0, 1, 2]
+}
