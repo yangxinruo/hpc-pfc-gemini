@@ -43,7 +43,9 @@ export PYTHONPATH="$H2AGENT_CODE_DIR/agent-lab"     # python -m does not find sc
 
 # the pretrained exit 1 of this seed, where the config looks for it (each task copies its own seed's file only)
 mkdir -p "$HPC_PFC_RUNS/lab/$EXIT1_NAME"
-cp -n "$H2AGENT_DATA_DIR/$EXIT1_DATA/exit1_v3.3_seed${SEED}.pt" "$HPC_PFC_RUNS/lab/$EXIT1_NAME/"
+EXIT1_FILE="exit1_v3.3_seed${SEED}.pt"
+[[ -f "$HPC_PFC_RUNS/lab/$EXIT1_NAME/$EXIT1_FILE" ]] ||
+    cp "$H2AGENT_DATA_DIR/$EXIT1_DATA/$EXIT1_FILE" "$HPC_PFC_RUNS/lab/$EXIT1_NAME/"
 
 latest_run() { ls -d "$HPC_PFC_RUNS"/lab/*_"${TAG}"_s"${SEED}" 2>/dev/null | sort | tail -n 1 || true; }
 ARGS=(--threads "$SLURM_CPUS_PER_TASK" --hours "$HOURS")

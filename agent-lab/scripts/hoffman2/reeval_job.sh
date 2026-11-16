@@ -36,7 +36,9 @@ cd "$H2AGENT_CODE_DIR/agent-lab"
 export PYTHONPATH="$H2AGENT_CODE_DIR/agent-lab"
 
 mkdir -p "$HPC_PFC_RUNS/lab/$EXIT1_NAME"
-cp -n "$H2AGENT_DATA_DIR/$EXIT1_DATA/exit1_v3.3_seed${SEED}.pt" "$HPC_PFC_RUNS/lab/$EXIT1_NAME/"
+EXIT1_FILE="exit1_v3.3_seed${SEED}.pt"
+[[ -f "$HPC_PFC_RUNS/lab/$EXIT1_NAME/$EXIT1_FILE" ]] ||
+    cp "$H2AGENT_DATA_DIR/$EXIT1_DATA/$EXIT1_FILE" "$HPC_PFC_RUNS/lab/$EXIT1_NAME/"
 
 DONE_RUN=$(ls -d "$HPC_PFC_RUNS"/lab/*_"${TAG}"_s"${SEED}" 2>/dev/null | sort | tail -n 1 || true)
 if [[ -n "$DONE_RUN" && -f "$DONE_RUN/final_eval.json" ]]; then

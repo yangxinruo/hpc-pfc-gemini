@@ -148,9 +148,9 @@ def plot_positions(series: list, out: Path, lengths=(4, 8, 12), split: str = "tr
             ax.set_title(f"{RULE_NAME[rule]}, L = {L}")
             if j == 0:
                 ax.set_ylabel("episodes with this answer right")
-            if i == len(REPLAY_RULES) - 1:
-                ax.set_xlabel("item said, in the order said (B = BEGIN, E = END, numbers = place on the route)")
-    axes[0, 0].legend(loc="lower left")
+    fig.supxlabel("item said, in the order said (B = BEGIN, E = END, numbers = place on the route)", fontsize=9,
+                  color=INK2)
+    axes[0, 0].legend(loc="center left")
     fig.suptitle("PFC alone, replay rules: which answers of the list are right (training region, seeds pooled)",
                  x=0.008, ha="left", fontsize=12, fontweight="bold")
     fig.tight_layout(rect=(0, 0, 1, 0.95))
@@ -301,8 +301,9 @@ def plot_checks(check_dir: Path | None, overfit_dirs: list, out: Path):
                                                  ("one_step_late", "the same, one step late", NEUTRAL))):
                 ax_r.bar(x + (k - 0.5) * 0.38, [frac(v, rule) for rule in RULES], 0.36, color=col, label=label)
             ax_r.set_xticks(x, RULES)
-            ax_r.set_ylim(0, 1.12)
-            ax_r.legend(loc="upper right", ncol=2)
+            ax_r.set_ylim(0, 1.25)
+            ax_r.set_yticks(np.arange(0, 1.01, 0.2))
+            ax_r.legend(loc="upper left", ncol=2)
             ax_r.set_title("a stand-in that knows the list")
             ax_r.set_ylabel("episodes right")
             b0 = [r["reads"]["b0_from_read"] for r in R]
@@ -333,8 +334,9 @@ def plot_checks(check_dir: Path | None, overfit_dirs: list, out: Path):
                 ax_m.bar(x + (k - 1) * 0.27, [np.mean([r["main"][m][rule] for r in R]) for rule in RULES], 0.25,
                          color=col, label=label)
             ax_m.set_xticks(x, RULES)
-            ax_m.set_ylim(0, 1.12)
-            ax_m.legend(loc="upper center", ncol=1)
+            ax_m.set_ylim(0, 1.5)
+            ax_m.set_yticks(np.arange(0, 1.01, 0.2))
+            ax_m.legend(loc="upper left", ncol=1)
             ax_m.set_title("the main network's trained PFC")
             ax_m.set_ylabel("episodes right")
             note(ax_m, "Expected under the lesion: about 0 except B0. With 32 CA1 cells instead of 16: "
