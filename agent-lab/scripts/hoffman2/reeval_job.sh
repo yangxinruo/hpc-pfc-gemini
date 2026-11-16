@@ -37,8 +37,12 @@ export PYTHONPATH="$H2AGENT_CODE_DIR/agent-lab"
 
 mkdir -p "$HPC_PFC_RUNS/lab/$EXIT1_NAME"
 EXIT1_FILE="exit1_v3.3_seed${SEED}.pt"
-[[ -f "$HPC_PFC_RUNS/lab/$EXIT1_NAME/$EXIT1_FILE" ]] ||
-    cp "$H2AGENT_DATA_DIR/$EXIT1_DATA/$EXIT1_FILE" "$HPC_PFC_RUNS/lab/$EXIT1_NAME/"
+# several tasks of one seed may start in the same second: copy under a name of this task, then rename (atomic)
+if [[ ! -f "$HPC_PFC_RUNS/lab/$EXIT1_NAME/$EXIT1_FILE" ]]; then
+    TMP="$HPC_PFC_RUNS/lab/$EXIT1_NAME/.$EXIT1_FILE.task$SLURM_ARRAY_TASK_ID"
+    cp "$H2AGENT_DATA_DIR/$EXIT1_DATA/$EXIT1_FILE" "$TMP"
+    mv -f "$TMP" "$HPC_PFC_RUNS/lab/$EXIT1_NAME/$EXIT1_FILE"
+fi
 
 DONE_RUN=$(ls -d "$HPC_PFC_RUNS"/lab/*_"${TAG}"_s"${SEED}" 2>/dev/null | sort | tail -n 1 || true)
 if [[ -n "$DONE_RUN" && -f "$DONE_RUN/final_eval.json" ]]; then

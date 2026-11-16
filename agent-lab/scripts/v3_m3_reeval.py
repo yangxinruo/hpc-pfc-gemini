@@ -12,6 +12,10 @@ configs/v3/alone_long.json): the evaluated L and the number of CA1 cells of this
 CA1 cells; the checkpoint holds PFC's parameters and exit 1's only, so it loads into a model with more cells, and
 more cells change no episode's outcome (scripts/v3_alone_check.py, check "main"). With the same lengths, splits and
 item sets as configs/v3/alone_long.json the episodes are those of that config's final evaluation.
+--chunk N: the episodes of N conditions (split, L, rule) are drawn and run at a time instead of all being drawn first
+(every episode with fresh objects holds its own embedding, about 0.1 MB: 9 GB for the 87600 episodes of the usual
+final evaluation, 13 GB with the longer routes). The episodes are the same; which of PFC's noise draws an episode
+gets is not, so a chunked evaluation does not reproduce an unchunked one's outcomes episode by episode.
 
 --resample-sets: RouteParams.resample_sets of this evaluation, the item sets whose episodes get fresh object
 embeddings. The training runs use ("train",): the test objects are the model's 20 fixed vectors (rows 80 .. 99 of E).
@@ -69,6 +73,8 @@ def main():
     ap.add_argument("--lengths", type=int, nargs="*", default=None, help="override eval.lengths: the evaluated L "
                     "(longer routes than the run trained on need --n-a >= L + 2)")
     ap.add_argument("--n-a", type=int, default=None, help="override model.n_a, the number of CA1 cells")
+    ap.add_argument("--chunk", type=int, default=None, help="draw and run the episodes of this many conditions "
+                    "(split, L, rule) at a time (default: all at once; the same episodes, less memory)")
     ap.add_argument("--threads", type=int, default=4, help="torch threads")
     ap.add_argument("--tag", default="v3_m3_reeval")
     args = ap.parse_args()
@@ -105,7 +111,7 @@ def main():
                              "evaluation's, the '..._before' ones the source run's. No training.",
                      "from": src.name, "checkpoint": args.checkpoint, "step": res["step"],
                      "resample_sets_before": before, "lengths_before": list(source.eval.lengths),
-                     "n_a_before": source.model.n_a}
+                     "n_a_before": source.model.n_a, "chunk": args.chunk}
 
     run_dir = new_run_dir(f"{args.tag}_s{seed}")
     write_run_meta(run_dir, raw, seed, extra={"threads": args.threads, "exit1": exit1, "reeval_from": str(src)})
@@ -122,7 +128,7 @@ def main():
             f"{res['stop']}); object sets with fresh embeddings per episode: {list(c.route.resample_sets)} (the run's "
             f"own: {before}); evaluated L {list(c.eval.lengths)} (the run's own: {list(source.eval.lengths)}); N_a "
             f"{c.model.n_a} (the run's own: {source.model.n_a})")
-        fe = final_eval(model, pfc, c, seed)
+        fe = final_eval(model, pfc, c, seed, chunk=args.chunk)
         verdict, lines = final_report(fe, c, raw, seed, res)
         (run_dir / "final_eval.json").write_text(json.dumps({"seed": seed, **res, **fe, "learned": verdict},
                                                             default=jsonable))

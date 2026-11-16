@@ -394,9 +394,23 @@ def pack_groups(groups: list[tuple], batch_max: int) -> list[list[tuple]]:
     return packs
 
 
+def cond_chunks(conds: list[dict], chunk: int | None) -> list[tuple[int, list[dict]]]:
+    """conds cut into runs of `chunk` conditions: [(index of the first, the conditions)]; None: one run of all."""
+    step = max(len(conds), 1) if chunk is None else int(chunk)
+    if step < 1:
+        raise ValueError("chunk must be at least 1")
+    return [(lo, conds[lo:lo + step]) for lo in range(0, len(conds), step)]
+
+
 def run_eval(model, pfc, rp: RouteParams, cp: ControllerParams, conds: list[dict], counts: list[int],
-             rng: np.random.Generator, noise_seed: int, batch_max: int, keep_episodes: bool = False) -> list[dict]:
+             rng: np.random.Generator, noise_seed: int, batch_max: int, keep_episodes: bool = False,
+             chunk: int | None = None) -> list[dict]:
     """PFC's own run on fresh episodes of each condition, counts[i] episodes per (condition, delay index i).
+
+    chunk: the episodes of this many conditions are drawn and run at a time (None: all drawn first, then run). The
+    episodes are the same either way: they are drawn from rng in the order of conds. A chunk only bounds the memory
+    (every episode of a resampled item set holds its own embedding, about 0.1 MB) and changes which episodes share a
+    rollout, hence which of PFC's noise draws an episode gets.
 
     One row per (split, L, rule, delay): n, correct (strict), lenient, answered (episodes with a scored answer),
     acc, lenient_acc, cmd_agree (fraction of labelled steps whose executed command equals the controller's);
@@ -405,12 +419,12 @@ def run_eval(model, pfc, rp: RouteParams, cp: ControllerParams, conds: list[dict
     replay rules: n_right_count (episodes that reported exactly as many items as the route has).
     keep_episodes: also per episode "ok" (strict), and "lenient_ok" (replay), "k" (A3), "far" (B2), "has_item" (B0)."""
     E_fixed = model.cortex.E.detach().cpu().numpy()
-    packs = pack_groups(eval_groups(model, rp, conds, counts, rng, batch_max), batch_max)
-
     acc = {}
     with torch.random.fork_rng(devices=[]), torch.no_grad():
         torch.manual_seed(int(noise_seed))
-        for pack in packs:
+        packs = ((lo, pack) for lo, part in cond_chunks(conds, chunk)
+                 for pack in pack_groups(eval_groups(model, rp, part, counts, rng, batch_max), batch_max))
+        for lo, pack in packs:
             mb = merge_routes([g[2] for g in pack], E_fixed)
             ro = rollout(model, pfc, mb, labels=True, cp=cp)
             sc = score(ro, mb)
@@ -418,8 +432,8 @@ def run_eval(model, pfc, rp: RouteParams, cp: ControllerParams, conds: list[dict
             agree = ((ro.cmd == ro.lab_cmd) & m).sum(axis=0)
             labelled = m.sum(axis=0)
             for (ci, di, b), sl in zip(pack, mb.slices):
-                row = acc.setdefault((ci, di), {**{k: 0 for k in _COUNTS}, "ok": [], "lenient_ok": [], "k": [],
-                                                 "far": [], "has_item": []})
+                row = acc.setdefault((lo + ci, di), {**{k: 0 for k in _COUNTS}, "ok": [], "lenient_ok": [], "k": [],
+                                                      "far": [], "has_item": []})
                 ok, len_ok = sc["episode_correct"][sl], sc["lenient_correct"][sl]
                 row["n"] += b.B
                 row["correct"] += int(ok.sum())
@@ -493,12 +507,14 @@ def periodic_eval(model, pfc, c: RouteTrainConfig, seed: int, step: int) -> dict
     return {"step": int(step), "rows": rows, "seconds": time.perf_counter() - t0}
 
 
-def final_eval(model, pfc, c: RouteTrainConfig, seed: int, final_n: int | None = None) -> dict:
+def final_eval(model, pfc, c: RouteTrainConfig, seed: int, final_n: int | None = None,
+               chunk: int | None = None) -> dict:
+    """chunk: run_eval's (conditions drawn and run at a time; None: all at once)."""
     t0 = time.perf_counter()
     conds = eval_conditions(c.eval, c.route, c.train.rules, c.train.k_max)
     n = c.eval.final_n if final_n is None else int(final_n)
     rows = run_eval(model, pfc, c.route, c.controller, conds, [n] * n_delays(c.route), make_rng(seed, FINAL_KEY, 0),
-                    _noise_seed(seed, FINAL_KEY, 1), c.eval.batch_max, keep_episodes=True)
+                    _noise_seed(seed, FINAL_KEY, 1), c.eval.batch_max, keep_episodes=True, chunk=chunk)
     return {"rows": rows, "seconds": time.perf_counter() - t0}
 
 

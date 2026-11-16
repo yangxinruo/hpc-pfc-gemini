@@ -49,7 +49,8 @@ the main network's (make_route_pfc(model, seed)).
 Evaluation. The episodes of a periodic and of the final evaluation are drawn exactly as the main network's
 (tasks.route_train.eval_groups with the same random keys), so with the same config blocks "route" and "eval" the final
 evaluation here runs on the very episodes of the main network's final evaluation, and the two can be compared episode
-by episode. A row holds, per (split, L, rule, delay): the strict episode accuracy, the fraction of single answers that
+by episode. The final evaluation draws and runs a few conditions at a time (AloneParams.final_chunk) to bound the
+memory; the episodes do not depend on that. A row holds, per (split, L, rule, delay): the strict episode accuracy, the fraction of single answers that
 are right (answers_right / answers), B0 with an item / empty and B2 "far" apart, and for the replay rules how many
 episodes got each position of the list right (pos_right).
 """
@@ -71,9 +72,9 @@ from hpcpfc_lab.tasks.route import REPLAY_RULES, RouteParams
 from hpcpfc_lab.tasks.route_mixed import RouteMixedBatch, merge_routes
 from hpcpfc_lab.tasks.route_rollout import RouteRollout, rollout
 from hpcpfc_lab.tasks.route_train import (EVAL_KEY, FINAL_KEY, TRAIN_KEY, RouteEvalParams, RouteTrainConfig,
-                                          _noise_seed, delay_of, draw_batch, eval_conditions, eval_groups,
-                                          load_route_train_config, make_optimizer, n_delays, pack_groups, pooled,
-                                          trained_params)
+                                          _noise_seed, cond_chunks, delay_of, draw_batch, eval_conditions,
+                                          eval_groups, load_route_train_config, make_optimizer, n_delays, pack_groups,
+                                          pooled, trained_params)
 from hpcpfc_lab.tasks.seq import make_rng
 
 LESION = "pfc_alone"
@@ -85,15 +86,21 @@ HISTORY_KEYS = ("step", "total", "answer", "activity", "episode_acc", "answer_ac
 
 @dataclass(frozen=True)
 class AloneParams:
-    """steps: optimizer steps at train.lr. anneal_steps: further steps at train.lr * anneal_lr_scale."""
+    """steps: optimizer steps at train.lr. anneal_steps: further steps at train.lr * anneal_lr_scale.
+    final_chunk: the final evaluation draws and runs the episodes of this many conditions (split, L, rule) at a time
+    (tasks.route_train.run_eval's chunk; None: all at once, which holds every episode's own embedding in memory:
+    about 9 GB for the main group's 87600 episodes)."""
 
     steps: int = 25000
     anneal_steps: int = 3000
     anneal_lr_scale: float = 0.1
+    final_chunk: int | None = 12
 
     def __post_init__(self):
         if self.steps < 0 or self.anneal_steps < 0 or self.anneal_lr_scale <= 0:
             raise ValueError("need steps >= 0, anneal_steps >= 0 and anneal_lr_scale > 0")
+        if self.final_chunk is not None and self.final_chunk < 1:
+            raise ValueError("final_chunk must be at least 1 (or None)")
 
     @classmethod
     def from_dict(cls, d: dict) -> AloneParams:
@@ -232,9 +239,11 @@ _COUNTS = ("n", "correct", "answers", "answers_right", "n_item", "correct_item",
 
 
 def run_alone_eval(model, pfc, rp: RouteParams, conds: list[dict], counts: list[int], rng: np.random.Generator,
-                   noise_seed: int, batch_max: int, keep_episodes: bool = False) -> list[dict]:
+                   noise_seed: int, batch_max: int, keep_episodes: bool = False,
+                   chunk: int | None = None) -> list[dict]:
     """PFC's answers on fresh episodes of each condition, counts[i] episodes per (condition, delay index i); the
-    episodes and their packing are tasks.route_train.run_eval's.
+    episodes and their packing are tasks.route_train.run_eval's, and so is `chunk` (conditions drawn and run at a
+    time: the same episodes, less memory).
 
     One row per (split, L, rule, delay): n, correct (episodes with every answer right), acc, answers (scored steps),
     answers_right, answer_acc; B0: n_item / correct_item (the stop site holds an item) and n_none / correct_none (it
@@ -242,17 +251,18 @@ def run_alone_eval(model, pfc, rp: RouteParams, conds: list[dict], counts: list[
     number of episodes that got each of the L + 2 positions right.
     keep_episodes: also per episode "ok", and "n_right" (replay), "k" (A3), "far" (B2), "has_item" (B0)."""
     E_fixed = model.cortex.E.detach().cpu().numpy()
-    packs = pack_groups(eval_groups(model, rp, conds, counts, rng, batch_max), batch_max)
     acc = {}
     with torch.random.fork_rng(devices=[]), torch.no_grad():
         torch.manual_seed(int(noise_seed))
-        for pack in packs:
+        packs = ((lo, pack) for lo, part in cond_chunks(conds, chunk)
+                 for pack in pack_groups(eval_groups(model, rp, part, counts, rng, batch_max), batch_max))
+        for lo, pack in packs:
             ab = alone_batch(merge_routes([g[2] for g in pack], E_fixed))
             sc = alone_score(alone_rollout(model, pfc, ab).pred, ab)
             for (ci, di, b), sl in zip(pack, ab.mb.slices):
-                row = acc.setdefault((ci, di), {**{k: 0 for k in _COUNTS}, "ok": [], "n_right": [], "k": [],
-                                                 "far": [], "has_item": [],
-                                                 "pos_right": np.zeros(n_scored(b.rule, b.L), dtype=np.int64)})
+                row = acc.setdefault((lo + ci, di), {**{k: 0 for k in _COUNTS}, "ok": [], "n_right": [], "k": [],
+                                                      "far": [], "has_item": [],
+                                                      "pos_right": np.zeros(n_scored(b.rule, b.L), dtype=np.int64)})
                 ok = sc["episode_correct"][sl]
                 row["n"] += b.B
                 row["correct"] += int(ok.sum())
@@ -307,13 +317,15 @@ def alone_periodic_eval(model, pfc, c: RouteTrainConfig, seed: int, step: int) -
     return {"step": int(step), "rows": rows, "seconds": time.perf_counter() - t0}
 
 
-def alone_final_eval(model, pfc, c: RouteTrainConfig, seed: int, final_n: int | None = None) -> dict:
-    """The episodes of the main network's final evaluation (same random keys), every split."""
+def alone_final_eval(model, pfc, c: RouteTrainConfig, seed: int, final_n: int | None = None,
+                     chunk: int | None = None) -> dict:
+    """The episodes of the main network's final evaluation (same random keys), every split. chunk: run_alone_eval's
+    (AloneParams.final_chunk in a training run)."""
     t0 = time.perf_counter()
     conds = eval_conditions(c.eval, c.route, c.train.rules, c.train.k_max)
     n = c.eval.final_n if final_n is None else int(final_n)
     rows = run_alone_eval(model, pfc, c.route, conds, [n] * n_delays(c.route), make_rng(seed, FINAL_KEY, 0),
-                          _noise_seed(seed, FINAL_KEY, 1), c.eval.batch_max, keep_episodes=True)
+                          _noise_seed(seed, FINAL_KEY, 1), c.eval.batch_max, keep_episodes=True, chunk=chunk)
     return {"rows": rows, "seconds": time.perf_counter() - t0}
 
 

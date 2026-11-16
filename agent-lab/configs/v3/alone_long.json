@@ -43,7 +43,8 @@
   "alone": {
     "steps": 25000,
     "anneal_steps": 3000,
-    "anneal_lr_scale": 0.1
+    "anneal_lr_scale": 0.1,
+    "final_chunk": 12
   },
   "eval": {
     "_doc": "as configs/v3/alone_train.json but for the lengths: L = 24 is not trained (the length test of this group), and 'every' is 1000 (an evaluation takes longer with the long routes).",

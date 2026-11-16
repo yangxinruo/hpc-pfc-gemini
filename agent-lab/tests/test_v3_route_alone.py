@@ -15,7 +15,7 @@ from hpcpfc_lab.tasks.route_alone import (AloneParams, alone_batch, alone_final_
                                           alone_periodic_eval, alone_rollout, alone_score, alone_train_step,
                                           format_alone_eval, load_alone_config, n_scored, train_alone)
 from hpcpfc_lab.tasks.route_mixed import merge_routes
-from hpcpfc_lab.tasks.route_train import (FINAL_KEY, draw_batch, eval_conditions, eval_groups,
+from hpcpfc_lab.tasks.route_train import (FINAL_KEY, draw_batch, eval_conditions, eval_groups, final_eval,
                                           load_route_train_config, make_optimizer, make_route_pfc, pooled,
                                           setup_exit1, train)
 from hpcpfc_lab.tasks.seq import make_rng
@@ -173,6 +173,37 @@ def test_final_evaluation_draws_the_main_networks_episodes(cfg):
     a, again = alone_periodic_eval(model, pfc, b, 0, 0), alone_periodic_eval(model, pfc, b, 0, 0)
     assert torch.equal(torch.get_rng_state(), state)
     assert [r["correct"] for r in a["rows"]] == [r["correct"] for r in again["rows"]]
+
+
+def test_evaluation_in_chunks_runs_the_same_episodes(cfg):
+    """Drawing and running a few conditions at a time changes no episode; without PFC's noise it changes no outcome
+    either (with noise, which draw an episode gets depends on the packing). The same for the main network's
+    evaluation (tasks.route_train.run_eval)."""
+    raw = copy.deepcopy(cfg.raw)
+    raw["model"]["noise_sigma"] = 0.0
+    raw["eval"]["final_n"] = 2
+    quiet = load_alone_config(raw)
+    model, pfc = setup(quiet)
+    whole = alone_final_eval(model, pfc, quiet.base, 0)["rows"]
+    parts = alone_final_eval(model, pfc, quiet.base, 0, chunk=5)["rows"]
+    strip = lambda rows: [{k: v for k, v in r.items()} for r in rows]
+    assert strip(whole) == strip(parts) and len(whole) == 4 * 3 * 2 * 3
+    noisy_model, noisy_pfc = setup(cfg)
+    a = alone_final_eval(noisy_model, noisy_pfc, cfg.base, 0)["rows"]
+    b = alone_final_eval(noisy_model, noisy_pfc, cfg.base, 0, chunk=1)["rows"]
+    assert [(r["split"], r["L"], r["rule"], r["delay_index"], r.get("has_item")) for r in a] \
+        == [(r["split"], r["L"], r["rule"], r["delay_index"], r.get("has_item")) for r in b]
+    main_raw = copy.deepcopy(raw)
+    main_raw["model"]["lesion"] = "none"
+    main = load_route_train_config(main_raw)
+    main_model = build_model(main.model, 0)
+    setup_exit1(main_model, main.exit1, 0)
+    main_pfc = make_route_pfc(main_model, 0)
+    assert final_eval(main_model, main_pfc, main, 0)["rows"] == final_eval(main_model, main_pfc, main, 0, chunk=4)["rows"]
+    with pytest.raises(ValueError, match="chunk"):
+        alone_final_eval(model, pfc, quiet.base, 0, chunk=0)
+    assert load_alone_config(CONFIGS / "alone_train.json").alone.final_chunk == 12
+    assert load_alone_config(CONFIGS / "alone_long.json").alone.final_chunk == 12
 
 
 def test_resumed_and_paused_runs_repeat_the_uninterrupted_one(tmp_path):

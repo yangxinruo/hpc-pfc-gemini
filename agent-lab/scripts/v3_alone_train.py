@@ -122,7 +122,7 @@ def main():
             log(f"paused after {time.time() - t_start:.0f} s at step {res['step']}")
             return
         log(f"training: {time.time() - t_start:.0f} s; final evaluation ...")
-        fe = alone_final_eval(model, pfc, c.base, seed)
+        fe = alone_final_eval(model, pfc, c.base, seed, chunk=c.alone.final_chunk)
         lines = alone_final_report(fe, c, seed, res)
         (run_dir / "final_eval.json").write_text(json.dumps({"seed": seed, "n_z": c.base.model.n_z, **res, **fe},
                                                             default=jsonable))

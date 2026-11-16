@@ -42,10 +42,11 @@
     "k_max": 6
   },
   "alone": {
-    "_doc": "AloneParams: a fixed number of steps instead of the main network's stop rule (user 2026-11-15): 'steps' at train.lr, then 'anneal_steps' at train.lr * anneal_lr_scale. The main network's three seeds stopped at 22500 / 16750 / 21000 steps and were then annealed for 3000 at a tenth of the learning rate.",
+    "_doc": "AloneParams: a fixed number of steps instead of the main network's stop rule (user 2026-11-15): 'steps' at train.lr, then 'anneal_steps' at train.lr * anneal_lr_scale. The main network's three seeds stopped at 22500 / 16750 / 21000 steps and were then annealed for 3000 at a tenth of the learning rate. final_chunk: the final evaluation draws and runs the episodes of 12 conditions (split, L, rule) at a time, i.e. 7200 episodes, about as many as a periodic evaluation; all at once would hold 87600 episodes' own embeddings, about 9 GB (the episodes are the same either way).",
     "steps": 25000,
     "anneal_steps": 3000,
-    "anneal_lr_scale": 0.1
+    "anneal_lr_scale": 0.1,
+    "final_chunk": 12
   },
   "eval": {
     "_doc": "RouteEvalParams, as configs/v3/m3_train.json with one change: 'every' is 500 instead of 250 (the periodic evaluations only draw the learning curves here; nothing is decided on them). L = 12 is not trained. The final evaluation runs every split with final_n episodes per (rule, L, delay, split): the same episodes as the main network's final evaluation with fresh test objects.",
