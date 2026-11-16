@@ -163,3 +163,18 @@ def test_which_half():
     ctl = m4.which_half(targets("x64_32_16"), SHIFT, PRM, seed=0, steps=300)
     assert rep["half_pairs"] == (SIDE - SHIFT) * SIDE
     assert abs(rep["half_acc_test"] - 0.5) < 0.05 and ctl["half_acc_test"] > 0.99
+
+
+def test_swap_summary():
+    from scripts.v3_m4_swap_r import by_rule, summary_lines, totals
+
+    pairs = [{"split": "train", "L": 2, "rule": "A1", "n": 10, "correct": 9, "base": 10, "lost": 1, "gained": 0},
+             {"split": "train", "L": 12, "rule": "A1", "n": 10, "correct": 0, "base": 0, "lost": 0, "gained": 0},
+             {"split": "test_region", "L": 4, "rule": "B0", "n": 10, "correct": 8, "base": 7, "lost": 1, "gained": 2}]
+    t = totals(pairs, [2, 4])                                                   # the untrained L = 12 is left out
+    assert t["train"] == {"n": 10, "wrong_base": 0, "wrong": 1, "lost": 1, "gained": 0}
+    assert t["test_region"] == {"n": 10, "wrong_base": 3, "wrong": 2, "lost": 1, "gained": 2}
+    r = by_rule(pairs, [2, 4], ["A1", "B0", "B2"])
+    assert r == {"A1": 0.9, "B0": 0.8, "B2": None}
+    lines = summary_lines({"none": {"totals": t, "by_rule": r}}, ["train", "test_region"], ["A1", "B0", "B2"])
+    assert "1 of 10" in lines[-1] and "1/2" in lines[-1] and lines[-1].split()[-1] == "-"
