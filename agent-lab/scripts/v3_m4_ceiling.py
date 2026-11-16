@@ -6,6 +6,8 @@ Run from agent-lab/:
     .venv/bin/python -m scripts.v3_m4_ceiling --config configs/v3/m4_space.json --collect-only   # 2 - 3 minutes
     .venv/bin/python -m scripts.v3_m4_ceiling --config configs/v3/m4_space.json --steps 300 --n-train 256 \
         --n-eval 64 --tag v3_m4_ceiling_smoke
+    .venv/bin/python -m scripts.v3_m4_ceiling --config configs/v3/m4_space.json --shortcut-share B3=0.5 B4=0 \
+        --rules B3 B4 --tag v3_m4_ceiling_filtered      # the variant SpaceParams.shortcut_share (off by default)
 
 Step 1 (collect): the scripted controller through the complete step() on every (rule, L, delay, region); prints,
 per rule and region, whether every episode is right, in how many steps, and whether the pointer is exactly on "me",
@@ -109,6 +111,8 @@ def main():
     ap.add_argument("--n-eval", type=int, default=None)
     ap.add_argument("--sources", nargs="*", default=None, help="a subset of ceiling.sources")
     ap.add_argument("--rules", nargs="*", default=list(SPACE_RULES), choices=list(SPACE_RULES))
+    ap.add_argument("--shortcut-share", nargs="*", default=None, metavar="RULE=P",
+                    help="override space.shortcut_share, e.g. B3=0.5 B4=0 (the readers' training and test episodes)")
     ap.add_argument("--threads", type=int, default=4)
     ap.add_argument("--tag", default="v3_m4_ceiling")
     args = ap.parse_args()
@@ -123,13 +127,17 @@ def main():
             ap.error(f"--sources: {unknown} not in the config ({list(prm.sources)})")
         changes["sources"] = {s: prm.sources[s] for s in args.sources}
     prm = dataclasses.replace(prm, **changes)
+    if args.shortcut_share is not None:
+        sp = dataclasses.replace(sp, shortcut_share={k: float(v) for k, v in
+                                                     (item.split("=") for item in args.shortcut_share)})
     missing = [p for p in prm.sources.values() if not (runs_root() / p).exists()]
     if missing and not args.collect_only:
         raise SystemExit(f"ceiling.sources not found under {runs_root()}: {missing}")
 
     run_dir = new_run_dir(args.tag)
     write_run_meta(run_dir, raw, args.seed, extra={"config_path": args.config, "ceiling": dataclasses.asdict(prm),
-                                                   "model_config": dataclasses.asdict(cfg), "rules": args.rules})
+                                                   "model_config": dataclasses.asdict(cfg), "rules": args.rules,
+                                                   "space": dataclasses.asdict(sp)})
     log_file = (run_dir / "log.txt").open("a")
 
     def log(msg):
@@ -138,6 +146,7 @@ def main():
         log_file.flush()
 
     log(f"run directory: {run_dir}")
+    log(f"shortcut questions: {sp.shortcut_share or 'not filtered (as drawn)'}")
     log("expected before the run:")
     for line in raw.get("ceiling", {}).get("expect", []):
         log(f"  - {line}")
@@ -165,7 +174,8 @@ def main():
 
     def save():
         (run_dir / "results.json").write_text(json.dumps(
-            {"ceiling": dataclasses.asdict(prm), "seed": args.seed, "collect_ok": ok,
+            {"ceiling": dataclasses.asdict(prm), "space": dataclasses.asdict(sp), "seed": args.seed,
+             "collect_ok": ok,
              "checks": {"|".join(k): v for k, v in checks.items()}, "rows": rows, "baselines": base,
              "summary": summary}, indent=1, default=jsonable))
 

@@ -28,6 +28,14 @@ them apart"); the batch flags them (`shortcut`):
 A question that cannot be asked (B3: every pair of objects ties; B4: every pair has |dx| = |dy|) draws the episode's
 route (and walk) again.
 
+Variant SpaceParams.shortcut_share (off by default; kept ready in case the user decides to filter): per rule, the
+probability that an episode's question is a shortcut. Each episode is first assigned "shortcut" or "not" with that
+probability and its question is drawn among the questions of that kind (the route and walk are drawn again until
+there is one). The agent's proposal for a filtered version is {"B3": 0.5, "B4": 0.0}: B3 balanced, so that "the later
+one is nearer" is right half the time, and B4 never with route neighbours. Where the wanted kind does not exist
+(shortcut_feasible: B4 with two objects is always a shortcut, as is B3 with two objects when the animal stays on END)
+the episode is drawn as without the variant.
+
 Answers (answer_offsets) extend the V + 3 item classes of tasks.route, as v1.2's room tasks did (tasks.room):
     items | NEAR ("X nearer", "Y nearer") | DIRECTIONS (east, west, north, south) | dx | dy
 B1 answers on the dx and the dy block (two heads), B3 on NEAR, B4 on DIRECTIONS. The answer that counts is the one
@@ -62,20 +70,28 @@ TOKEN_DIM_SPACE = TOKEN_DIM + len(SPACE_RULES)
 @dataclass(frozen=True)
 class SpaceParams:
     """me_segments: B1's and B3's delay, the number of sites the animal is carried over from END (0: it stays there).
-    max_redraw: attempts to draw a route (and walk) that admits a question of B3 or B4."""
+    max_redraw: attempts to draw a route (and walk) that admits a question of B3 or B4.
+    shortcut_share: {} (default, user 2026-11-16): the questions are not filtered. {rule: p} for B3 and / or B4: an
+    episode's question is a shortcut with probability p (module docstring)."""
 
     me_segments: tuple = (0, 1, 2, 3)
     max_redraw: int = 1000
+    shortcut_share: dict = field(default_factory=dict)
 
     def __post_init__(self):
         if not self.me_segments or min(self.me_segments) < 0:
             raise ValueError(f"me_segments must be non-negative, got {self.me_segments}")
+        for rule, p in self.shortcut_share.items():
+            if rule not in ("B3", "B4") or not 0.0 <= float(p) <= 1.0:
+                raise ValueError(f"shortcut_share takes B3 and B4 with a probability, got {rule!r}: {p!r}")
 
     @classmethod
     def from_dict(cls, d: dict) -> SpaceParams:
         kw = {k: v for k, v in d.items() if not k.startswith("_")}
         if "me_segments" in kw:
             kw["me_segments"] = tuple(int(s) for s in kw["me_segments"])
+        if "shortcut_share" in kw:
+            kw["shortcut_share"] = {k: float(v) for k, v in kw["shortcut_share"].items() if not k.startswith("_")}
         return cls(**kw)
 
 
@@ -145,6 +161,22 @@ def b4_questions(route: np.ndarray) -> list[tuple[int, int]]:
             if x != y and abs(int(d[0])) != abs(int(d[1])):
                 out.append((x, y))
     return out
+
+
+def is_shortcut(rule: str, route: np.ndarray, me: np.ndarray, x: int, y: int) -> bool:
+    """Whether the question (X in slot x, Y in slot y) needs no r: B3: the nearer one is the later on the route;
+    B4: X and Y are neighbours on the route."""
+    if rule == "B4":
+        return abs(x - y) == 1
+    x_near = manhattan(route[x] - me) < manhattan(route[y] - me)
+    return bool(x_near == (x > y))
+
+
+def shortcut_feasible(rule: str, L: int, segments: int) -> bool:
+    """Whether a question that is not a shortcut exists for some route: not for B4 with two objects (they are
+    route neighbours), nor for B3 with two objects when the animal stays on END (the last object is 1 site away, the
+    first 2)."""
+    return L >= 3 or (rule == "B3" and segments >= 1)
 
 
 # ---- batch ----------------------------------------------------------------------------------------------------------
@@ -290,9 +322,15 @@ def make_space_batch(rule: str, L: int, delay: int, B: int, rng: np.random.Gener
     if rule == "B1":
         x_slot = rng.integers(1, L + 1, size=B)
     else:
+        share = sp.shortcut_share.get(rule)
+        want = None                              # variant shortcut_share: the kind of question each episode gets
+        if share is not None and shortcut_feasible(rule, L, segments):
+            want = rng.random(B) < float(share)
         for b in range(B):
             for _ in range(sp.max_redraw):
                 pool = b3_questions(route[b], walk[b, -1]) if rule == "B3" else b4_questions(route[b])
+                if want is not None:
+                    pool = [q for q in pool if is_shortcut(rule, route[b], walk[b, -1], *q) == want[b]]
                 if pool:
                     break
                 route[b] = random_route(rng, L + 2, cols, n_rows)

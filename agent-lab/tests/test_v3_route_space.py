@@ -243,3 +243,38 @@ def test_controller_goes_on_after_a_wrong_command(model, rule, wrong):
     rec, sc = run_and_score(model, pfc, b)
     # a move or a jump elsewhere costs one step: the jump by content is asked again and lands from anywhere
     assert sc["episode_correct"].all() and (sc["answer_step"] - b.t_act + 1 == ORACLE_STEPS[rule] + 1).all()
+
+
+def test_shortcut_share_variant():
+    from hpcpfc_lab.tasks.route_space import is_shortcut, shortcut_feasible
+
+    route = np.array([[1, 2], [1, 3], [2, 3], [2, 2]])                     # the plan's example, "me" on (3, 1)
+    assert is_shortcut("B3", route, np.array([3, 1]), 2, 1) and is_shortcut("B3", route, np.array([3, 1]), 1, 2)
+    assert not is_shortcut("B3", route, np.array([0, 3]), 1, 2) and is_shortcut("B4", route, None, 1, 2)
+    assert not shortcut_feasible("B4", 2, 0) and not shortcut_feasible("B3", 2, 0)
+    assert shortcut_feasible("B3", 2, 1) and shortcut_feasible("B4", 3, 0)
+    with pytest.raises(ValueError):
+        SpaceParams(shortcut_share={"B1": 0.5})
+    with pytest.raises(ValueError):
+        SpaceParams(shortcut_share={"B3": 1.5})
+    assert SpaceParams.from_dict({"shortcut_share": {"B3": 0.5, "B4": 0}}).shortcut_share == {"B3": 0.5, "B4": 0.0}
+
+    def make(rule, L, delay, share, seed=5, B=200):
+        sp = SpaceParams(shortcut_share=share)
+        return make_space_batch(rule, L, delay, B, make_rng(seed, 73, L, delay), V, RP, sp, "train", "test", E)
+
+    assert not make("B4", 6, 0, {"B4": 0.0}).shortcut.any() and make("B4", 6, 0, {"B4": 1.0}).shortcut.all()
+    assert not make("B3", 6, 2, {"B3": 0.0}).shortcut.any() and make("B3", 6, 2, {"B3": 1.0}).shortcut.all()
+    assert 0.4 < make("B3", 6, 2, {"B3": 0.5}, B=600).shortcut.mean() < 0.6           # balanced
+    assert make("B3", 6, 2, {}, B=600).shortcut.mean() > 0.65                          # as drawn: mostly shortcuts
+    b = make("B3", 4, 0, {"B3": 0.0})                                                  # still valid questions
+    rows = np.arange(b.B)
+    dx, dy = manhattan(b.route[rows, b.x_slot] - b.walk[:, -1]), manhattan(b.route[rows, b.y_slot] - b.walk[:, -1])
+    assert (dx != dy).all() and np.array_equal(b.answers[:, 0] - OFF["near"], (dy < dx).astype(int))
+    # where no other kind exists the episodes are drawn as without the variant, with the same random numbers
+    for rule, delay in (("B4", 0), ("B3", 0)):
+        a, c = make(rule, 2, delay, {rule: 0.0}), make(rule, 2, delay, {})
+        assert a.shortcut.all() and np.array_equal(a.route, c.route) and np.array_equal(a.x_slot, c.x_slot)
+    # the variant on one rule leaves the other rules' episodes as they are
+    a, c = make("B4", 5, 5, {"B3": 0.5}), make("B4", 5, 5, {})
+    assert np.array_equal(a.route, c.route) and np.array_equal(a.x_slot, c.x_slot) and np.array_equal(a.tokens, c.tokens)
