@@ -83,6 +83,8 @@ $R -a /tmp/m2e-cue-s2/ h2agent:data/hpc-pfc/m2e-cue-s2/
   ```
 - pilot：同一个脚本，`--array` 只留每种设置一行，`--time=00:45:00`，
   `EXTRA_ARGS="--steps 30 --anneal-steps 0 --eval-every 30 --final-n 1"`。
+- 2026-11-15 的 pilot：每步时间取决于节点的 CPU 型号，不取决于核数（同一种 CPU 上 2 核和 4 核一样），所以每个任务 2 核、4G。
+  慢节点上 GRU 128 / 256 约 1.45 秒 / 步，GRU 512 约 1.64，加长组约 3.1；新节点（Xeon 6736P）约快一倍。加长组要 `--chain 2`。
 - 训练在离时限 `MARGIN_SEC` 秒时停下；最终评估要在剩下的时间里跑完。没跑完的话，下一个作业看到 `final.pt` 只补评估。
 - **主网络在更长路线上的重新评估**（不训练）：`reeval_job.sh`。把主网络三个 run 的 `run_meta.json` 和
   `checkpoints/final.pt` 放到 data 区（`data/hpc-pfc/v3-m3-main/<run 名>/`），`sweep.txt` 每行 `RUN_NAME SEED`，`job.conf`：

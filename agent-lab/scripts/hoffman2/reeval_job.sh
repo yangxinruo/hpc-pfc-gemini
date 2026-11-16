@@ -16,9 +16,9 @@
 #
 # Per array task: outputs/lab/<stamp>_<TAG>_s<SEED>/ with final_eval.json; a task whose evaluation is there exits.
 #
-#SBATCH --time=06:00:00
+#SBATCH --time=04:00:00
 #SBATCH --mem=4G
-#SBATCH --cpus-per-task=4
+#SBATCH --cpus-per-task=2
 #SBATCH --array=0-2
 #SBATCH --job-name=m3-reeval
 #SBATCH --open-mode=append

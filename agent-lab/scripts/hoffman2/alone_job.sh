@@ -20,9 +20,12 @@
 # resumed from checkpoints/latest.pt (or, with final.pt there, only evaluated); a finished run (final_eval.json) gets
 # DONE and the task exits at once, so the remaining links of a chain end immediately.
 #
+# Resources (pilot of 2026-11-15, runs 20261115-220626_alone-pilot and 20261115-220807_alone-pilot-2cpu): the step
+# time follows the node's CPU model, not the number of cores (2 cores and 4 cores give the same ratio to the laptop
+# on the same CPU model), so 2 cores; peak memory 1.4 - 2.1 GB.
 #SBATCH --time=24:00:00
 #SBATCH --mem=4G
-#SBATCH --cpus-per-task=4
+#SBATCH --cpus-per-task=2
 #SBATCH --array=0-11
 #SBATCH --job-name=pfc-alone
 #SBATCH --open-mode=append
