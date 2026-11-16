@@ -65,3 +65,38 @@ $R -a h2agent:results/hpc-pfc/<runid>/ ~/ClusterResults/hpc-pfc/<runid>/
 
 然后写 `~/ClusterResults/hpc-pfc/<runid>/SUMMARY.md`，把 `outputs/lab/<run>` 复制到 `$HPC_PFC_RUNS/lab/` 下画图。
 scratch 上 14 天不动的文件会被删，取回后 `ssh h2agent "rm runs/hpc-pfc/<runid>"`。
+
+## v3-M4：B1、B3、B4 的训练（`m4_job.sh`，2026-11-16 起）
+
+和上面的做法相同，每个 array task 一个 run，用 `sweep.txt` 列出（一行一个：`CONFIG TAG SEED`）。起点是 data 区里三个 v3-M3 降学习率后的 checkpoint
+（`data/hpc-pfc/v3-m3-main/<run>/checkpoints/final.pt`，PFC alone 那次已经传过）；主线的配置还要拟合好的出口 1：
+
+```bash
+R=/opt/homebrew/bin/rsync
+mkdir -p /tmp/v3-m4-exit1 && cp ~/Dev/runs/hpc_pfc/lab/20261115-214705_v3_m4_exit1/exit1_x32.pt /tmp/v3-m4-exit1/
+$R -a /tmp/v3-m4-exit1/ h2agent:data/hpc-pfc/v3-m4-exit1/
+```
+
+`job.conf`：
+
+```bash
+INIT_DATA=v3-m3-main
+EXIT1_DATA=v3-m4-exit1
+EXIT1_NAME=20261115-214705_v3_m4_exit1
+EXTRA_ARGS=""
+MARGIN_SEC=3600
+```
+
+`sweep.txt`（6 个：只加 B1 的主线、学出来的 P_r 的对照，各 3 个 seed；"三个一起加"的主线在本机跑）：
+
+```text
+configs/v3/m4_train_x32_b1.json v3_m4_x32_b1 0
+configs/v3/m4_train_x32_b1.json v3_m4_x32_b1 1
+configs/v3/m4_train_x32_b1.json v3_m4_x32_b1 2
+configs/v3/m4_train_learned_all.json v3_m4_learned_all 0
+configs/v3/m4_train_learned_all.json v3_m4_learned_all 1
+configs/v3/m4_train_learned_all.json v3_m4_learned_all 2
+```
+
+pilot：`--array=0-0`（再加一行对照的可以 `0,3`）、`--time=00:45:00`、`EXTRA_ARGS="--max-steps 30 --eval-every 30 --final-n 1"`。
+训练在离时限 `MARGIN_SEC` 秒时停在一步的边界、写 `latest.pt`（`scripts/v3_m4_train.py --hours`），下一个作业接着训；续训和不中断地训逐位相同（同一种 CPU 上）。
