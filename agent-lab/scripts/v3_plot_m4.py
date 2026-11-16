@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import textwrap
 from pathlib import Path
 
 import matplotlib
@@ -223,9 +224,12 @@ def plot_ceiling(run_dir: Path, out: Path):
     res = json.loads((run_dir / "results.json").read_text())
     rows, base, prm = res["rows"], res["baselines"], res["ceiling"]
     sources = list(prm["sources"])
-    fig, axes = plt.subplots(1, len(CEIL_PANELS), figsize=(15.5, 5.3), sharey=True)
-    fig.subplots_adjust(left=0.165, right=0.99, top=0.77, bottom=0.19, wspace=0.08)
-    for ax, (rule, style, title) in zip(axes, CEIL_PANELS):
+    panels = [pan for pan in CEIL_PANELS if pan[0] in base]          # a run of some of the rules
+    share = res.get("space", {}).get("shortcut_share") or {}
+    fig, axes = plt.subplots(1, len(panels), figsize=(3.1 * len(panels), 5.3), sharey=True, squeeze=False)
+    axes = axes[0]
+    fig.subplots_adjust(left=0.165 * 5 / len(panels), right=0.99, top=0.77, bottom=0.19, wspace=0.08)
+    for ax, (rule, style, title) in zip(axes, panels):
         for i, src in enumerate(sources):
             mine = [r for r in rows if (r["source"], r["rule"], r["style"]) == (src, rule, style)]
             for dy, region, color in ((-0.14, "train", BLUE), (0.14, "test", ORANGE)):
@@ -241,7 +245,7 @@ def plot_ceiling(run_dir: Path, out: Path):
             if key is None:
                 continue
             ax.axvline(b[key], color=MUTED, lw=1.0, zorder=1)
-            right_of_line = key != "majority" or b[key] < 0.4      # the two labels of a panel point apart
+            right_of_line = key != "majority" or short is None or b[key] < 0.15   # two labels point apart
             ax.text(b[key] + (0.02 if right_of_line else -0.02), -1.5, f"{BASE_NAME[key]}\n{b[key]:.2f}", fontsize=7,
                     color=INK2, ha="left" if right_of_line else "right", va="top", linespacing=1.15)
         ax.set_xlim(-0.03, 1.22)
@@ -255,12 +259,16 @@ def plot_ceiling(run_dir: Path, out: Path):
                                                                                     "episodes)"),
                             Line2D([], [], ls="none", marker="o", color=ORANGE, label="test region")],
                    loc="upper left", bbox_to_anchor=(-0.9, -0.2), ncol=2, fontsize=8.5, columnspacing=1.5)
-    fig.suptitle("B1, B3, B4 without training PFC: the scripted controller's commands in the model, and a reader of r "
-                 "(MLP, trained on the training region) in the answer's place", x=0.01, ha="left", fontsize=10.5,
-                 fontweight="bold", y=0.985)
-    fig.text(0.01, 0.905, f"One dot per reader ({prm['readers_per']} per source). Number at the right: the lowest "
-                          f"test-region accuracy. Grey lines: what needs no r, on the test region's episodes. "
-                          f"Episodes of L {prm['train_lengths']}.", fontsize=8.2, color=INK2)
+    fig.suptitle(f"{', '.join(base)} without training PFC: the scripted controller's commands in the model, and a "
+                 f"reader of r (MLP, trained on the training region) in the answer's place", x=0.01, ha="left",
+                 fontsize=10.5 if len(panels) > 4 else 9.5, fontweight="bold", y=0.985)
+    kind = (f"Shortcut questions controlled (their share: {share})." if share
+            else "Questions as drawn (shortcuts not filtered).")
+    sub = (f"One dot per reader ({prm['readers_per']} per source). Number at the right: the lowest test-region "
+           f"accuracy. Grey lines: what needs no r, on the test region's episodes. Episodes of L "
+           f"{prm['train_lengths']}. {kind}")
+    fig.text(0.01, 0.925, textwrap.fill(sub, int(13.5 * fig.get_figwidth())), fontsize=8.2, color=INK2, va="top",
+             linespacing=1.3)
     out.mkdir(parents=True, exist_ok=True)
     fig.savefig(out / "v3_m4_ceiling.png", dpi=150)
     plt.close(fig)
