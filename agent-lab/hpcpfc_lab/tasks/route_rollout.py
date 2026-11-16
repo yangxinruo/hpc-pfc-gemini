@@ -53,6 +53,17 @@ Padding steps (RouteMixedBatch.valid False) count nowhere.
 
 Scoring is the tasks' own (tasks.route.score), per group on the group's own steps: `strict` is the spec's definition,
 `lenient` drops immediate repeats of a replay.
+
+v3-M4: groups of B1, B3, B4 (tasks.route_space.SpaceBatch) in the same batch. Their controller is
+tasks.route_space_oracle.SpaceOracle and their score tasks.route_space.score. Their answers are classes after the
+V + 3 items, so PFC then has more answer logits (GRUPFC's n_binary) and the answer term is taken per answer head
+(answer_heads):
+    the six old rules   the cross-entropy over the V + 3 item classes, as before
+    B3, B4              the cross-entropy within the rule's class block (NEAR, DIRECTIONS)
+    B1                  the sum of the cross-entropies within the dx block and within the dy block (the label's
+                        `answer` and `answer2`), right when both heads are
+A single answer of B1, B3, B4 is labelled on the step the controller stops and held after, as the single answers of
+the old rules. A batch of the six old rules alone goes through the code it went through before (same numbers).
 """
 
 from __future__ import annotations
@@ -73,6 +84,32 @@ from hpcpfc_lab.tasks.route import score as route_score
 from hpcpfc_lab.tasks.route_episode import decode_cells
 from hpcpfc_lab.tasks.route_mixed import RouteMixedBatch
 from hpcpfc_lab.tasks.route_oracle import ControllerParams, RouteOracle
+from hpcpfc_lab.tasks.route_space import SpaceBatch, answer_blocks
+from hpcpfc_lab.tasks.route_space import n_answers as space_n_answers
+from hpcpfc_lab.tasks.route_space import score as space_score
+from hpcpfc_lab.tasks.route_space_oracle import SpaceOracle
+
+
+def answer_heads(mb: RouteMixedBatch) -> list[tuple[int, int, np.ndarray, int]]:
+    """The answer heads of a mixed batch: (first class, one past the last class, the episodes that answer on it
+    (B,) bool, column). Column 0 is the answer every rule has: the V + 3 item classes for the six rules of
+    tasks.route, the rule's own class block for B3 and B4, the dx block for B1; column 1 is B1's second head (dy)."""
+    B = mb.B
+    old = np.zeros(B, dtype=bool)
+    blocks = {}
+    for g, sl in zip(mb.groups, mb.slices):
+        if isinstance(g, SpaceBatch):
+            for col, blk in enumerate(answer_blocks(g.rule, g.n_items, g.prm)):
+                blocks.setdefault((blk.start, blk.stop, col), np.zeros(B, dtype=bool))[sl] = True
+        else:
+            old[sl] = True
+    heads = [(0, n_answers(mb.n_items), old, 0)] if old.any() else []
+    return heads + [(lo, hi, rows, col) for (lo, hi, col), rows in blocks.items()]
+
+
+def only_items(heads: list) -> bool:
+    """Whether every episode answers on the V + 3 item classes (a batch of the six old rules)."""
+    return len(heads) == 1 and bool(heads[0][2].all()) and heads[0][0] == 0 and heads[0][3] == 0
 
 
 class RouteGroupOracles:
@@ -81,7 +118,8 @@ class RouteGroupOracles:
     def __init__(self, mb: RouteMixedBatch, model, cp: ControllerParams = ControllerParams()):
         self.mb = mb
         self.slices = mb.slices
-        self.oracles = [RouteOracle(g, model, cp) for g in mb.groups]
+        self.oracles = [SpaceOracle(g, model, cp) if isinstance(g, SpaceBatch) else RouteOracle(g, model, cp)
+                        for g in mb.groups]
 
     @torch.no_grad()
     def label(self, t: int, st) -> Labels:
@@ -89,7 +127,7 @@ class RouteGroupOracles:
         phase and on its padding steps. The controllers get the five readouts PFC reads and nothing else."""
         B = self.mb.B
         lab = Labels(cmd=np.full(B, STAY), cue=np.zeros(B, dtype=np.int64), cue_used=np.zeros(B, dtype=bool),
-                     answer=np.full(B, -1))
+                     answer=np.full(B, -1), answer2=np.full(B, -1))
         for sl, orc in zip(self.slices, self.oracles):
             g = orc.batch
             if t < g.t_query or t >= g.T:
@@ -97,6 +135,8 @@ class RouteGroupOracles:
             got = orc.label(t, SimpleNamespace(x_perc=st.x_perc[sl], x_rec=st.x_rec[sl], blank=st.blank[sl],
                                                v_in=st.v_in[sl], v_out=st.v_out[sl]))
             lab.cmd[sl], lab.cue[sl], lab.cue_used[sl], lab.answer[sl] = got.cmd, got.cue, got.cue_used, got.answer
+            if got.answer2 is not None:         # B1's second head; -1 everywhere else
+                lab.answer2[sl] = got.answer2
         return lab
 
     @torch.no_grad()
@@ -116,7 +156,8 @@ class RouteMixedOraclePFC:
     def __init__(self, model, mb: RouteMixedBatch, scale: float = 1.0, cp: ControllerParams = ControllerParams()):
         self.model, self.mb, self.scale = model, mb, float(scale)
         self.go = RouteGroupOracles(mb, model, cp)
-        self.n_ans = n_answers(mb.n_items)
+        self.n_ans = max([n_answers(mb.n_items)] + [space_n_answers(g.n_items, g.prm) for g in mb.groups
+                                                    if isinstance(g, SpaceBatch)])
 
     def __call__(self, st, inp) -> PFCOut:
         dt, dev = st.g.dtype, st.g.device
@@ -125,6 +166,9 @@ class RouteMixedOraclePFC:
         a = torch.as_tensor(lab.answer, device=dev)
         y = torch.where((a >= 0).unsqueeze(-1), oh(a.clamp(min=0), self.n_ans),
                         torch.zeros(len(lab.answer), self.n_ans, dtype=dt, device=dev))
+        if (lab.answer2 >= 0).any():            # B1: a second answer class at the same step
+            a2 = torch.as_tensor(lab.answer2, device=dev)
+            y = y + torch.where((a2 >= 0).unsqueeze(-1), oh(a2.clamp(min=0), self.n_ans), torch.zeros_like(y))
         return PFCOut(oh(lab.cmd, N_COMMANDS), oh(lab.cue, self.model.cortex.n_vocab), y)
 
     def observe(self, t: int, out) -> None:
@@ -252,6 +296,10 @@ class RouteRollout:
     force: np.ndarray | None = None          # (B,) bool: the episodes that executed the controller's labels
     pos: np.ndarray | None = None            # (T, B, 2) lattice point nearest to MEC's state (record_pos only)
     oracles: RouteGroupOracles | None = None
+    # batches with groups of B1, B3, B4 (v3-M4); None for the six old rules alone, whose y is (T, B, V + 3)
+    heads: list | None = None                # answer_heads(mb); y then holds every answer logit of PFC
+    pred2: np.ndarray | None = None          # (T, B) answer given on B1's second head, -1 elsewhere
+    lab_answer2: np.ndarray | None = None    # (T, B) the controller's second answer (B1's dy), -1 elsewhere
 
 
 def rollout(model, pfc, mb: RouteMixedBatch, labels: bool = True, cp: ControllerParams = ControllerParams(),
@@ -276,12 +324,15 @@ def rollout(model, pfc, mb: RouteMixedBatch, labels: bool = True, cp: Controller
         force = None
     T, B = mb.T, mb.B
     n_cls = n_answers(mb.n_items)
+    heads = answer_heads(mb)
+    plain = only_items(heads)               # the six old rules alone: the V + 3 item logits, as before v3-M4
     observe = getattr(pfc, "observe", None)
     cmd_l, cue_l, y_l, z_l = [], [], [], []
     rec = {k: np.zeros((T, B), dtype=np.int64) for k in ("cmd", "cue", "pred")}
+    pred2 = None if plain else np.full((T, B), -1)
     blank = np.zeros((T, B))
     pos = np.zeros((T, B, 2), dtype=np.int64) if record_pos else None
-    lab = {k: [] for k in ("cmd", "cue", "cue_used", "answer")}
+    lab = {k: [] for k in ("cmd", "cue", "cue_used", "answer", "answer2")}
     for t in range(T):
         if go is not None:
             got = go.label(t, st)
@@ -299,14 +350,22 @@ def rollout(model, pfc, mb: RouteMixedBatch, labels: bool = True, cp: Controller
         p = out.pfc             # the imitation loss's logits: the cut chain's if PFC gives them (SplitGradPFC)
         cmd_l.append(p.cmd_logits if p.imit_cmd_logits is None else p.imit_cmd_logits)
         cue_l.append(p.cue_logits if p.imit_cue_logits is None else p.imit_cue_logits)
-        y_l.append(p.y[:, :n_cls])
+        y_l.append(p.y[:, :n_cls] if plain else p.y)
         if p.z is not None:
             z_l.append(p.z)
         with torch.no_grad():
             rec["cmd"][t] = out.cmd.argmax(dim=-1).cpu().numpy()
             rec["cue"][t] = out.cue.argmax(dim=-1).cpu().numpy()
-            y = p.y[:, :n_cls]
-            rec["pred"][t] = torch.where((y != 0).any(dim=-1), y.argmax(dim=-1), -1).cpu().numpy()
+            if plain:
+                y = p.y[:, :n_cls]
+                rec["pred"][t] = torch.where((y != 0).any(dim=-1), y.argmax(dim=-1), -1).cpu().numpy()
+            else:                           # each episode's answer within its own class block(s)
+                given = np.full((B, 2), -1)
+                for lo, hi, rows, col in heads:
+                    part = p.y[:, lo:hi]
+                    got = torch.where((part != 0).any(dim=-1), part.argmax(dim=-1) + lo, -1).cpu().numpy()
+                    given[rows, col] = got[rows]
+                rec["pred"][t], pred2[t] = given[:, 0], given[:, 1]
             blank[t] = st.blank.cpu().numpy()
             if record_pos:
                 pos[t] = decode_cells(model, st.g)
@@ -315,7 +374,8 @@ def rollout(model, pfc, mb: RouteMixedBatch, labels: bool = True, cp: Controller
                         z=torch.stack(z_l) if z_l else None, cmd=rec["cmd"], cue=rec["cue"], pred=rec["pred"],
                         blank=blank, lab_cmd=stack(lab["cmd"]), lab_cue=stack(lab["cue"]),
                         lab_cue_used=stack(lab["cue_used"]), lab_answer=stack(lab["answer"]), pos=pos, oracles=go,
-                        force=force)
+                        force=force, heads=None if plain else heads, pred2=pred2,
+                        lab_answer2=None if plain else stack(lab["answer2"]))
 
 
 def loss_masks(ro: RouteRollout, mb: RouteMixedBatch) -> dict[str, np.ndarray]:
@@ -329,7 +389,15 @@ def loss_masks(ro: RouteRollout, mb: RouteMixedBatch) -> dict[str, np.ndarray]:
 def episode_losses(ro: RouteRollout, mb: RouteMixedBatch) -> dict[str, tuple[torch.Tensor, np.ndarray]]:
     """Per-episode loss terms: name -> ((B,) tensor, (B,) bool "the episode has the term")."""
     m = loss_masks(ro, mb)
-    out = {"answer": _episode_mean(_masked_ce(ro.y, ro.lab_answer, m["answer"]), m["answer"]),
+    if ro.heads is None:
+        answer = _masked_ce(ro.y, ro.lab_answer, m["answer"])
+    else:                                   # per answer head, within its class block (module docstring, v3-M4)
+        answer = None
+        for lo, hi, rows, col in ro.heads:
+            lab = ro.lab_answer if col == 0 else ro.lab_answer2
+            ce = _masked_ce(ro.y[..., lo:hi], lab - lo, m["answer"] & rows[None, :] & (lab >= 0))
+            answer = ce if answer is None else answer + ce
+    out = {"answer": _episode_mean(answer, m["answer"]),
            "cmd": _episode_mean(_masked_ce(ro.cmd_logits, ro.lab_cmd, m["cmd"]), m["cmd"]),
            "cue": _episode_mean(_masked_ce(ro.cue_logits, ro.lab_cue, m["cue"]), m["cue"])}
     if ro.z is not None:
@@ -361,6 +429,11 @@ def score(ro: RouteRollout, mb: RouteMixedBatch) -> dict:
     answer_step = np.full(B, -1)
     n_given = np.zeros(B, dtype=np.int64)
     for g, sl in zip(mb.groups, mb.slices):
+        if isinstance(g, SpaceBatch):
+            sc = space_score(g, ro.cmd[:g.T, sl], np.stack([ro.pred[:g.T, sl], ro.pred2[:g.T, sl]], axis=-1))
+            correct[sl] = lenient[sl] = sc["episode_correct"]
+            answer_step[sl], n_given[sl] = sc["answer_step"], sc["answer_step"] >= 0
+            continue
         sc = route_score(g, ro.cmd[:g.T, sl], ro.pred[:g.T, sl])
         correct[sl], lenient[sl] = sc["episode_correct"], sc["lenient_correct"]
         answer_step[sl], n_given[sl] = sc["answer_step"], sc["n_given"]
@@ -374,7 +447,10 @@ def score(ro: RouteRollout, mb: RouteMixedBatch) -> dict:
             own_cue = ro.cue_logits.argmax(dim=-1).cpu().numpy()
         out["cmd_agree"] = frac(own_cmd == ro.lab_cmd, m["cmd"])
         out["cue_agree"] = frac(own_cue == ro.lab_cue, m["cue"])
-        out["answer_agree"] = frac(ro.pred == ro.lab_answer, m["answer"])
+        same = ro.pred == ro.lab_answer
+        if ro.lab_answer2 is not None:      # B1: both heads
+            same = same & ((ro.lab_answer2 < 0) | (ro.pred2 == ro.lab_answer2))
+        out["answer_agree"] = frac(same, m["answer"])
         if ro.force is not None:    # the episodes PFC drove itself, apart
             own = ~ro.force
             out["own_episode_acc"] = float(correct[own].mean()) if own.any() else None
