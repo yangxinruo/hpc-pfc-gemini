@@ -35,8 +35,8 @@ TARGET_NAME = {"cells": "'cells': two cells up to 8 cells apart,\nanswer (dx, dy
                "shifts": "'shifts' (control): any two cells,\nthe displacements of 'sites'"}
 SOURCE_NAME = {"learned": "learned\nP_r\n(10 seeds)", "linear": "linear\n(x, y)", "periodic": "periodic\n12 - 24",
                "x32": "x periods\n32", "x32_16": "x periods\n32, 16", "x64_32_16": "control\n64, 32, 16"}
-COND_NAME = {"none": "the PFC's own r\n(learned P_r)", "zero_r (ablate)": "r = 0",
-             "shuffle_r (ablate)": "r of another\nepisode", "r_x32": "x periods\n32", "r_x32_16": "x periods\n32, 16",
+COND_NAME = {"none": "the PFC's own r\n(learned P_r)", "zero_r (ablate)": "r = 0\n(v3-M3 ablation)",
+             "shuffle_r (ablate)": "r of another episode\n(v3-M3 ablation)", "r_x32": "x periods\n32", "r_x32_16": "x periods\n32, 16",
              "r_x64_32_16": "control\n64, 32, 16"}
 COND_ORDER = ("none", "zero_r (ablate)", "shuffle_r (ablate)", "r_x32", "r_x32_16", "r_x64_32_16")
 REGION = {"train": ("training region", BLUE), "test_region": ("test region", ORANGE)}
@@ -222,12 +222,12 @@ def main():
     st = stats[f"{repeat}|0"]
     note(ax, f"Fitted from CA3's h by ridge regression (R^2 {st['fit_r2']:.4f}). r at (x + {shift}, y) differs from r "
              f"at (x, y) by {100 * st['half_rms']:.1f}% of the RMS of r (largest {100 * st['half_max']:.0f}%, at the "
-             f"edges): the test region's sites read the same r as the training region's.", y=-0.44, width=96)
+             f"edges): the test region's sites read the same r as the training region's.", y=-0.44, width=112)
     ax = fig.add_subplot(gs[0, 3:])
     panel_r(ax, run, control, args.y, "control: x coded as y (periods 64, 32, 16)")
     st = stats[f"{control}|0"]
     note(ax, f"The period 64 does not repeat inside the square, so r tells the two regions apart: r at (x + {shift}, "
-             f"y) differs from r at (x, y) by {100 * st['half_rms']:.0f}% of the RMS of r.", y=-0.44, width=96)
+             f"y) differs from r at (x, y) by {100 * st['half_rms']:.0f}% of the RMS of r.", y=-0.44, width=112)
 
     sources = ["learned", "linear", "periodic"] + list(prm["formats"])
     for j, target in enumerate(prm["targets"]):
