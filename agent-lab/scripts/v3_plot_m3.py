@@ -20,6 +20,9 @@ Writes <first run>/figures/ (or --out):
     v3_m3_anneal.png     (--runs <runs> --anneal <their annealing runs>) the final evaluation before against after
                          the annealing phase: every cell of the criterion, the cells below it, the lowest cell per split
     v3_m3_anneal_report.txt   the same as text
+    v3_m3_reeval.png     (--runs <runs> --reeval <their runs of scripts/v3_m3_reeval.py>) the final evaluation with
+                         the test objects as the model's 20 fixed vectors against drawn afresh per episode
+    v3_m3_reeval_report.txt   the same as text
 Lines are one per seed unless a panel says otherwise.
 """
 
@@ -733,6 +736,149 @@ def anneal_report(base: list, annealed: list, out: Path) -> str:
     return text
 
 
+# ---- the test objects drawn afresh per episode (scripts/v3_m3_reeval.py) ---------------------------------------------
+
+def changed_splits(pairs: list) -> list:
+    """The splits whose object set is drawn afresh in the re-evaluation and was fixed in the run's own."""
+    b, a = pairs[0][0]["meta"]["config"], pairs[0][1]["meta"]["config"]
+    before = a["reeval"]["resample_sets_before"]
+    fresh = [s for s in a["route"]["resample_sets"] if s not in before]
+    return [name for name, spec in b["eval"]["splits"].items() if spec["items"] in fresh and spec["k"] == "train"]
+
+
+def plot_reeval(base: list, redone: list, out: Path):
+    pairs = anneal_pairs(base, redone)
+    cfg = pairs[0][0]["meta"]["config"]
+    learned = cfg.get("learned", DEFAULT_LEARNED)
+    crit, splits = learned["criterion"], learned["splits"]
+    changed = changed_splits(pairs)
+    fig, axes = plt.subplots(1, 3, figsize=(16.5, 6.4), gridspec_kw={"width_ratios": [1.1, 0.75, 1.3]})
+
+    ax = axes[0]
+    lo = crit
+    for i, (b, a, cb, ca) in enumerate(pairs):
+        for split in changed:
+            keys = [k for k in cb if k[0] == split and k in ca]
+            ax.scatter([cb[k] for k in keys], [ca[k] for k in keys], s=20, color=SPLIT_COLOR.get(split, INK2),
+                       alpha=0.75, linewidths=0, marker=SEED_MARKER[i % len(SEED_MARKER)])
+            lo = min([lo] + [cb[k] for k in keys] + [ca[k] for k in keys])
+    lo = np.floor((lo - 0.005) * 20) / 20
+    ax.plot([lo, 1.0], [lo, 1.0], color=MUTED, linewidth=0.9)
+    ax.axhline(crit, color=MUTED, linewidth=0.9, linestyle=":")
+    ax.axvline(crit, color=MUTED, linewidth=0.9, linestyle=":")
+    ax.set_xlim(lo, 1.004)
+    ax.set_ylim(lo, 1.004)
+    ax.set_aspect("equal")
+    ax.set_xlabel("test objects: the model's 20 fixed vectors")
+    ax.set_ylabel("test objects: fresh vectors in every episode")
+    ax.set_title("Cells of the test-object splits: fixed against fresh")
+    ax.legend(handles=[Line2D([], [], color=SPLIT_COLOR.get(s, INK2), marker="o", linestyle="", label=SPLIT_SHORT.get(s, s))
+                       for s in changed]
+              + [Line2D([], [], color=INK2, marker=SEED_MARKER[i % len(SEED_MARKER)], linestyle="",
+                        label=f"seed {b['seed']}") for i, (b, *_) in enumerate(pairs)], loc="lower right")
+    note(ax, "One point per (rule, L) of the trained L, per test-object split and per seed (B0: its two kinds of "
+             "episodes apart); the same checkpoint, other episodes. Above the diagonal: higher with fresh vectors. "
+             f"Dotted: the criterion {crit}.", y=-0.2, width=62)
+
+    ax = axes[1]
+    for i, (b, a, cb, ca) in enumerate(pairs):
+        nb, na = sum(v < crit for v in cb.values()), sum(v < crit for v in ca.values())
+        ax.bar(i - 0.2, nb, 0.38, color=NEUTRAL)
+        ax.bar(i + 0.2, na, 0.38, color=BLUE)
+        ax.text(i - 0.2, nb, f"{nb}", ha="center", va="bottom", fontsize=8.5)
+        ax.text(i + 0.2, na, f"{na}", ha="center", va="bottom", fontsize=8.5)
+    ax.set_xticks(range(len(pairs)), [f"seed {b['seed']}" for b, *_ in pairs])
+    ax.set_ylim(0, 1.3 * max(1, max(sum(v < crit for v in cells.values()) for *_, cb, ca in pairs for cells in (cb, ca))))
+    ax.set_ylabel(f"cells below {crit} (of {len(pairs[0][2])}, all four splits)")
+    ax.set_title("Cells below the criterion")
+    ax.grid(axis="x", visible=False)
+    ax.legend(handles=[Line2D([], [], color=NEUTRAL, linewidth=6, label="20 fixed vectors"),
+                       Line2D([], [], color=BLUE, linewidth=6, label="fresh per episode")], loc="upper right")
+    note(ax, "\"Learned\" asks for 0 on every seed. The two training-object splits keep their episodes, so their "
+             "cells are the same in both bars.", y=-0.13, width=44)
+
+    ax = axes[2]
+    ticks, names = [], []
+    y = 0
+    for split in splits:
+        for i, (b, a, cb, ca) in enumerate(pairs):
+            kb = min((k for k in cb if k[0] == split), key=lambda k: cb[k])
+            ka = min((k for k in ca if k[0] == split), key=lambda k: ca[k])
+            ax.plot([cb[kb], ca[ka]], [y, y], color=AXIS, linewidth=1.4, zorder=1)
+            ax.scatter([cb[kb]], [y], s=34, color=MUTED, zorder=2)
+            ax.scatter([ca[ka]], [y], s=34, color=BLUE, zorder=3)
+            name = lambda k: f"{k[1]} L{k[2]}" + ("" if k[3] == "all" else f" {k[3]}")
+            ax.text(1.006, y, f"{name(kb)} {cb[kb]:.3f} -> {name(ka)} {ca[ka]:.3f}", fontsize=7.4, va="center",
+                    color=INK2)
+            ticks.append(y)
+            names.append(f"{SPLIT_SHORT.get(split, split)}, seed {b['seed']}")
+            y += 1
+        y += 0.6
+    ax.axvline(crit, color=MUTED, linewidth=0.9, linestyle=":")
+    ax.set_yticks(ticks, names)
+    ax.invert_yaxis()
+    ax.set_xlim(right=1.004)
+    ax.set_xlabel("strict episode accuracy of the lowest cell")
+    ax.set_title("Lowest cell per split and seed: fixed (grey), fresh (blue)")
+    ax.grid(axis="y", visible=False)
+    note(ax, "The lowest cell can be another (rule, L) with fresh vectors; both are named on the right.", y=-0.13,
+         width=70)
+    steps = ", ".join(f"seed {b['seed']} step {a['final']['step']}" for b, a, *_ in pairs)
+    fig.suptitle("Test objects as the model's 20 fixed vectors against fresh vectors in every episode; the same "
+                 f"checkpoints ({steps}); final evaluation, strict", x=0.01, ha="left", fontsize=10.5,
+                 fontweight="bold")
+    fig.tight_layout(rect=(0, 0, 0.9, 0.95), w_pad=2.0)
+    fig.savefig(out / "v3_m3_reeval.png", dpi=150, bbox_inches="tight")
+    plt.close(fig)
+
+
+def reeval_report(base: list, redone: list, out: Path) -> str:
+    pairs = anneal_pairs(base, redone)
+    cfg = pairs[0][0]["meta"]["config"]
+    learned = cfg.get("learned", DEFAULT_LEARNED)
+    crit, splits = learned["criterion"], learned["splits"]
+    changed = changed_splits(pairs)
+    lines = ["v3-M3, the test objects drawn afresh per episode (scripts/v3_m3_reeval.py): strict episode accuracy of "
+             f"the final evaluation with the model's 20 fixed test vectors -> with fresh vectors in every episode; the "
+             f"same checkpoints; splits whose episodes change: {changed}; criterion {crit}", ""]
+    for b, a, cb, ca in pairs:
+        nb, na = sum(v < crit for v in cb.values()), sum(v < crit for v in ca.values())
+        lines.append(f"seed {b['seed']}: {b['dir'].name} -> {a['dir'].name} (step {a['final']['step']}); cells below: "
+                     f"{nb} -> {na} of {len(cb)}; lowest cell {min(cb.values()):.3f} -> {min(ca.values()):.3f}; "
+                     f"learned {b['final']['learned']['pass']} -> {a['final']['learned']['pass']}")
+        lines.append("  cells below per split: " + "; ".join(
+            f"{s} {sum(v < crit for k, v in cb.items() if k[0] == s)} -> {sum(v < crit for k, v in ca.items() if k[0] == s)}"
+            for s in splits))
+    lines += ["", "== cells below the criterion with fixed or with fresh test vectors"]
+    rows = []
+    for b, a, cb, ca in pairs:
+        for k in sorted(cb):
+            if cb[k] < crit or ca.get(k, 1.0) < crit:
+                rows.append([str(b["seed"]), k[0], k[1], f"L{k[2]}", k[3], f"{cb[k]:.3f}", f"{ca[k]:.3f}",
+                             f"{ca[k] - cb[k]:+.3f}"])
+    lines.append(table(["seed", "split", "rule", "L", "which", "fixed", "fresh", "change"], rows) if rows else "none")
+    lines += ["", "== the test-object splits with fresh vectors against the training-object splits of the same region "
+                  "(the same distribution of object vectors, other episodes): accuracy pooled over the cells"]
+    twin = {s: next((t for t, spec in cfg["eval"]["splits"].items()
+                     if spec["region"] == cfg["eval"]["splits"][s]["region"] and spec["k"] == "train"
+                     and spec["items"] in pairs[0][1]["meta"]["config"]["reeval"]["resample_sets_before"]), None)
+            for s in changed}
+    rows = []
+    for b, a, cb, ca in pairs:
+        for s in changed:
+            if twin[s] is None:
+                continue
+            for rule in sorted({k[1] for k in ca}):
+                x = [v for k, v in ca.items() if k[0] == s and k[1] == rule]
+                y = [v for k, v in ca.items() if k[0] == twin[s] and k[1] == rule]
+                rows.append([str(b["seed"]), rule, s, f"{np.mean(x):.3f}", twin[s], f"{np.mean(y):.3f}",
+                             f"{np.mean(x) - np.mean(y):+.3f}"])
+    lines.append(table(["seed", "rule", "split", "mean", "twin split", "mean", "difference"], rows) if rows else "none")
+    text = "\n".join(lines)
+    (out / "v3_m3_reeval_report.txt").write_text(text + "\n")
+    return text
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--check", default=None, help="run directory of scripts/v3_m3_check.py")
@@ -743,6 +889,8 @@ def main():
     ap.add_argument("--runs", nargs="*", default=[], help="run directories of scripts/v3_m3_train.py")
     ap.add_argument("--anneal", nargs="*", default=[], help="annealing runs (scripts/v3_m3_train.py --anneal-from) "
                                                              "of the runs given by --runs, paired by seed")
+    ap.add_argument("--reeval", nargs="*", default=[], help="re-evaluations (scripts/v3_m3_reeval.py) of the runs "
+                                                             "given by --runs, paired by seed")
     ap.add_argument("--window", type=int, default=100, help="running mean of the training curves")
     ap.add_argument("--out", default=None, help="default: <first run>/figures")
     args = ap.parse_args()
@@ -775,8 +923,15 @@ def main():
             plot_anneal(runs, annealed, out)
             print(anneal_report(runs, annealed, out))
             print(f"wrote {out / 'v3_m3_anneal.png'}, {out / 'v3_m3_anneal_report.txt'}")
-    elif args.anneal:
-        ap.error("--anneal needs --runs (the runs it continues)")
+        if args.reeval:
+            redone = [load_run(r) for r in args.reeval]
+            if not anneal_pairs(runs, redone):
+                ap.error("--reeval: no seed with a final evaluation both in --runs and in --reeval")
+            plot_reeval(runs, redone, out)
+            print(reeval_report(runs, redone, out))
+            print(f"wrote {out / 'v3_m3_reeval.png'}, {out / 'v3_m3_reeval_report.txt'}")
+    elif args.anneal or args.reeval:
+        ap.error("--anneal and --reeval need --runs (the runs they continue or evaluate again)")
 
 
 if __name__ == "__main__":
