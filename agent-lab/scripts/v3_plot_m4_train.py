@@ -3,6 +3,7 @@ that are still going (their evals.json is rewritten at every checkpoint).
 
 Run from agent-lab/:
     .venv/bin/python -m scripts.v3_plot_m4_train --runs <run dirs ...> [--ceiling <run of v3_m4_ceiling>] [--out <dir>]
+    .venv/bin/python -m scripts.v3_plot_m4_train --diag <run of v3_m4_train_diag> [--out <dir>]
 
 Writes <first run>/figures/ (or --out):
     v3_m4_train.png    the periodic evaluations against the training step, one line per run, coloured by setting
@@ -12,6 +13,11 @@ Writes <first run>/figures/ (or --out):
                        needs no r (the most frequent answer; the shortcut), from that run's baselines
     v3_m4_train.txt    per run: the last periodic evaluation and, when the run has finished, the final evaluation,
                        per rule pooled over the trained L
+--diag writes <diag run>/figures/ (or --out):
+    v3_m4_train_diag.png   per rule: top, the wrong episodes per 100 by the kind of run they happened in (the run as
+                           scripted and the answer wrong / the answer too early / no answer / other), a bar per run
+                           and region; bottom, the accuracy of the scripted runs against the question's geometry
+                           (B1: |dy|, its head; B3: the difference of the two distances; B4: of |dx| and |dy|)
 """
 
 from __future__ import annotations
@@ -128,6 +134,71 @@ def plot_training(runs: list, base: dict | None, out: Path):
     plt.close(fig)
 
 
+KIND_STYLE = (("scripted", "run as scripted, answer wrong", BLUE), ("early", "answer too early (a jump left out)", ORANGE),
+              ("never", "no answer", VIOLET), ("other", "other (wrong cue, late answer)", AQUA))
+DIAG_BY = {"B1": ("ady", "|dy| of X from me (sites); the dy answer"),
+           "B3": ("gap", "difference of the two distances (sites)"),
+           "B4": ("margin", "difference of |dx| and |dy| of X from Y (sites)")}
+
+
+def short_name(name: str) -> str:
+    return re.sub(r"^\d{8}-\d{6}_v3_m4_", "", name).replace("_", " ")
+
+
+def plot_diag(diag: dict, out: Path):
+    runs = diag["runs"]
+    rules = [r for r in NEW if any(r in res["summary"] for res in runs)]
+    n_bars = max(sum(len(res["summary"].get(rule, {})) for res in runs) for rule in rules)
+    fig, axes = plt.subplots(2, len(rules), figsize=(4.6 * len(rules), 3.4 + 0.3 * n_bars + 3.2), squeeze=False,
+                             gridspec_kw={"height_ratios": [0.9 + 0.3 * n_bars, 3.2]})
+    fig.subplots_adjust(left=0.13, right=0.985, top=0.86, bottom=0.09, hspace=0.42, wspace=0.42)
+    for j, rule in enumerate(rules):
+        ax, labels, y = axes[0, j], [], 0
+        for res in runs:
+            for region, e in res["summary"].get(rule, {}).items():
+                left = 0.0
+                for kind, _, col in KIND_STYLE:
+                    k = e["kinds"][kind]
+                    w = 100 * k["share"] * (1 - k["right"]) if k["right"] is not None else 0.0
+                    ax.barh(y, w, left=left, height=0.62, color=col, edgecolor="#fcfcfa", linewidth=1.2)
+                    left += w
+                ax.text(left + 0.15, y, f"{left:.1f}", va="center", fontsize=7.5, color=INK2)
+                labels.append(f"{short_name(res['name'])}, {region}")
+                y += 1
+        ax.set_yticks(range(y))
+        ax.set_yticklabels(labels, fontsize=7.5)
+        ax.invert_yaxis()
+        ax.set_xlim(0, max(12.0, ax.get_xlim()[1] * 1.12))
+        ax.set_xlabel("wrong episodes per 100", fontsize=8.5)
+        ax.set_title(RULE_TITLE[rule], fontsize=9.5, loc="left")
+        ax = axes[1, j]
+        feat, xlabel = DIAG_BY[rule]
+        ticks = None
+        for res in runs:
+            for region, e in res["summary"].get(rule, {}).items():
+                rows = [r for r in e["by"][feat] if r["n"] >= 20]
+                ax.plot([r["value"] for r in rows], [r["right"] for r in rows], marker="o", ms=4.5, lw=1.5,
+                        color=BLUE if region == "train" else ORANGE, alpha=0.85)
+                ticks = [r["value"] for r in e["by"][feat]]
+        ax.set_xticks(ticks)
+        ax.set_xticklabels([str(t) for t in ticks[:-1]] + [f"{ticks[-1]}+"])
+        ax.set_ylim(0.78, 1.01)
+        ax.set_xlabel(xlabel, fontsize=8.5)
+        ax.set_ylabel("right, of the runs as scripted", fontsize=8.5)
+    axes[0, 0].legend(handles=[plt.Rectangle((0, 0), 1, 1, color=c, label=name) for _, name, c in KIND_STYLE],
+                      loc="lower left", bbox_to_anchor=(-0.3, 1.16), ncol=4, fontsize=8, frameon=False)
+    axes[1, 0].legend(handles=[Line2D([], [], color=BLUE, marker="o", ms=4.5, label="training region"),
+                               Line2D([], [], color=ORANGE, marker="o", ms=4.5, label="test region")],
+                      loc="lower left", fontsize=8, title="one line per run (values with >= 20 episodes)",
+                      title_fontsize=7.5)
+    fig.suptitle(f"v3-M4: where the trained PFC goes wrong on the new rules ({diag['checkpoint']}; PFC's own run, "
+                 f"{diag['n']} fresh episodes per rule, L, delay and region)", x=0.01, ha="left", fontsize=10.5,
+                 fontweight="bold", y=0.985)
+    out.mkdir(parents=True, exist_ok=True)
+    fig.savefig(out / "v3_m4_train_diag.png", dpi=150)
+    plt.close(fig)
+
+
 def report(runs: list) -> str:
     out = []
     for kind in ("last periodic evaluation", "final evaluation"):
@@ -160,10 +231,19 @@ def report(runs: list) -> str:
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--runs", nargs="+", required=True, help="run directories of scripts/v3_m4_train.py")
+    ap.add_argument("--runs", nargs="+", default=None, help="run directories of scripts/v3_m4_train.py")
+    ap.add_argument("--diag", default=None, help="run of scripts/v3_m4_train_diag.py: the figure of its breakdown")
     ap.add_argument("--ceiling", default=None, help="run of scripts/v3_m4_ceiling.py: its no-r baselines are drawn")
     ap.add_argument("--out", default=None, help="default: <first run>/figures")
     args = ap.parse_args()
+    if args.diag:
+        out = Path(args.out) if args.out else Path(args.diag) / "figures"
+        plot_diag(json.loads((Path(args.diag) / "results.json").read_text()), out)
+        print(f"figures: {out}")
+    if not args.runs:
+        if not args.diag:
+            ap.error("give --runs and / or --diag")
+        return
     runs = [load_run(p) for p in args.runs]
     base = json.loads((Path(args.ceiling) / "results.json").read_text())["baselines"] if args.ceiling else None
     out = Path(args.out) if args.out else runs[0]["dir"] / "figures"
