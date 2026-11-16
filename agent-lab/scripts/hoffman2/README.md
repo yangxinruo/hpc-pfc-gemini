@@ -109,6 +109,6 @@ pilot：`--array=0-0`（再加一行对照的可以 `0,3`）、`--time=00:45:00`
 ```bash
 STAGE=~/ClusterResults/hpc-pfc/_staging/v3-m4-continue
 HPC_PFC_RUNS=$STAGE/outputs .venv/bin/python -m scripts.v3_m4_continue --from <跑完的 run> --steps 10000 --lr-scale 0.1
-# sweep.txt: configs/v3/m4_train_x32_all.json v3_m4_x32_all_lr0.1 0    （tag = 新 run 目录名里的 tag）
+# sweep.txt: configs/v3/m4_train_x32_all.json v3_m4_x32_all_lr0p1 0    （tag = 新 run 目录名里的 tag）
 # job.sh: m4_job.sh 的副本，--array 和 --time 按这次的任务数和步数改
 ```

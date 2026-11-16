@@ -6,7 +6,7 @@ Run from agent-lab/:
     .venv/bin/python -m scripts.v3_m4_train --resume <the run directory this prints>
 
 This script only prepares the new run directory $HPC_PFC_RUNS/lab/<stamp>_<tag>_s<seed>/ (default tag: the finished
-run's with "_more" or, with --lr-scale, "_lr<scale>"): a copy of the finished run's checkpoints/latest.pt (parameters,
+run's with "_more" or, with --lr-scale 0.1, "_lr0p1"): a copy of the finished run's checkpoints/latest.pt (parameters,
 optimizer state, random streams, history, evaluations, step) and a run_meta.json whose config is the finished run's
 with curriculum.max_steps raised by --steps, train.lr multiplied by --lr-scale, and a block "continue" {from,
 from_step, from_stop, steps, lr_before, lr_scale}. scripts/v3_m4_train.py --resume then trains on from that step (the
@@ -65,7 +65,7 @@ def main():
     src = Path(args.src).expanduser().resolve()
     meta = json.loads((src / "run_meta.json").read_text())
     base = src.name.split("_", 1)[1].rsplit("_s", 1)[0]
-    tag = args.tag or base + ("_more" if args.lr_scale == 1.0 else f"_lr{args.lr_scale:g}")
+    tag = args.tag or base + ("_more" if args.lr_scale == 1.0 else f"_lr{args.lr_scale:g}".replace(".", "p"))
     run_dir = new_run_dir(f"{tag}_s{int(meta['seed'])}")
     got = prepare(src, run_dir, args.steps, args.lr_scale)
     write_run_meta(run_dir, got["config"], got["seed"], extra={"continued_from": str(src)})
