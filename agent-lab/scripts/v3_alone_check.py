@@ -120,10 +120,11 @@ def format_report(results: dict, verdicts: dict, c, prm) -> str:
                          [[k] + [f"{t[k]:.3g}" for t in T] for k in ("sec_per_step", "forward", "backward", "T",
                                                                     "T_full")]))
         out.append("")
-    out.append("== criteria (pass per seed)")
     names = list(verdicts[seeds[0]])
-    out.append(table(["criterion"] + [f"seed {s}" for s in seeds],
-                     [[n] + ["pass" if verdicts[s][n] else "FAIL" for s in seeds] for n in names]))
+    if names:           # the timing check has no criterion
+        out.append("== criteria (pass per seed)")
+        out.append(table(["criterion"] + [f"seed {s}" for s in seeds],
+                         [[n] + ["pass" if verdicts[s][n] else "FAIL" for s in seeds] for n in names]))
     return "\n".join(out)
 
 
