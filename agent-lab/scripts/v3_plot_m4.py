@@ -215,7 +215,7 @@ def main():
     rows = 3 if sw else 2
     fig = plt.figure(figsize=(13.2, 4.0 * rows + 0.4))
     gs = fig.add_gridspec(rows, 6, height_ratios=[1.0, 1.15, 0.85][:rows], hspace=0.9, wspace=0.9, left=0.055,
-                          right=0.985, top=0.955, bottom=0.06 if sw else 0.1)
+                          right=0.985, top=0.955, bottom=0.06 if sw else 0.15)
     repeat, control = "x32_16", "x64_32_16"
     ax = fig.add_subplot(gs[0, :3])
     panel_r(ax, run, repeat, args.y, f"(a) r along x at y = {args.y}: periods 32 and 16 along x")

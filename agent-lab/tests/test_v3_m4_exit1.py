@@ -155,3 +155,11 @@ def test_swap_into_exit1_keeps_the_rms(setup, tmp_path, monkeypatch):
     R = model.exit1(lattice_h(model)).detach().numpy().reshape(SIDE, SIDE, D_R)
     assert m4.half_match(R, SHIFT, PRM)["half_rms"] < 0.01                      # the scaled r still repeats
     assert np.allclose(R / info["scale"], targets("x32"), atol=0.1)             # and is the format, on this seed too
+
+
+def test_which_half():
+    # a format that repeats with the shift cannot tell the regions apart on held-out places; the control can
+    rep = m4.which_half(targets("x32_16"), SHIFT, PRM, seed=0, steps=300)
+    ctl = m4.which_half(targets("x64_32_16"), SHIFT, PRM, seed=0, steps=300)
+    assert rep["half_pairs"] == (SIDE - SHIFT) * SIDE
+    assert abs(rep["half_acc_test"] - 0.5) < 0.05 and ctl["half_acc_test"] > 0.99

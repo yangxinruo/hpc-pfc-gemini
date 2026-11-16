@@ -116,3 +116,44 @@ def reference(run_dirs: list[Path], shift: int, prm: ex.Exit1M2Params) -> tuple[
             if name in maps:
                 stats[key].update(half_match(np.asarray(maps[name], dtype=np.float64), shift, prm))
     return rows, stats
+
+
+def which_half(R: np.ndarray, shift: int, prm: ex.Exit1M2Params, seed: int = 0, steps: int = 2000,
+               hidden: tuple = (64, 64), lr: float = 1e-3, test_frac: float = 0.5) -> dict:
+    """What a format that repeats with the shift costs: can the region be told from r at one place?
+
+    Places: every (x, y) with x in the training x range and x + shift inside the square, and its twin (x + shift, y);
+    label: the twin or not. An MLP reads r (divided by its RMS) at one place. A random test_frac of the twin pairs is
+    held out (both places of a pair on the same side of the split), so a reader cannot pass by remembering places.
+    Returns the accuracy on the training pairs and on the held-out pairs (chance 0.5)."""
+    side, _, d = R.shape
+    lo, hi = prm.cells_regions["train"]
+    xs = np.arange(lo, min(hi, side - shift))
+    X = np.stack([R[xs], R[xs + shift]], axis=0).reshape(2, -1, d) / np.sqrt((R ** 2).mean())     # (2, pairs, d)
+    n = X.shape[1]
+    rng = np.random.default_rng(seed)
+    held = np.zeros(n, dtype=bool)
+    held[rng.permutation(n)[:int(round(test_frac * n))]] = True
+
+    def data(mask):
+        x = torch.as_tensor(np.concatenate([X[0, mask], X[1, mask]]), dtype=torch.float32)
+        y = torch.cat([torch.zeros(int(mask.sum()), dtype=torch.long), torch.ones(int(mask.sum()), dtype=torch.long)])
+        return x, y
+
+    torch.manual_seed(seed)
+    layers, width = [], d
+    for hdim in hidden:
+        layers += [torch.nn.Linear(width, hdim), torch.nn.ReLU()]
+        width = hdim
+    net = torch.nn.Sequential(*layers, torch.nn.Linear(width, 2))
+    opt = torch.optim.Adam(net.parameters(), lr=lr)
+    xtr, ytr = data(~held)
+    for _ in range(steps):
+        loss = torch.nn.functional.cross_entropy(net(xtr), ytr)
+        opt.zero_grad()
+        loss.backward()
+        opt.step()
+    with torch.no_grad():
+        acc = lambda x, y: float((net(x).argmax(1) == y).float().mean())
+        xte, yte = data(held)
+        return {"half_acc_train": acc(xtr, ytr), "half_acc_test": acc(xte, yte), "half_pairs": int(n)}
