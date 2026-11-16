@@ -100,3 +100,15 @@ configs/v3/m4_train_learned_all.json v3_m4_learned_all 2
 
 pilot：`--array=0-0`（再加一行对照的可以 `0,3`）、`--time=00:45:00`、`EXTRA_ARGS="--max-steps 30 --eval-every 30 --final-n 1"`。
 训练在离时限 `MARGIN_SEC` 秒时停在一步的边界、写 `latest.pt`（`scripts/v3_m4_train.py --hours`），下一个作业接着训；续训和不中断地训逐位相同（同一种 CPU 上）。
+
+### v3-M4：接着训一个跑完的 run（`scripts/v3_m4_continue.py`）
+
+在本机准备好新的 run 目录（只有 `run_meta.json` 和复制来的 `checkpoints/latest.pt`），放进 staging 的 `outputs/lab/` 下一起传上去；
+`m4_job.sh` 按 tag 和 seed 找到它，走"resume"那条路。`sweep.txt` 的 CONFIG 只用来查 `init.runs`，写原来的 config 即可。
+
+```bash
+STAGE=~/ClusterResults/hpc-pfc/_staging/v3-m4-continue
+HPC_PFC_RUNS=$STAGE/outputs .venv/bin/python -m scripts.v3_m4_continue --from <跑完的 run> --steps 10000 --lr-scale 0.1
+# sweep.txt: configs/v3/m4_train_x32_all.json v3_m4_x32_all_lr0.1 0    （tag = 新 run 目录名里的 tag）
+# job.sh: m4_job.sh 的副本，--array 和 --time 按这次的任务数和步数改
+```

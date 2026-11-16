@@ -44,7 +44,9 @@ HARD = {"B1": ("correct_empty", "n_empty", "'me' on an empty site"),
 RULE_TITLE = {"B1": "B1: where is X from me", "B3": "B3: is X or Y nearer", "B4": "B4: which side of Y is X"}
 SETTING_COLOR = [BLUE, AQUA, ORANGE, VIOLET]
 SETTING_NAME = {"v3_m4_x32_all": "repeating r (x32), B1 + B3 + B4", "v3_m4_x32_b1": "repeating r (x32), B1 alone",
-                "v3_m4_learned_all": "learned P_r (control), B1 + B3 + B4"}
+                "v3_m4_learned_all": "learned P_r (control), B1 + B3 + B4",
+                "v3_m4_x32_all_more": "x32, all three: continued, same learning rate",
+                "v3_m4_x32_all_lr0.1": "x32, all three: continued, learning rate x 0.1"}
 
 
 def load_run(path) -> dict:

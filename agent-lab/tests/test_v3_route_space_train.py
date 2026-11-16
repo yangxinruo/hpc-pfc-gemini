@@ -200,3 +200,30 @@ def test_train_pause_and_resume_repeats_the_uninterrupted_run(tmp_path, monkeypa
     for n, p in pfc.named_parameters():
         assert torch.equal(p, want[n]), n
     assert json.loads((tmp_path / "b" / "history.json").read_text())["total"] == hist["total"]
+
+
+def test_continue_a_finished_run(tmp_path):
+    """scripts/v3_m4_continue.py: the copied latest.pt and the continued config train on from the last step."""
+    from scripts.v3_m4_continue import prepare
+
+    model, pfc, cfg = _fresh()
+    st.train(model, pfc, cfg, 0, tmp_path / "a", log=lambda s: None)
+    (tmp_path / "a" / "run_meta.json").write_text(json.dumps({"config": cfg.raw, "seed": 0}))
+    got = prepare(tmp_path / "a", tmp_path / "b", steps=3, lr_scale=0.1)
+    raw = got["config"]
+    assert raw["curriculum"]["max_steps"] == 7 and raw["train"]["lr"] == pytest.approx(cfg.raw["train"]["lr"] * 0.1)
+    assert raw["continue"]["from_step"] == 4 and raw["continue"]["from_stop"] == "max_steps" and got["seed"] == 0
+    assert cfg.raw["curriculum"]["max_steps"] == 4                        # the source's config is not changed
+    before = {n: p.detach().clone() for n, p in pfc.named_parameters()}
+    model, pfc, _ = _fresh()
+    c2 = st.load_space_train_config(raw)
+    res = st.train(model, pfc, c2, 0, tmp_path / "b", resume=True, log=lambda s: None)
+    assert res["step"] == 7 and res["stop"] == "max_steps" and not res["paused"]
+    hist = json.loads((tmp_path / "b" / "history.json").read_text())
+    assert len(hist["total"]) == 7                                       # the source's 4 steps and 3 more
+    assert hist["total"][:4] == json.loads((tmp_path / "a" / "history.json").read_text())["total"]
+    assert any(not torch.equal(p, before[n]) for n, p in pfc.named_parameters())
+    with pytest.raises(FileNotFoundError):
+        prepare(tmp_path / "missing", tmp_path / "c", 3, 1.0)
+    with pytest.raises(ValueError):
+        prepare(tmp_path / "a", tmp_path / "c", 0, 1.0)
