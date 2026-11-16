@@ -1,0 +1,25 @@
+{
+  "_doc": "v3-M3 follow-up (user 2026-11-15): the trained PFC of a finished v3-M3 run evaluated with some of what it reads from HPC removed, no training (hpcpfc_lab/tasks/route_ablate.py, scripts/v3_m3_ablate.py). The evaluation is the run's final evaluation (same random stream, so every condition gets the same episodes) with the changes below; the model, the tasks and the checkpoint are the run's.",
+  "resample_sets": ["train", "test"],
+  "_doc_resample_sets": "route.resample_sets of the evaluation: test objects drawn afresh per episode (user 2026-11-15).",
+  "splits": ["train", "test_region"],
+  "_doc_splits": "the evaluated splits, in the run's order. With fresh test objects the two test-object splits are the same distribution as these two (handoff 2026-11-15_v3-m3-train.md, section 补充), and A3's k_extrap is not what is asked here; leaving them out halves the time. null: all of the run's splits.",
+  "final_n": null,
+  "_doc_final_n": "episodes per (rule, L, delay, split); null: the run's eval.final_n (200, i.e. 600 per (rule, L, split)).",
+  "conditions": [
+    {"name": "none", "remove": []},
+    {"name": "zero_x_rec", "remove": ["x_rec"], "mode": "zero"},
+    {"name": "zero_r", "remove": ["r"], "mode": "zero"},
+    {"name": "zero_n", "remove": ["n"], "mode": "zero"},
+    {"name": "zero_blank", "remove": ["blank"], "mode": "zero"},
+    {"name": "zero_heading", "remove": ["heading"], "mode": "zero"},
+    {"name": "zero_all", "remove": ["x_rec", "r", "n", "blank", "heading"], "mode": "zero"},
+    {"name": "shuffle_x_rec", "remove": ["x_rec"], "mode": "shuffle"},
+    {"name": "shuffle_r", "remove": ["r"], "mode": "shuffle"},
+    {"name": "shuffle_n", "remove": ["n"], "mode": "shuffle"},
+    {"name": "shuffle_blank", "remove": ["blank"], "mode": "shuffle"},
+    {"name": "shuffle_heading", "remove": ["heading"], "mode": "shuffle"},
+    {"name": "shuffle_all", "remove": ["x_rec", "r", "n", "blank", "heading"], "mode": "shuffle"}
+  ],
+  "_doc_conditions": "'none' is the intact PFC and has to come first (every other condition is paired with it). remove: blocks of route_ablate.READOUTS (x_rec the recalled object, r exit 1, n the mismatch, blank a_0, heading v_in and v_out). mode 'zero': the block is 0 at every step; 'shuffle': it is the block of another episode of the batch at the same step."
+}
