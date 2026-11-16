@@ -11,6 +11,8 @@ are learned in the training region). Sources of P_r (d_r x N_h, acting on h; fro
                the other components 0
     periodic   a fixed format, measured only: the ridge fit of P_r so that r = cos, sin of 2 pi x / lambda and of
                2 pi y / lambda for d_r / 4 periods lambda, all shorter than the training region is wide
+    <name>     a named format of Exit1M2Params.xy_formats (v3-M4): as "periodic" with the periods of x and of y
+               listed separately; the components left over of d_r are 0
 
 Questions put to a reader (targets):
     cells      v3-M0's: two cells at most disp_max apart on each axis, both with x inside the region; name (dx, dy)
@@ -58,8 +60,11 @@ class Exit1M2Params:
     cells_regions: x ranges of the "cells" target; site_regions: site columns of the "sites" target (rows: all);
     sites at site_origin + site_gap * i, i < n_sites. disp_max: largest |dx|, |dy| of the "cells" target (and of the
     pretraining). hidden, steps, batch, lr, n_eval: the readers and the pretraining (v3-M0's values).
-    periodic_periods: the periods of the "periodic" format (4 * their number must be d_r). ridge: regularizer of the
-    fixed formats' fit, times the mean squared feature. pass_acc: a reader carries over at this test accuracy."""
+    periodic_periods: the periods of the "periodic" format (4 * their number must be d_r). xy_formats: further
+    periodic formats by name, {name: {"x": periods along x, "y": periods along y}}: r = cos, sin of 2 pi x / lambda
+    for the x periods, then of 2 pi y / lambda for the y periods, then zeros up to d_r; `formats` may name them.
+    ridge: regularizer of the fixed formats' fit, times the mean squared feature. pass_acc: a reader carries over at
+    this test accuracy."""
 
     code: str = "v3.3"
     p_seeds: tuple = (0, 1, 2, 3, 4, 5, 6, 7, 8, 9)
@@ -79,6 +84,7 @@ class Exit1M2Params:
     lr: float = 1e-3
     n_eval: int = 20000
     periodic_periods: tuple = (12.0, 16.0, 20.0, 24.0)
+    xy_formats: dict = field(default_factory=dict)
     ridge: float = 1e-6
     pass_acc: float = 0.95
 
@@ -86,9 +92,12 @@ class Exit1M2Params:
         for t in self.targets:
             if t not in TARGETS:
                 raise ValueError(f"unknown target {t!r}; expected one of {TARGETS}")
+        for name, spec in self.xy_formats.items():
+            if name in FORMATS or set(spec) != {"x", "y"} or not (len(spec["x"]) and len(spec["y"])):
+                raise ValueError(f"xy format {name!r}: needs a name other than {FORMATS} and periods for 'x' and 'y'")
         for f in self.formats:
-            if f not in FORMATS:
-                raise ValueError(f"unknown format {f!r}; expected one of {FORMATS}")
+            if f not in FORMATS and f not in self.xy_formats:
+                raise ValueError(f"unknown format {f!r}; expected one of {FORMATS + tuple(self.xy_formats)}")
 
     @classmethod
     def from_dict(cls, d: dict) -> Exit1M2Params:
@@ -98,6 +107,10 @@ class Exit1M2Params:
                 kw[k] = tuple(kw[k])
         if "periodic_periods" in kw:
             kw["periodic_periods"] = tuple(float(p) for p in kw["periodic_periods"])
+        if "xy_formats" in kw:
+            kw["xy_formats"] = {name: {axis: tuple(float(p) for p in periods) for axis, periods in spec.items()
+                                       if not axis.startswith("_")}
+                                for name, spec in kw["xy_formats"].items() if not name.startswith("_")}
         for k in ("cells_regions", "site_regions"):
             if k in kw:
                 kw[k] = {name: tuple(int(c) for c in v) for name, v in kw[k].items()}
@@ -285,8 +298,18 @@ def format_targets(kind: str, prm: Exit1M2Params, side: int, d_r: int) -> np.nda
             for lam in prm.periodic_periods:
                 T[:, c], T[:, c + 1] = np.cos(2 * np.pi * u / lam), np.sin(2 * np.pi * u / lam)
                 c += 2
+    elif kind in prm.xy_formats:
+        spec = prm.xy_formats[kind]
+        if 2 * (len(spec["x"]) + len(spec["y"])) > d_r:
+            raise ValueError(f"the format {kind!r} needs {2 * (len(spec['x']) + len(spec['y']))} components, "
+                             f"d_r is {d_r}")
+        c = 0
+        for u, periods in ((x, spec["x"]), (y, spec["y"])):
+            for lam in periods:
+                T[:, c], T[:, c + 1] = np.cos(2 * np.pi * u / lam), np.sin(2 * np.pi * u / lam)
+                c += 2
     else:
-        raise ValueError(f"unknown format {kind!r}; expected one of {FORMATS}")
+        raise ValueError(f"unknown format {kind!r}; expected one of {FORMATS + tuple(prm.xy_formats)}")
     return T
 
 
@@ -346,9 +369,10 @@ def reader_seed(p_seed: int, k: int, target: str) -> int:
 
 
 def run_source(feat: torch.Tensor, proj: nn.Linear, source: str, p_seed: int, prm: Exit1M2Params, side: int,
-               log=print, steps: int | None = None) -> list[dict]:
+               log=print, steps: int | None = None, extra=None) -> list[dict]:
     """The readers of one frozen P_r: per target, readers_per readers trained in the training region and one
-    ceiling reader trained on the whole square; accuracy in the training and the test region."""
+    ceiling reader trained on the whole square; accuracy in the training and the test region. extra: a function
+    (reader, target) -> dict of further measurements of a trained reader, added to its row."""
     rows = []
     for target in prm.targets:
         tr, te = prm.region(target, "train"), prm.region(target, "test")
@@ -359,6 +383,8 @@ def run_source(feat: torch.Tensor, proj: nn.Linear, source: str, p_seed: int, pr
             row = {"source": source, "p_seed": p_seed, "target": target, "stage": stage, "reader": k,
                    "acc_train": reader_accuracy(reader, feat, target, tr, prm, side),
                    "acc_test": reader_accuracy(reader, feat, target, te, prm, side)}
+            if extra is not None:
+                row.update(extra(reader, target))
             rows.append(row)
             log(f"  {source} seed {p_seed}, {target}, {stage} {k}: train {row['acc_train']:.3f}, "
                 f"test {row['acc_test']:.3f}")
