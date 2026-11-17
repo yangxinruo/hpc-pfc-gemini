@@ -22,6 +22,11 @@
 #
 # Resources: as the PFC-alone runs (pilots 20261115-220626_alone-pilot, 20261115-220807_alone-pilot-2cpu: the step
 # time follows the node's CPU model, not the number of cores), 2 cores; memory from this job's own pilot.
+# That pilot ran the final evaluation with --final-n 1: 4G fits the training (1.5 - 1.7 GB) but NOT the final
+# evaluation at its real size (final_n 200: every episode is generated before the first rollout; 8.3 - 9.8 GB peak
+# on the laptop, not measured here). With 4G the job is OOM-killed there, after checkpoints/final.pt is saved; a
+# chain's next link only repeats that. Make the final evaluation on the laptop (README.md, "v3-M4"), or raise --mem
+# after a pilot at the full final_n.
 #SBATCH --time=24:00:00
 #SBATCH --mem=4G
 #SBATCH --cpus-per-task=2

@@ -101,6 +101,21 @@ configs/v3/m4_train_learned_all.json v3_m4_learned_all 2
 pilot：`--array=0-0`（再加一行对照的可以 `0,3`）、`--time=00:45:00`、`EXTRA_ARGS="--max-steps 30 --eval-every 30 --final-n 1"`。
 训练在离时限 `MARGIN_SEC` 秒时停在一步的边界、写 `latest.pt`（`scripts/v3_m4_train.py --hours`），下一个作业接着训；续训和不中断地训逐位相同（同一种 CPU 上）。
 
+**内存：`--mem=4G` 只够训练，不够最终评估（2026-11-16 在 cluster 上训练结束的 run 都在最终评估时被 OOM 杀掉）。**
+pilot 用的是 `--final-n 1`，所以没量到：真的最终评估（`final_n` 200）先把所有题生成好再跑，本机峰值 8.3–9.8 GB，cluster 上没量过。
+训练本身 1.5–1.7 GB，`checkpoints/final.pt` 在最终评估之前已经写好，所以训练结果不会丢；串起来的下一个作业只会重做最终评估、再被杀一次。当时的补救是在本机做最终评估（题目相同）：
+
+```bash
+RUN=<run 目录名>
+$R -a --include='checkpoints/' --include='checkpoints/final.pt' --include='evals.json' --include='run_meta.json' \
+   --include='history.json' --include='train.log' --exclude='*' \
+   h2agent:runs/hpc-pfc/<runid>/outputs/lab/$RUN/ ~/Dev/runs/hpc_pfc/lab/$RUN/
+.venv/bin/python -m scripts.v3_m4_train --resume ~/Dev/runs/hpc_pfc/lab/$RUN --threads 2      # 有 final.pt：只做最终评估，约 2–3 分钟
+```
+
+之后取回整个 run 时用 `rsync --ignore-existing` 复制到 `$HPC_PFC_RUNS/lab/`，不要盖掉本机做出来的 `final_eval.json`。
+下次要么把最终评估改成一批一批生成题（4G 就够），要么用完整的 `final_n` 做 pilot 再定 `--mem`。
+
 ### v3-M4：接着训一个跑完的 run（`scripts/v3_m4_continue.py`）
 
 在本机准备好新的 run 目录（只有 `run_meta.json` 和复制来的 `checkpoints/latest.pt`），放进 staging 的 `outputs/lab/` 下一起传上去；
