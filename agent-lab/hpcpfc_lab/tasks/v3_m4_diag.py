@@ -12,10 +12,15 @@ PFC's own run on fresh episodes, one record per episode:
     the question's geometry (features): what a reader of r has to resolve
                   B1  adx, ady    |dx|, |dy| of X - me, in sites; head_dx, head_dy: each head right
                   B3  gap         | |X - me| - |Y - me| | (Manhattan, in sites; >= 1 for a valid question)
+                      reach       the larger |dy| of X - me and Y - me (B1's dy head is weakest on the large |dy|)
+                      near        the smaller of the two distances |X - me|, |Y - me|
                   B4  margin      | |dx| - |dy| | of X - Y (>= 1 for a valid question); apart: |X - Y| (Manhattan)
+    shortcut  the question is one a shortcut answers (route_space.SpaceBatch.shortcut; B3: the nearer one is the
+              later on the route; B4: X, Y are route neighbours; B1: never)
 
 A wrong episode of a scripted run is a wrong reading or comparison of r; a wrong episode of another kind is a wrong
-command sequence. summarize() counts both and gives the accuracy of the scripted runs against the geometry.
+command sequence. summarize() counts both, gives the accuracy of the scripted runs against the geometry, and the
+share of shortcut questions among the episodes of each kind of run.
 """
 
 from __future__ import annotations
@@ -32,7 +37,8 @@ from hpcpfc_lab.tasks.seq import make_rng
 KINDS = ("scripted", "early", "never", "other")
 DIAG_KEY = 977          # random stream of the diagnostic episodes
 # the feature the scripted runs' accuracy is tabulated against, its largest bin (values above are pooled into it)
-BY = {"B1": (("adx", 3), ("ady", 5)), "B3": (("gap", 4),), "B4": (("margin", 3), ("apart", 5))}
+BY = {"B1": (("adx", 3), ("ady", 5)), "B3": (("gap", 4), ("reach", 5), ("near", 5)),
+      "B4": (("margin", 3), ("apart", 5))}
 
 
 def features(b: SpaceBatch) -> dict[str, np.ndarray]:
@@ -41,13 +47,15 @@ def features(b: SpaceBatch) -> dict[str, np.ndarray]:
     if b.rule == "B1":
         return {"adx": d[:, 0], "ady": d[:, 1]}
     if b.rule == "B3":
-        return {"gap": np.abs(d.sum(axis=1) - np.abs(b.disp_y).sum(axis=1))}
+        dy = np.abs(b.disp_y)
+        return {"gap": np.abs(d.sum(axis=1) - dy.sum(axis=1)), "reach": np.maximum(d[:, 1], dy[:, 1]),
+                "near": np.minimum(d.sum(axis=1), dy.sum(axis=1))}
     return {"margin": np.abs(d[:, 0] - d[:, 1]), "apart": d.sum(axis=1)}
 
 
 def diagnose_batch(model, pfc, b: SpaceBatch, cp, E_fixed: np.ndarray, pfc_of=None) -> dict[str, np.ndarray]:
-    """PFC's own run on one batch: per episode ok, kind (index in KINDS), the features, and for B1 each head.
-    pfc_of(mb): a PFC made for the batch in pfc's place (the tests' scripted controller)."""
+    """PFC's own run on one batch: per episode ok, kind (index in KINDS), shortcut, the features, and for B1 each
+    head. pfc_of(mb): a PFC made for the batch in pfc's place (the tests' scripted controller)."""
     mb = merge_routes([b], E_fixed, TOKEN_DIM_SPACE)
     with torch.no_grad():
         ro = rollout(model, pfc if pfc_of is None else pfc_of(mb), mb, labels=True, cp=cp)
@@ -61,7 +69,7 @@ def diagnose_batch(model, pfc, b: SpaceBatch, cp, E_fixed: np.ndarray, pfc_of=No
     kind[same & (at == due)] = KINDS.index("scripted")
     kind[(at >= 0) & (at < due)] = KINDS.index("early")
     kind[at < 0] = KINDS.index("never")
-    out = {"ok": sc["episode_correct"], "kind": kind, **features(b)}
+    out = {"ok": sc["episode_correct"], "kind": kind, "shortcut": np.asarray(b.shortcut, dtype=bool), **features(b)}
     if b.rule == "B1":
         out.update(head_dx=sc["head_correct"][:, 0], head_dy=sc["head_correct"][:, 1])
     return out
@@ -93,9 +101,10 @@ def _rate(x: np.ndarray) -> float | None:
 
 
 def summarize(table: dict, regions=("train", "test")) -> dict:
-    """Per rule and region: n, right; per run kind its share of the episodes, its accuracy and its share of the wrong
-    episodes; the scripted runs' accuracy per value of each feature of BY ({"value", "n", "right"}; the last bin
-    holds every larger value); for B1 each head's accuracy in the scripted runs."""
+    """Per rule and region: n, right, shortcut (the share of shortcut questions); per run kind its share of the
+    episodes, its accuracy, its share of the wrong episodes and the share of shortcut questions among its episodes;
+    the scripted runs' accuracy per value of each feature of BY ({"value", "n", "right"}; the last bin holds every
+    larger value); for B1 each head's accuracy in the scripted runs."""
     out = {}
     for rule, t in table.items():
         out[rule] = {}
@@ -103,13 +112,14 @@ def summarize(table: dict, regions=("train", "test")) -> dict:
             use = t["region"] == ri
             if not use.any():
                 continue
-            ok, kind = t["ok"][use], t["kind"][use]
+            ok, kind, short = t["ok"][use], t["kind"][use], t["shortcut"][use]
             wrong = ~ok
-            e = {"n": int(use.sum()), "right": _rate(ok), "kinds": {}, "by": {}}
+            e = {"n": int(use.sum()), "right": _rate(ok), "shortcut": _rate(short), "kinds": {}, "by": {}}
             for ki, name in enumerate(KINDS):
                 mk = kind == ki
                 e["kinds"][name] = {"share": _rate(mk), "right": _rate(ok[mk]),
-                                    "of_wrong": _rate(mk[wrong]) if wrong.any() else None}
+                                    "of_wrong": _rate(mk[wrong]) if wrong.any() else None,
+                                    "shortcut": _rate(short[mk])}
             scr = kind == KINDS.index("scripted")
             for feat, top in BY[rule]:
                 v = np.minimum(t[feat][use], top)

@@ -51,9 +51,20 @@ def format_report(results: list[dict]) -> str:
                     cells.append(f"{fmt(kk['share'])} / {fmt(kk['right'])} / {fmt(kk['of_wrong'])}")
                 body.append(cells)
     out.append(table(["run", "rule", "region", "n", "right"] + list(dg.KINDS), body))
+    out += ["", "== shortcut questions (B3: the nearer one is the later on the route; B4: X, Y are route neighbours): "
+                "their share of all episodes and of the episodes of each kind of run"]
+    body = []
+    for res in results:
+        for rule, per in res["summary"].items():
+            for region, e in per.items():
+                if e["shortcut"]:
+                    body.append([res["name"], rule, region, fmt(e["shortcut"])] +
+                                [fmt(e["kinds"][k]["shortcut"]) for k in dg.KINDS])
+    out.append(table(["run", "rule", "region", "all"] + list(dg.KINDS), body))
     out += ["", "== the scripted runs: accuracy against the question's geometry (n); the last value holds every larger "
-                "one. B1: the head of that axis; B3 gap: the difference of the two distances; B4 margin: the "
-                "difference of |dx| and |dy|, apart: the distance of X and Y (all in sites)"]
+                "one. B1: the head of that axis; B3 gap: the difference of the two distances, reach: the larger |dy| "
+                "of X and Y from me, near: the smaller of the two distances; B4 margin: the difference of |dx| and "
+                "|dy|, apart: the distance of X and Y (all in sites)"]
     body = []
     for res in results:
         for rule, per in res["summary"].items():
