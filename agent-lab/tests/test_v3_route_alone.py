@@ -10,10 +10,11 @@ import pytest
 import torch
 
 from hpcpfc_lab.model.build import build_model
-from hpcpfc_lab.tasks.route import REPLAY_RULES, RULES, make_route_batch
+from hpcpfc_lab.tasks.route import REPLAY_RULES, RULES, make_route_batch, none_index, special_tokens
 from hpcpfc_lab.tasks.route_alone import (AloneParams, alone_batch, alone_final_eval, alone_losses,
                                           alone_periodic_eval, alone_rollout, alone_score, alone_train_step,
-                                          format_alone_eval, load_alone_config, n_scored, train_alone)
+                                          format_alone_eval, load_alone_config, n_scored, run_alone_eval, train_alone)
+from hpcpfc_lab.tasks.route_alone_errors import KINDS, kind_counts, run_alone_errors, said_slot
 from hpcpfc_lab.tasks.route_mixed import merge_routes
 from hpcpfc_lab.tasks.route_train import (FINAL_KEY, draw_batch, eval_conditions, eval_groups, final_eval,
                                           load_route_train_config, make_optimizer, make_route_pfc, pooled,
@@ -288,3 +289,46 @@ def test_overfit_runs(cfg):
     res = overfit_alone(model, cfg, prm, 0, log=lambda s: None)
     assert res["n"] == len(cfg.base.train.rules) and len(res["history"]["total"]) == 3
     assert res["history"]["total"][-1] < res["history"]["total"][0]
+
+
+def test_wrong_answers_are_placed_on_the_route(cfg):
+    """tasks.route_alone_errors: the slot of a said item, the kinds of a count matrix, and the rows of an evaluation,
+    whose diagonal repeats run_alone_eval's right answers on the same episodes."""
+    sp, none = special_tokens(100), none_index(100)
+    tokens = np.array([[sp["BEGIN"], 7, 3, sp["END"]], [sp["BEGIN"], 5, 9, sp["END"]]])
+    assert said_slot(np.array([3, 42]), tokens, none).tolist() == [2, 4]            # slot 2; an object not on the route
+    assert said_slot(np.array([none, sp["BEGIN"]]), tokens, none).tolist() == [5, 0]
+    assert said_slot(np.array([sp["END"], 7]), tokens, none).tolist() == [3, 4]     # 7 is on the other route only
+
+    m = np.zeros((5, 6), dtype=int)                 # L = 2: rows BEGIN, o_1, o_2, END, "nothing is due"
+    m[0, 0], m[1, 1], m[4, 5] = 2, 3, 6             # right
+    m[1, 2], m[4, 1] = 2, 1                         # another object of the route
+    m[2, 0], m[2, 3] = 1, 1                         # a marker
+    m[1, 4], m[2, 5] = 4, 5                         # an object that is not on the route; "nothing"
+    assert kind_counts(m) == {"right": 11, "route_object": 3, "marker": 2, "off_route": 4, "nothing": 5}
+    assert sum(kind_counts(m).values()) == m.sum() and set(kind_counts(m)) == set(KINDS)
+
+    raw = copy.deepcopy(cfg.raw)
+    raw["train"]["rules"] = ["A1", "A3", "A5", "B0", "B2"]
+    c = load_alone_config(raw).base
+    model, pfc = setup(load_alone_config(raw))
+    conds = eval_conditions(c.eval, c.route, c.train.rules, c.train.k_max, ["train"])
+    args = lambda: (model, pfc, c.route, conds, [3, 2, 2], make_rng(0, FINAL_KEY, 0), 5, c.eval.batch_max)
+    ev = run_alone_eval(*args(), chunk=3)
+    er = run_alone_errors(*args(), chunk=3)
+    assert len(er) == len(ev) == 2 * 5 * 3
+    for a, b in zip(ev, er):
+        L, m = a["L"], np.asarray(b["due_said"])
+        assert (a["split"], L, a["rule"], a["delay_index"], a["n"], a["correct"]) \
+            == (b["split"], b["L"], b["rule"], b["delay_index"], b["n"], b["correct"])
+        assert m.shape == (L + 3, L + 4) and m.sum() == a["answers"]
+        assert kind_counts(m)["right"] == a["answers_right"]
+        if a["rule"] in REPLAY_RULES:
+            assert (m[:L + 2].sum(axis=1) == a["n"]).all() and m[L + 2].sum() == 0      # every slot is due once
+            assert b["replay"]
+        elif a["rule"] == "A3":
+            assert m[1:L + 1].sum() == a["n"]                                           # the k-th object is due
+        elif a["rule"] == "B0":
+            assert m[L + 2].sum() == a["n_none"] and m[:L + 2].sum() == a["n_item"]
+        else:
+            assert np.asarray(b["x_said"]).sum() == a["n"] and "x_said" not in er[0]

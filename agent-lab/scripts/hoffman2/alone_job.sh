@@ -57,14 +57,14 @@ fi
 latest_run() { ls -d "$HPC_PFC_RUNS"/lab/*_"${TAG}"_s"${SEED}" 2>/dev/null | sort | tail -n 1 || true; }
 ARGS=(--threads "$SLURM_CPUS_PER_TASK" --hours "$HOURS")
 
+# No `exit` on the paths that have nothing to do: the gateway runs the job in a login shell, whose logout file fails
+# after an explicit exit ("TERM environment variable not set."), and Slurm then lists the task as FAILED (seen on the
+# second link of run 20261116-003717_alone-train). The script ends by reaching its last line instead.
 RUN=$(latest_run)
 if [[ -n "$RUN" && -f "$RUN/DONE" ]]; then
     echo "$TAG seed $SEED: $RUN is done"
-    exit 0
 elif [[ -n "$RUN" && -f "$RUN/final_eval.json" ]]; then
     echo "$TAG seed $SEED: $RUN has finished"
-    touch "$RUN/DONE"
-    exit 0
 elif [[ -n "$RUN" && ( -f "$RUN/checkpoints/latest.pt" || -f "$RUN/checkpoints/final.pt" ) ]]; then
     echo "$TAG seed $SEED: resuming $RUN"
     /usr/bin/time -v python -m scripts.v3_alone_train --resume "$RUN" "${ARGS[@]}"
@@ -78,7 +78,7 @@ else
         "${ARGS[@]}" ${EXTRA_ARGS:-}
 fi
 RUN=$(latest_run)
-if [[ -n "$RUN" && -f "$RUN/final_eval.json" ]]; then
+if [[ -n "$RUN" && -f "$RUN/final_eval.json" && ! -f "$RUN/DONE" ]]; then
     touch "$RUN/DONE"
     echo "$TAG seed $SEED: finished"
 fi

@@ -19,6 +19,9 @@ Writes into --out:
     v3_alone_curves.png       periodic evaluations: accuracy on the training split against the optimizer step
     v3_alone_report.txt       the numbers of the figures as text, and what is reported apart (B0 with an item / empty,
                               B2 far, A3 with k beyond the trained range, the paired comparison episode by episode)
+    v3_alone_errors.png       (--errors <run of scripts/v3_alone_errors.py>) the answers by kind against L: right,
+                              another object of the route, BEGIN / END, an object that is not on the route, nothing
+    v3_alone_a3_said.png      (--errors) A3: what is said for each k
 """
 
 from __future__ import annotations
@@ -38,14 +41,19 @@ from matplotlib.lines import Line2D  # noqa: E402
 from hpcpfc_lab.report import table  # noqa: E402
 from hpcpfc_lab.tasks.route import REPLAY_RULES, RULES  # noqa: E402
 from hpcpfc_lab.tasks.route_ablate import paired  # noqa: E402
+from hpcpfc_lab.tasks.route_alone_errors import KIND_NAME, a3_said, pooled_kinds  # noqa: E402
 from scripts.v3_plot_m3 import (AQUA, BLUE, GRID, INK, INK2, MUTED, NEUTRAL, ORANGE, RULE_NAME, SEED_STYLE,  # noqa: E402
-                                VIOLET, load_run, note, pooled, running_mean)
+                                SURFACE, VIOLET, load_run, note, pooled, running_mean)
 
 # Series: fixed colours and markers (validated as a categorical set on the figures' surface); text stays in ink.
 MAIN = ("main", "main network (GRU 128, reads HPC)", ORANGE, "o")
 WIDTH_STYLE = {128: (BLUE, "s"), 256: (AQUA, "^"), 512: (VIOLET, "D")}
 REGIONS = (("train", "training region"), ("test_region", "test region"))
 BEHIND = 0.05       # "falls behind": mean accuracy more than this below the main network's (a descriptive mark)
+# Kinds of answers (scripts/v3_alone_errors.py), bottom to top of a bar: right answers recede, the wrong ones carry
+# the hues (validated in this order on the figures' surface; the numbers are in errors_report.txt).
+KIND_STYLE = (("right", NEUTRAL), ("route_object", BLUE), ("marker", AQUA), ("off_route", ORANGE), ("nothing", VIOLET))
+ERROR_RULES = ("A1", "A5", "A2", "A3", "B2")          # B0 is given away by the lesion
 
 
 def width_of(run: dict) -> int:
@@ -359,6 +367,85 @@ def plot_checks(check_dir: Path | None, overfit_dirs: list, out: Path):
     plt.close(fig)
 
 
+# ---- what the wrong answers are -------------------------------------------------------------------------------------
+
+def plot_errors(errors_dir: Path, out: Path, a3_lengths=(2, 4, 8)):
+    """v3_alone_errors.png: the answers by kind against L, a row per series, a panel per rule.
+    v3_alone_a3_said.png: A3, the fraction of each k's answers that name each object of the route."""
+    runs = json.loads((errors_dir / "errors.json").read_text())["runs"]
+    kinds = pooled_kinds(runs)
+    series = list(dict.fromkeys(r["series"] for r in runs))
+    fig, axes = plt.subplots(len(series), len(ERROR_RULES), figsize=(3.1 * len(ERROR_RULES) + 1.2,
+                                                                     2.1 * len(series) + 1.5),
+                             sharey=True, squeeze=False)
+    for i, s in enumerate(series):
+        for j, rule in enumerate(ERROR_RULES):
+            ax = axes[i, j]
+            Ls = sorted(L for (ss, rr, L) in kinds if ss == s and rr == rule)
+            total = np.array([max(sum(kinds[(s, rule, L)].values()), 1) for L in Ls])
+            bottom = np.zeros(len(Ls))
+            for kind, col in KIND_STYLE:
+                frac = np.array([kinds[(s, rule, L)][kind] for L in Ls]) / total
+                ax.bar(range(len(Ls)), frac, bottom=bottom, color=col, width=0.72, edgecolor=SURFACE, linewidth=1.0)
+                bottom += frac
+            ax.set_xticks(range(len(Ls)), [str(L) for L in Ls])
+            ax.set_ylim(0, 1)
+            ax.grid(axis="x", visible=False)
+            if i == 0:
+                ax.set_title(RULE_NAME[rule] + (": the objects" if rule in REPLAY_RULES else ""))
+            if i == len(series) - 1:
+                ax.set_xlabel("route length L")
+            if j == 0:
+                ax.set_ylabel(f"{s}\nfraction of the answers")
+    handles = [plt.Rectangle((0, 0), 1, 1, color=col) for _, col in KIND_STYLE]
+    fig.legend(handles, [KIND_NAME[k] for k, _ in KIND_STYLE], loc="upper right", ncol=len(KIND_STYLE),
+               bbox_to_anchor=(0.995, 0.93))
+    fig.suptitle("PFC alone: what it says, right or wrong (training region, seeds pooled)", x=0.01, ha="left",
+                 fontsize=12, fontweight="bold")
+    fig.text(0.01, 0.925, "every answer placed on the episode's own route; 100 objects have an embedding in every "
+             "episode, the route holds L of them", color=INK2, fontsize=8.5)
+    fig.tight_layout(rect=(0, 0, 1, 0.9))
+    fig.savefig(out / "v3_alone_errors.png", dpi=150)
+    plt.close(fig)
+
+    said = a3_said(runs)
+    main_series = [s for s in series if "trained up to" not in s] or series
+    lengths = [L for L in a3_lengths if any((s, L) in said for s in main_series)]
+    if not lengths:
+        return
+    fig, axes = plt.subplots(len(main_series), len(lengths), figsize=(1.6 + 3.6 * len(lengths),
+                                                                      0.9 + 2.3 * len(main_series)), squeeze=False)
+    for i, s in enumerate(main_series):
+        for j, L in enumerate(lengths):
+            ax = axes[i, j]
+            m = said[(s, L)].astype(float)
+            asked = m.sum(axis=1)
+            rows = [k for k in range(L) if asked[k] > 0]
+            frac = m[rows] / asked[rows, None]
+            ax.imshow(frac, cmap="Blues", vmin=0, vmax=1, aspect="auto")
+            for a, k in enumerate(rows):
+                for b in range(L + 3):
+                    if L <= 4 or frac[a, b] >= 0.1:
+                        ax.text(b, a, f"{frac[a, b]:.2f}"[1:] if frac[a, b] < 1 else "1.", ha="center", va="center",
+                                fontsize=7 if L > 4 else 8, color=SURFACE if frac[a, b] > 0.55 else INK)
+            ax.set_xticks(range(L + 3), [str(x) for x in range(1, L + 1)] + ["B/E", "off", "none"],
+                          fontsize=7 if L > 4 else 8)
+            ax.set_yticks(range(len(rows)), [str(k + 1) for k in rows])
+            ax.grid(visible=False)
+            if i == 0:
+                ax.set_title(f"A3, L = {L}")
+            if i == len(main_series) - 1:
+                ax.set_xlabel("what is said: the object on place 1 .. L of the route,\n"
+                              "BEGIN / END, an object not on the route, nothing")
+            if j == 0:
+                ax.set_ylabel(f"{s}\nasked k")
+    fig.suptitle("PFC alone, A3 'the k-th': what is said for each k (fraction of the row; the diagonal is right)",
+                 x=0.01, ha="left", fontsize=12, fontweight="bold")
+    fig.tight_layout(rect=(0, 0, 1, 0.95))
+    fig.savefig(out / "v3_alone_a3_said.png", dpi=150)
+    plt.close(fig)
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--check", default=None, help="run directory of scripts/v3_alone_check.py")
@@ -367,6 +454,7 @@ def main():
     ap.add_argument("--alone", nargs="*", default=[], help="runs of scripts/v3_alone_train.py, main group")
     ap.add_argument("--main-long", nargs="*", default=[], help="the main network's reeval runs on the longer routes")
     ap.add_argument("--alone-long", nargs="*", default=[], help="runs of scripts/v3_alone_train.py, longer group")
+    ap.add_argument("--errors", default=None, help="run directory of scripts/v3_alone_errors.py")
     ap.add_argument("--out", required=True, help="directory for the figures (outside the repo)")
     args = ap.parse_args()
     out = Path(args.out).expanduser()
@@ -375,6 +463,9 @@ def main():
     if args.check or args.overfit:
         plot_checks(Path(args.check) if args.check else None, args.overfit, out)
         print(f"wrote {out / 'v3_alone_checks.png'}")
+    if args.errors:
+        plot_errors(Path(args.errors).expanduser(), out)
+        print(f"wrote {out / 'v3_alone_errors.png'} and v3_alone_a3_said.png")
     lines = []
     load = lambda paths: sorted((load_run(p) for p in paths), key=lambda r: r["seed"])
     alone = load(args.alone)

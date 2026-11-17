@@ -45,9 +45,11 @@ if [[ ! -f "$HPC_PFC_RUNS/lab/$EXIT1_NAME/$EXIT1_FILE" ]]; then
 fi
 
 DONE_RUN=$(ls -d "$HPC_PFC_RUNS"/lab/*_"${TAG}"_s"${SEED}" 2>/dev/null | sort | tail -n 1 || true)
+# no `exit` when there is nothing to do (scripts/hoffman2/alone_job.sh: an explicit exit makes Slurm list the task as
+# FAILED); the script ends by reaching its last line
 if [[ -n "$DONE_RUN" && -f "$DONE_RUN/final_eval.json" ]]; then
     echo "$TAG seed $SEED: $DONE_RUN is done"
-    exit 0
+else
+    /usr/bin/time -v python -m scripts.v3_m3_reeval --run "$H2AGENT_DATA_DIR/$MAIN_DATA/$RUN_NAME" --tag "$TAG" \
+        --threads "$SLURM_CPUS_PER_TASK" $REEVAL_ARGS
 fi
-/usr/bin/time -v python -m scripts.v3_m3_reeval --run "$H2AGENT_DATA_DIR/$MAIN_DATA/$RUN_NAME" --tag "$TAG" \
-    --threads "$SLURM_CPUS_PER_TASK" $REEVAL_ARGS

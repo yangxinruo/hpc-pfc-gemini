@@ -85,6 +85,11 @@ $R -a /tmp/m2e-cue-s2/ h2agent:data/hpc-pfc/m2e-cue-s2/
   `EXTRA_ARGS="--steps 30 --anneal-steps 0 --eval-every 30 --final-n 1"`。
 - 2026-11-15 的 pilot：每步时间取决于节点的 CPU 型号，不取决于核数（同一种 CPU 上 2 核和 4 核一样），所以每个任务 2 核、4G。
   慢节点上 GRU 128 / 256 约 1.45 秒 / 步，GRU 512 约 1.64，加长组约 3.1；新节点（Xeon 6736P）约快一倍。加长组要 `--chain 2`。
+- 正式跑（2026-11-16，run `20261116-003717_alone-train`，28000 步加最终评估）实际用的时间：GRU 128 是 8.5 – 9.3 小时，
+  GRU 256 是 9.2 – 12.6 小时，GRU 512 是 14.2 – 18.6 小时，加长组 10.5 – 21.5 小时；内存峰值 1.5 – 2.2 GB。12 个任务都在第一段里跑完。
+- 第二段（`--chain 2` 的第 2 个作业）发现 run 已经跑完就直接结束。当时脚本在这条路上用了 `exit 0`，Slurm 却把它记成 FAILED
+  （log 最后一行是 "TERM environment variable not set."：作业跑在 login shell 里，显式 `exit` 之后它的 logout 文件出错）。
+  对结果没有影响。现在两个作业脚本在"没有事可做"的路上都不再用 `exit`，而是走到脚本末尾（这个改动只在本机模拟过，还没在 cluster 上跑过）。
 - 训练在离时限 `MARGIN_SEC` 秒时停下；最终评估要在剩下的时间里跑完。没跑完的话，下一个作业看到 `final.pt` 只补评估。
 - **主网络在更长路线上的重新评估**（不训练）：`reeval_job.sh`。把主网络三个 run 的 `run_meta.json` 和
   `checkpoints/final.pt` 放到 data 区（`data/hpc-pfc/v3-m3-main/<run 名>/`），`sweep.txt` 每行 `RUN_NAME SEED`，`job.conf`：
