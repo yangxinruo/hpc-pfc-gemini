@@ -12,7 +12,9 @@ The script runs the final evaluation's conditions up to the last chunk that hold
 the first split drawn), so the episodes, their packing and the noise are those of the run's final evaluation. With
 the default --n (the config's eval.final_n) the number of right episodes of every row must repeat final_eval.json:
 the script stops if it does not.
-Tables (seeds pooled per series): per rule and L the answers by kind; for A3 what was said for each k.
+Tables: per rule and L the answers by kind (seeds pooled per series); the fraction right apart for the answers that
+are an object of the route and for those that are BEGIN / END; for A3 what was said for each k.
+    .venv/bin/python -m scripts.v3_alone_errors --report <a run of this script>   # the tables again from errors.json
 Figure: scripts/v3_plot_alone.py --errors <this run>.
 """
 
@@ -29,7 +31,8 @@ from hpcpfc_lab.paths import new_run_dir, write_run_meta
 from hpcpfc_lab.report import jsonable, table
 from hpcpfc_lab.tasks.m2_train import load_params
 from hpcpfc_lab.tasks.route_alone import load_alone_config
-from hpcpfc_lab.tasks.route_alone_errors import KIND_NAME, KINDS, a3_said, pooled_kinds, run_alone_errors
+from hpcpfc_lab.tasks.route_alone_errors import (KIND_NAME, KINDS, a3_said, answers_by_due, pooled_kinds,
+                                                 run_alone_errors)
 from hpcpfc_lab.tasks.route_train import (FINAL_KEY, _noise_seed, eval_conditions, make_route_pfc, n_delays,
                                           setup_exit1)
 from hpcpfc_lab.tasks.seq import make_rng
@@ -91,6 +94,17 @@ def report(runs: list[dict]) -> list[str]:
                                               for L in Ls])
             body.append(["answers"] + [str(sum(kinds[(s, rule, L)].values())) for L in Ls])
             lines += ["", rule, table(["said"] + [f"L{L}" for L in Ls], body)]
+    for due, what in (("object", "an object of the route"), ("marker", "BEGIN or END (the same embedding in every "
+                                                                        "episode: no object has to be held)")):
+        tab = answers_by_due(runs, due)
+        lines += ["", f"=== fraction right among the answers whose right answer is {what}; mean over seeds "
+                      f"(lowest - highest); '-': no such answer"]
+        for s in series:
+            Ls = sorted({L for (ss, _, L) in tab if ss == s})
+            cell = lambda v: f"{sum(v) / len(v):.3f} ({min(v):.2f}-{max(v):.2f})" if v else "-"
+            body = [[rule] + [cell(tab.get((s, rule, L), [])) for L in Ls] for rule in rules
+                    if any(tab.get((s, rule, L)) for L in Ls)]
+            lines += ["", f"PFC alone, {s}", table(["rule"] + [f"L{L}" for L in Ls], body)]
     for (s, L), m in sorted(a3_said(runs).items(), key=lambda kv: (series.index(kv[0][0]), kv[0][1])):
         asked = m.sum(axis=1)
         rows_k = [k for k in range(L) if asked[k] > 0]
@@ -104,13 +118,23 @@ def report(runs: list[dict]) -> list[str]:
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--runs", nargs="+", required=True, help="run directories of scripts/v3_alone_train.py")
+    ap.add_argument("--runs", nargs="+", default=[], help="run directories of scripts/v3_alone_train.py")
+    ap.add_argument("--report", default=None, help="a run directory of this script: rewrite its errors_report.txt "
+                                                   "from its errors.json, run nothing")
     ap.add_argument("--split", default="train", help="evaluation split (default: train, the first one drawn; a later "
                                                      "one runs every split before it too)")
     ap.add_argument("--n", type=int, default=None, help="episodes per (rule, L, delay); default: eval.final_n")
     ap.add_argument("--threads", type=int, default=4, help="torch threads")
     args = ap.parse_args()
     torch.set_num_threads(args.threads)
+    if args.report:
+        out_dir = Path(args.report).expanduser()
+        lines = report(json.loads((out_dir / "errors.json").read_text())["runs"])
+        print("\n".join(lines))
+        (out_dir / "errors_report.txt").write_text("\n".join(lines) + "\n")
+        return
+    if not args.runs:
+        ap.error("--runs or --report is required")
     run_dirs = [Path(p).expanduser() for p in args.runs]
     out_dir = new_run_dir("v3_alone_errors")
     write_run_meta(out_dir, {"runs": [str(p) for p in run_dirs], "split": args.split, "n": args.n}, 0,

@@ -21,6 +21,7 @@ Writes into --out:
                               B2 far, A3 with k beyond the trained range, the paired comparison episode by episode)
     v3_alone_errors.png       (--errors <run of scripts/v3_alone_errors.py>) the answers by kind against L: right,
                               another object of the route, BEGIN / END, an object that is not on the route, nothing
+    v3_alone_objects.png      (--errors) the fraction right among the answers that are an object of the route
     v3_alone_a3_said.png      (--errors) A3: what is said for each k
 """
 
@@ -41,7 +42,7 @@ from matplotlib.lines import Line2D  # noqa: E402
 from hpcpfc_lab.report import table  # noqa: E402
 from hpcpfc_lab.tasks.route import REPLAY_RULES, RULES  # noqa: E402
 from hpcpfc_lab.tasks.route_ablate import paired  # noqa: E402
-from hpcpfc_lab.tasks.route_alone_errors import KIND_NAME, a3_said, pooled_kinds  # noqa: E402
+from hpcpfc_lab.tasks.route_alone_errors import KIND_NAME, a3_said, answers_by_due, pooled_kinds  # noqa: E402
 from scripts.v3_plot_m3 import (AQUA, BLUE, GRID, INK, INK2, MUTED, NEUTRAL, ORANGE, RULE_NAME, SEED_STYLE,  # noqa: E402
                                 SURFACE, VIOLET, load_run, note, pooled, running_mean)
 
@@ -369,6 +370,45 @@ def plot_checks(check_dir: Path | None, overfit_dirs: list, out: Path):
 
 # ---- what the wrong answers are -------------------------------------------------------------------------------------
 
+def plot_object_answers(runs: list, out: Path):
+    """v3_alone_objects.png: the fraction right among the answers that are an object of the route (BEGIN / END, which
+    need no memory of the route, left out), against L, a panel per rule, a line per series."""
+    tab = answers_by_due(runs, "object")
+    series = list(dict.fromkeys((r["series"], r["n_z"], max(r["trained_lengths"]) > 8) for r in runs))
+    lengths = sorted({k[2] for k in tab})
+    xpos = {L: i for i, L in enumerate(lengths)}
+    fig, axes = plt.subplots(1, len(ERROR_RULES), figsize=(3.1 * len(ERROR_RULES) + 1.2, 3.9), sharey=True)
+    handles = []
+    for j, rule in enumerate(ERROR_RULES):
+        ax = axes[j]
+        for s, n_z, longer in series:
+            col, mk = (INK2, "x") if longer else WIDTH_STYLE.get(n_z, (INK2, "x"))
+            xs = [L for L in lengths if tab.get((s, rule, L))]
+            for L in xs:
+                ax.plot([xpos[L]] * len(tab[(s, rule, L)]), tab[(s, rule, L)], linestyle="none", marker=mk,
+                        markersize=3, color=col, alpha=0.35, markeredgewidth=0)
+            line, = ax.plot([xpos[L] for L in xs], [np.mean(tab[(s, rule, L)]) for L in xs], color=col, marker=mk,
+                            linestyle="--" if longer else "-", linewidth=1.2 if longer else 1.6,
+                            label=f"PFC alone, {s}")
+            if j == 0:
+                handles.append(line)
+        ax.set_ylim(-0.03, 1.04)
+        ax.set_xticks(range(len(lengths)), [str(L) for L in lengths])
+        ax.set_title(RULE_NAME[rule])
+        ax.set_xlabel("route length L")
+        if j == 0:
+            ax.set_ylabel("answers that are an object:\nfraction right")
+    fig.legend(handles=handles, loc="upper right", ncol=len(handles), bbox_to_anchor=(0.995, 1.0))
+    fig.suptitle("PFC alone: the answers that are an object of the route (training region)", x=0.01, ha="left",
+                 fontsize=12, fontweight="bold")
+    fig.text(0.01, 0.875, "BEGIN and END left out: they have the same embedding in every episode, so saying them "
+             "needs no memory of the objects. Lines: mean over seeds; small marks: the seeds.", color=INK2,
+             fontsize=8.5)
+    fig.tight_layout(rect=(0, 0, 1, 0.84))
+    fig.savefig(out / "v3_alone_objects.png", dpi=150)
+    plt.close(fig)
+
+
 def plot_errors(errors_dir: Path, out: Path, a3_lengths=(2, 4, 8)):
     """v3_alone_errors.png: the answers by kind against L, a row per series, a panel per rule.
     v3_alone_a3_said.png: A3, the fraction of each k's answers that name each object of the route."""
@@ -408,6 +448,7 @@ def plot_errors(errors_dir: Path, out: Path, a3_lengths=(2, 4, 8)):
     fig.savefig(out / "v3_alone_errors.png", dpi=150)
     plt.close(fig)
 
+    plot_object_answers(runs, out)
     said = a3_said(runs)
     main_series = [s for s in series if "trained up to" not in s] or series
     lengths = [L for L in a3_lengths if any((s, L) in said for s in main_series)]
@@ -465,7 +506,7 @@ def main():
         print(f"wrote {out / 'v3_alone_checks.png'}")
     if args.errors:
         plot_errors(Path(args.errors).expanduser(), out)
-        print(f"wrote {out / 'v3_alone_errors.png'} and v3_alone_a3_said.png")
+        print(f"wrote {out / 'v3_alone_errors.png'}, v3_alone_objects.png and v3_alone_a3_said.png")
     lines = []
     load = lambda paths: sorted((load_run(p) for p in paths), key=lambda r: r["seed"])
     alone = load(args.alone)

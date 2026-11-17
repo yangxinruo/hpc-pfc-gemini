@@ -138,3 +138,19 @@ def a3_said(runs: list[dict]) -> dict:
             key = (run["series"], L)
             acc[key] = acc.get(key, 0) + cols
     return acc
+
+def answers_by_due(runs: list[dict], due: str = "object") -> dict:
+    """{(series, rule, L): [per run: the fraction right among the answers whose right answer is `due`]}: "object" (an
+    object of the route) or "marker" (BEGIN / END, which have the same embedding in every episode and need no memory
+    of the route's objects); delays pooled. Runs without such answers are left out."""
+    if due not in ("object", "marker"):
+        raise ValueError(f"due must be 'object' or 'marker', got {due!r}")
+    acc = defaultdict(dict)
+    for run in runs:
+        for r in run["rows"]:
+            m, L = np.asarray(r["due_said"]), r["L"]
+            slots = list(range(1, L + 1)) if due == "object" else [0, L + 1]
+            a = acc[(run["series"], r["rule"], L)].setdefault(run["run"], [0, 0])
+            a[0] += int(sum(m[i, i] for i in slots))
+            a[1] += int(m[slots].sum())
+    return {k: [a / n for a, n in v.values() if n > 0] for k, v in acc.items()}

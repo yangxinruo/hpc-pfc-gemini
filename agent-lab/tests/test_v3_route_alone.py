@@ -14,7 +14,7 @@ from hpcpfc_lab.tasks.route import REPLAY_RULES, RULES, make_route_batch, none_i
 from hpcpfc_lab.tasks.route_alone import (AloneParams, alone_batch, alone_final_eval, alone_losses,
                                           alone_periodic_eval, alone_rollout, alone_score, alone_train_step,
                                           format_alone_eval, load_alone_config, n_scored, run_alone_eval, train_alone)
-from hpcpfc_lab.tasks.route_alone_errors import KINDS, kind_counts, run_alone_errors, said_slot
+from hpcpfc_lab.tasks.route_alone_errors import KINDS, answers_by_due, kind_counts, run_alone_errors, said_slot
 from hpcpfc_lab.tasks.route_mixed import merge_routes
 from hpcpfc_lab.tasks.route_train import (FINAL_KEY, draw_batch, eval_conditions, eval_groups, final_eval,
                                           load_route_train_config, make_optimizer, make_route_pfc, pooled,
@@ -307,6 +307,11 @@ def test_wrong_answers_are_placed_on_the_route(cfg):
     m[1, 4], m[2, 5] = 4, 5                         # an object that is not on the route; "nothing"
     assert kind_counts(m) == {"right": 11, "route_object": 3, "marker": 2, "off_route": 4, "nothing": 5}
     assert sum(kind_counts(m).values()) == m.sum() and set(kind_counts(m)) == set(KINDS)
+    run = {"run": "a", "series": "s", "rows": [{"rule": "A2", "L": 2, "due_said": m.tolist()}]}
+    assert answers_by_due([run], "object") == {("s", "A2", 2): [3 / 16]}         # rows o_1, o_2: 3 right of 9 + 7
+    assert answers_by_due([run], "marker") == {("s", "A2", 2): [1.0]}            # rows BEGIN, END: 2 right of 2
+    with pytest.raises(ValueError, match="due"):
+        answers_by_due([run], "nothing")
 
     raw = copy.deepcopy(cfg.raw)
     raw["train"]["rules"] = ["A1", "A3", "A5", "B0", "B2"]
