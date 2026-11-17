@@ -22,6 +22,7 @@ Writes <first run>/figures/ (or --out):
                            the accuracy of the scripted runs against the question's geometry, a line per run coloured
                            by setting (B1: |dy| and |dx|, each its head; B3: the difference of the two distances, the
                            larger |dy|; B4: the difference of |dx| and |dy|, the distance of X and Y)
+    v3_m4_train_diag_test.png   the same for the test region (in brackets: the training region)
 """
 
 from __future__ import annotations
@@ -213,7 +214,7 @@ def plot_diag(diag: dict, out: Path, region: str = "train"):
         ax.set_yticks(range(y))
         ax.set_yticklabels(labels, fontsize=7.5)
         ax.invert_yaxis()
-        ax.set_xlim(0, max(12.0, ax.get_xlim()[1] * 1.45))
+        ax.set_xlim(0, max(12.0, ax.get_xlim()[1] * 1.6))       # room for the text after the longest bar
         ax.set_xlabel("wrong episodes per 100", fontsize=8.5)
         ax.set_title(RULE_TITLE[rule], fontsize=9.5, loc="left")
         for i in range(n_by):
@@ -252,7 +253,7 @@ def plot_diag(diag: dict, out: Path, region: str = "train"):
                  f"({diag['checkpoint']}; PFC's own run, {diag['n']} fresh episodes per rule, L, delay and region)",
                  x=0.01, ha="left", fontsize=10.5, fontweight="bold", y=1 - 0.12 / height, va="top")
     out.mkdir(parents=True, exist_ok=True)
-    fig.savefig(out / "v3_m4_train_diag.png", dpi=150)
+    fig.savefig(out / ("v3_m4_train_diag.png" if region == "train" else f"v3_m4_train_diag_{region}.png"), dpi=150)
     plt.close(fig)
 
 
@@ -285,7 +286,8 @@ def plot_final(runs: list, base: dict | None, out: Path) -> bool:
                             markeredgecolor="#fcfcfb", markeredgewidth=1.2, alpha=0.95, zorder=3)
                 if vals:
                     ax.annotate(f"{np.mean(vals):.3f}", (x, max(vals)), xytext=(0, 7), textcoords="offset points",
-                                ha="center", fontsize=7.5, color=INK2)
+                                ha="center", fontsize=7.5, color=INK2, zorder=4,     # a patch: no line through it
+                                bbox={"boxstyle": "square,pad=0.12", "fc": "#fcfcfb", "ec": "none"})
                     lo = min(lo, min(vals))
             ax.axhline(LEARNED, color=INK2, lw=0.9, ls=(0, (3, 3)), zorder=1)
             ax.set_title(f"{title}\n{row_name}" if i == 0 else row_name, fontsize=9)
@@ -294,13 +296,13 @@ def plot_final(runs: list, base: dict | None, out: Path) -> bool:
             ax = axes[i, j]
             ax.set_ylim(lo, 1.0 + 0.09 * (1.0 - lo))
             b = base[rule]["test" if split == "test_region" else "train"] if base and rule in base else {}
-            for key, name in (("majority", "most frequent answer"), ("route_order", "later on the route = nearer"),
+            for key, name in (("majority", "most frequent answer"), ("route_order", "the later one = nearer"),
                               ("heading", "stored heading")):
                 if key in b and b[key] > lo:
                     ax.axhline(b[key], color=MUTED, lw=1.0, zorder=1)
-                    ax.text(0.99, b[key], f"no r: {name} {b[key]:.2f} ", transform=ax.get_yaxis_transform(),
-                            fontsize=7, color=INK2, ha="right", va="bottom")
-        axes[i, 0].set_ylabel("episodes right")
+                    ax.text(0.01, b[key], f" no r: {name} {b[key]:.2f}", transform=ax.get_yaxis_transform(),
+                            fontsize=7, color=INK2, ha="left", va="bottom")      # left: the first setting is the
+        axes[i, 0].set_ylabel("episodes right")                                 # main line, well above a baseline
     for ax in axes[1]:
         ax.set_xticks(range(len(settings)))
         ax.set_xticklabels([SETTING_SHORT.get(s, s) for s in settings], fontsize=7.5)
@@ -356,7 +358,11 @@ def main():
     args = ap.parse_args()
     if args.diag:
         out = Path(args.out) if args.out else Path(args.diag) / "figures"
-        plot_diag(json.loads((Path(args.diag) / "results.json").read_text()), out)
+        diag = json.loads((Path(args.diag) / "results.json").read_text())
+        regions = {g for res in diag["runs"] for per in res["summary"].values() for g in per}
+        for region in ("train", "test"):
+            if region in regions:
+                plot_diag(diag, out, region)
         print(f"figures: {out}")
     if not args.runs:
         if not args.diag:
