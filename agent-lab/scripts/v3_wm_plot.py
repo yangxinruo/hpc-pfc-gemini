@@ -93,7 +93,8 @@ def diag_series(diag: dict, names: dict) -> dict:
     for r in diag["runs"]:
         name = names.get(r["run"], r["run"])
         for tag, res in r["cue"].items():
-            lab = f"{name} / cue {'every step' if tag == 'none' else f'first {tag} step' + ('s' if tag != '1' else '')}"
+            lab = f"{name}, cue " + ("on every query step" if tag == "none" else
+                                     "on the first query step only" if tag == "1" else f"on the first {tag} query steps")
             d = out.setdefault(lab, {})
             for rule in RULES:
                 e = d.setdefault(rule, {"since_cue": [], "kind": [], "correct": []})
