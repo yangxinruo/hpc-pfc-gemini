@@ -56,6 +56,51 @@ $R -a /tmp/m2e-cue-s2/ h2agent:data/hpc-pfc/m2e-cue-s2/
 4. `ssh h2agent "submit runs/hpc-pfc/<runid> job.sh --dry-run"`，再去掉 `--dry-run`；超过 24 小时用 `--chain N`。
    训练在离时限 `MARGIN_SEC` 秒时停在一步的边界、写 `latest.pt`，下一个作业从那里接着跑；跑完写 `DONE`，后面的作业直接退出。
 
+## PFC alone（v3-M3 的对照，2026-11-15 起）
+
+入口是 `scripts.v3_alone_train`（`configs/v3/alone_train.json`、`alone_long.json`），作业脚本是 `alone_job.sh`：
+一个 array 任务跑一个 run，任务 i 读 `sweep.txt` 的第 i + 1 行（`CONFIG N_Z TAG SEED`）。和上面不同的地方：
+
+- **出口 1 的预训练文件**：config 在 `$HPC_PFC_RUNS/lab/20261113-232951_v3_m0_exit1/` 下找 `exit1_v3.3_seed<seed>.pt`。
+  把这几个文件放到 data 区，作业开始时自己复制到 run 的 `outputs/lab/` 下：
+  ```bash
+  R=/opt/homebrew/bin/rsync
+  SRC=~/Dev/runs/hpc_pfc/lab/20261113-232951_v3_m0_exit1
+  $R -a --include='exit1_v3.3_seed[0-2].pt' --exclude='*' $SRC/ h2agent:data/hpc-pfc/v3-m0-exit1/
+  ```
+- staging 目录里放 `job.sh`（复制 `alone_job.sh`）、`sweep.txt` 和 `job.conf`：
+  ```bash
+  EXIT1_DATA=v3-m0-exit1
+  EXIT1_NAME=20261113-232951_v3_m0_exit1
+  EXTRA_ARGS=""
+  MARGIN_SEC=3600
+  ```
+  `sweep.txt` 例如（12 行：三个宽度和加长组，各 3 个 seed）：
+  ```text
+  configs/v3/alone_train.json 128 v3_alone_z128 0
+  configs/v3/alone_train.json 256 v3_alone_z256 0
+  configs/v3/alone_long.json 128 v3_alone_long_z128 0
+  ```
+- pilot：同一个脚本，`--array` 只留每种设置一行，`--time=00:45:00`，
+  `EXTRA_ARGS="--steps 30 --anneal-steps 0 --eval-every 30 --final-n 1"`。
+- 2026-11-15 的 pilot：每步时间取决于节点的 CPU 型号，不取决于核数（同一种 CPU 上 2 核和 4 核一样），所以每个任务 2 核、4G。
+  慢节点上 GRU 128 / 256 约 1.45 秒 / 步，GRU 512 约 1.64，加长组约 3.1；新节点（Xeon 6736P）约快一倍。加长组要 `--chain 2`。
+- 正式跑（2026-11-16，run `20261116-003717_alone-train`，28000 步加最终评估）实际用的时间：GRU 128 是 8.5 – 9.3 小时，
+  GRU 256 是 9.2 – 12.6 小时，GRU 512 是 14.2 – 18.6 小时，加长组 10.5 – 21.5 小时；内存峰值 1.5 – 2.2 GB。12 个任务都在第一段里跑完。
+- 第二段（`--chain 2` 的第 2 个作业）发现 run 已经跑完就直接结束。当时脚本在这条路上用了 `exit 0`，Slurm 却把它记成 FAILED
+  （log 最后一行是 "TERM environment variable not set."：作业跑在 login shell 里，显式 `exit` 之后它的 logout 文件出错）。
+  对结果没有影响。现在两个作业脚本在"没有事可做"的路上都不再用 `exit`，而是走到脚本末尾（这个改动只在本机模拟过，还没在 cluster 上跑过）。
+- 训练在离时限 `MARGIN_SEC` 秒时停下；最终评估要在剩下的时间里跑完。没跑完的话，下一个作业看到 `final.pt` 只补评估。
+- **主网络在更长路线上的重新评估**（不训练）：`reeval_job.sh`。把主网络三个 run 的 `run_meta.json` 和
+  `checkpoints/final.pt` 放到 data 区（`data/hpc-pfc/v3-m3-main/<run 名>/`），`sweep.txt` 每行 `RUN_NAME SEED`，`job.conf`：
+  ```bash
+  MAIN_DATA=v3-m3-main
+  EXIT1_DATA=v3-m0-exit1
+  EXIT1_NAME=20261113-232951_v3_m0_exit1
+  TAG=v3_m3_reeval_long
+  REEVAL_ARGS="--resample-sets train test --lengths 2 3 4 6 8 12 16 20 24 --n-a 32"
+  ```
+
 ## 取回
 
 ```bash

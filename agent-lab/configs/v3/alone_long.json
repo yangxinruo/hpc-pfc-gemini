@@ -1,0 +1,71 @@
+{
+  "_doc": "The longer-route group of the control 'PFC alone' (user 2026-11-15): configs/v3/alone_train.json with three changes, marked below: the training lengths go up to L = 20, the evaluated ones up to 24, and the model has 32 CA1 cells (an episode uses L + 2). GRU 128. The main network is not trained on these lengths; its checkpoints are evaluated on the same episodes (scripts/v3_m3_reeval.py --lengths ... --n-a 32).",
+  "preset": "v3.3",
+  "model": {
+    "_doc": "n_a 32 instead of 16: L = 24 needs 26 CA1 cells. Unused cells are masked out of every query, so the readouts are those of 16 cells to rounding (scripts/v3_alone_check.py, check 'n_a').",
+    "lesion": "pfc_alone",
+    "n_a": 32,
+    "n_z": 128
+  },
+  "route": {
+    "_doc": "as configs/v3/alone_train.json; 'lengths' lists every L of this group. k_scale stays 12 (the token carries k / 12; A3's k stays <= 6 in training, so A3's question does not get harder with L for a PFC that only has to keep the first six objects: by construction). The test objects are 20 (indices 80 .. 99), so the splits test_items and test_both have no L = 24. A route of L + 2 sites has to fit the region's 4 x 8 sites: a random walk of 26 sites succeeds in about 1 draw of 7 and is redrawn until it does.",
+    "site_gap": 8,
+    "site_origin": 2,
+    "n_sites": 8,
+    "regions": {"train": [0, 4], "test": [4, 8]},
+    "lengths": [2, 3, 4, 6, 8, 12, 16, 20, 24],
+    "delays": [0, 5, 20],
+    "b0_segments": [1, 2, 3],
+    "item_sets": {"train": [0, 100], "test": [80, 100]},
+    "resample_sets": ["train", "test"],
+    "query_slack": 8,
+    "k_scale": 12,
+    "b2_far_frac": 0.5,
+    "read_radius": 2,
+    "max_redraw": 1000
+  },
+  "exit1": {
+    "pretrained": "lab/20261113-232951_v3_m0_exit1/exit1_v3.3_seed{seed}.pt",
+    "rms": 1.0,
+    "freeze": true
+  },
+  "train": {
+    "_doc": "as configs/v3/alone_train.json but for the lengths: 6 rules x 8 lengths x 3 delays, drawn uniformly per episode (so each of the short lengths gets 5 / 8 of the episodes it gets in the main group, in the same number of steps).",
+    "rules": ["A1", "A2", "A3", "A5", "B0", "B2"],
+    "lengths": [2, 3, 4, 6, 8, 12, 16, 20],
+    "region": "train",
+    "items": "train",
+    "batch": 64,
+    "lr": 0.001,
+    "grad_clip": 1.0,
+    "k_max": 6
+  },
+  "alone": {
+    "steps": 25000,
+    "anneal_steps": 3000,
+    "anneal_lr_scale": 0.1,
+    "final_chunk": 12
+  },
+  "eval": {
+    "_doc": "as configs/v3/alone_train.json but for the lengths: L = 24 is not trained (the length test of this group), and 'every' is 1000 (an evaluation takes longer with the long routes).",
+    "lengths": [2, 3, 4, 6, 8, 12, 16, 20, 24],
+    "splits": {
+      "train": {"region": "train", "items": "train", "k": "train"},
+      "test_region": {"region": "test", "items": "train", "k": "train"},
+      "test_items": {"region": "train", "items": "test", "k": "train"},
+      "test_both": {"region": "test", "items": "test", "k": "train"},
+      "k_extrap": {"region": "train", "items": "train", "k": "extrap"}
+    },
+    "periodic_splits": ["train", "test_region", "test_items"],
+    "every": 1000,
+    "n": 64,
+    "final_n": 200,
+    "batch_max": 128
+  },
+  "run": {
+    "checkpoint_every": 250,
+    "log_every": 50,
+    "keep_every": 1000
+  },
+  "seeds": [0, 1, 2]
+}
