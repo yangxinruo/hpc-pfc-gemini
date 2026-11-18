@@ -528,6 +528,18 @@ def gru_residual(pfc, rec: Record) -> np.ndarray:
     return (z - pfc.gru(x, prev)).numpy()
 
 
+UNTRAINED_NOISE_KEY = 11     # noise stream of the untrained control
+
+
+def untrained_z(rec: Record, net: Network | None = None) -> np.ndarray:
+    """The control "same inputs, no training": the record's network's GRU with its initial weights, driven by the
+    recorded inputs x, with the model's noise sigma (its own noise stream). net: the loaded network (None: loaded
+    from rec.meta["run"])."""
+    if net is None:
+        net = load_network(rec.meta["run"], rec.meta["label"])
+    return replay_gru(net.untrained_pfc(), rec, float(rec.meta["noise_sigma"]), UNTRAINED_NOISE_KEY)
+
+
 # ---- the analysis config --------------------------------------------------------------------------------------------
 
 def load_analysis_config(path) -> dict:
