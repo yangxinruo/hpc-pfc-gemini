@@ -172,3 +172,25 @@ HPC_PFC_RUNS=$STAGE/outputs .venv/bin/python -m scripts.v3_m4_continue --from <�
 # sweep.txt: configs/v3/m4_train_x32_all.json v3_m4_x32_all_lr0p1 0    （tag = 新 run 目录名里的 tag）
 # job.sh: m4_job.sh 的副本，--array 和 --time 按这次的任务数和步数改
 ```
+
+## 基线（对比训练，2026-11-18 起）
+
+入口是 `scripts.v3_base_train`（`configs/v3/base_train.json`，`--variant` 选网络），作业脚本是 `base_job.sh`：一个 array 任务跑一个 run，
+任务 i 读 `sweep.txt` 的第 i + 1 行（`VARIANT TAG SEED [LR]`）。不需要 data 区的任何文件（基线不读 HPC，没有出口 1；embedding 由 `build_model` 按 seed 生成）。
+
+- `job.conf`：
+  ```bash
+  CONFIG=configs/v3/base_train.json
+  EXTRA_ARGS=""                    # 只给新 run；pilot："--steps 3000 --anneal-steps 0 --keep-every 0"
+  FINAL_ARGS=""                    # 新 run 和续跑都给；pilot："--final-lengths 24"（只跑最重的条件，量内存）
+  DONE_FILE=final_eval_long.json   # pilot：final_eval_long_pilot.json
+  MARGIN_SEC=7200                  # 训练在离时限 2 小时时停；两次最终评估在剩下的时间里跑，没跑完的由下一个作业补
+  ```
+- `sweep.txt` 例如（六个变体 × 3 个 seed）：
+  ```text
+  tf_abs_small v3_base_tf_abs_small 0
+  dnc_large v3_base_dnc_large 2
+  ```
+  第四列可选：学习率（`--lr`，学习率 pilot 用）。
+- 一个 run 写两次最终评估：`final_eval.json`（L = 2 … 12，题目同主网络的 reeval 和 PFC alone）和 `final_eval_long.json`（L = 2 … 24，题目同主网络的加长评估和 PFC alone 加长组）。
+  有 `final.pt` 的 run 续跑时只补还没有的评估。
