@@ -15,6 +15,11 @@ delays pooled), seeds as dots, their mean as the line.
                     (training lengths and L = 12 pooled; seeds pooled)
     deviations.png  kind of the first deviation per rule and cue setting (fraction of all episodes)
 --labels: names for the diag runs, "run name=label" (default: the run directory's name).
+--curves: one series per argument, "label=run,run,...": training runs of scripts/v3_m3_train.py (their evals.json; an
+annealing run holds its source run's evaluations too). Figure learning.png: the periodic evaluation's accuracy on the
+training split, averaged over the training lengths, per rule, against the training step; one line per run.
+A series label may start with "N:" (N = 1 .. 6) to fix its palette slot, so a condition keeps its colour across
+figures (default: the order of the arguments).
 """
 
 from __future__ import annotations
@@ -62,14 +67,62 @@ def acc_by_L(rows: list[dict], split: str) -> dict:
     return out
 
 
-def plot_acc(series: list[tuple[str, list[Path]]], split: str, out: Path):
+def slot_label(s: str, default: int) -> tuple[int, str]:
+    """("N:label" or "label") -> (palette index, label)."""
+    head, _, rest = s.partition(":")
+    if rest and head.isdigit() and 1 <= int(head) <= len(SERIES):
+        return int(head) - 1, rest
+    return default, s
+
+
+def parse_series(args: list[str]) -> list[tuple[int, str, list[Path]]]:
+    out = []
+    for i, s in enumerate(args):
+        label, runs = s.split("=", 1)
+        si, label = slot_label(label, i)
+        out.append((si, label, [Path(r).expanduser() for r in runs.split(",")]))
+    return out
+
+
+def plot_curves(series, out: Path, lengths=(2, 3, 4, 6, 8)):
     fig, axes = plt.subplots(1, len(RULES), figsize=(2.4 * len(RULES), 2.8), sharey=True)
-    for si, (label, runs) in enumerate(series):
+    for si, label, runs in series:
+        for ri, run in enumerate(runs):
+            evals = json.loads((run / "evals.json").read_text())
+            steps, acc = [], {rule: [] for rule in RULES}
+            for ev in evals:
+                tot = {}
+                for r in ev["rows"]:
+                    if r["split"] == "train" and r["L"] in lengths:
+                        n, c = tot.get(r["rule"], (0, 0))
+                        tot[r["rule"]] = (n + r["n"], c + r["correct"])
+                steps.append(ev["step"])
+                for rule in RULES:
+                    n, c = tot.get(rule, (0, 0))
+                    acc[rule].append(c / n if n else np.nan)
+            for ax, rule in zip(axes, RULES):
+                ax.plot(np.array(steps) / 1000, acc[rule], color=SERIES[si], lw=1.2, alpha=0.85,
+                        label=label if (rule == RULES[0] and ri == 0) else None)
+    for ax, rule in zip(axes, RULES):
+        style(ax)
+        ax.set_title(rule, color=INK, fontsize=10)
+        ax.set_xlabel("training step (thousands)", color=INK2, fontsize=8)
+        ax.set_ylim(-0.03, 1.03)
+    axes[0].set_ylabel(f"accuracy, train split, L {lengths[0]}-{lengths[-1]}", color=INK2, fontsize=8)
+    fig.legend(loc="upper center", ncol=len(series), frameon=False, fontsize=8, bbox_to_anchor=(0.5, 1.02))
+    fig.tight_layout(rect=(0, 0, 1, 0.88))
+    fig.savefig(out, dpi=160)
+    plt.close(fig)
+
+
+def plot_acc(series: list[tuple[int, str, list[Path]]], split: str, out: Path):
+    fig, axes = plt.subplots(1, len(RULES), figsize=(2.4 * len(RULES), 2.8), sharey=True)
+    for si, label, runs in series:
         per_seed = [acc_by_L(json.loads((r / "final_eval.json").read_text())["rows"], split) for r in runs]
         for ax, rule in zip(axes, RULES):
             Ls = sorted(per_seed[0][rule])
             vals = np.array([[s[rule][L] for L in Ls] for s in per_seed])
-            x = np.arange(len(Ls)) + (si - (len(series) - 1) / 2) * 0.08
+            x = np.arange(len(Ls)) + (si - 1.5) * 0.06
             for v in vals:
                 ax.scatter(x, v, s=10, color=SERIES[si], alpha=0.45, lw=0, marker=MARKERS[si])
             ax.plot(x, vals.mean(axis=0), color=SERIES[si], lw=2, marker=MARKERS[si], ms=4,
@@ -156,15 +209,14 @@ def main():
     ap.add_argument("--split", default="train")
     ap.add_argument("--diag", nargs="*", default=[], help="run directories of scripts/v3_wm_diag.py")
     ap.add_argument("--labels", nargs="*", default=[], help='"run name=label" for the diag runs ("*=label": all)')
+    ap.add_argument("--curves", nargs="*", default=[], help='"label=run,run,..." per series (training runs)')
     args = ap.parse_args()
     out = Path(args.out).expanduser()
     out.mkdir(parents=True, exist_ok=True)
     if args.evals:
-        series = []
-        for s in args.evals:
-            label, runs = s.split("=", 1)
-            series.append((label, [Path(r).expanduser() for r in runs.split(",")]))
-        plot_acc(series, args.split, out / "acc_by_L.png")
+        plot_acc(parse_series(args.evals), args.split, out / "acc_by_L.png")
+    if args.curves:
+        plot_curves(parse_series(args.curves), out / "learning.png")
     if args.diag:
         names = dict(s.split("=", 1) for s in args.labels)
         ser = {}
