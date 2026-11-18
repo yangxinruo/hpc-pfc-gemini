@@ -191,3 +191,58 @@ def test_variables_on_a_record(main_rec, alone_rec):
         assert (rec.st["phase"][vs["study_n_seen"].mask] == 0).all()
     assert "answer_index" in variables(alone_rec) and "stage" not in variables(alone_rec)
     assert not variables(alone_rec)["region"].mask[alone_rec.st["phase"] == 2].any()   # no r in the lesioned query
+
+
+M4_SET = EpisodeSet(name="m4", rules=("A1", "B0", "B1", "B3", "B4"), lengths=(2, 3), delay_indices=None,
+                    regions=("train",), n=2, seed=6)
+
+
+def test_m4_network_record_equals_its_rollouts():
+    """A v3-M4 network (block "space"): B1 / B3 / B4 episodes beside old ones, per-head answers, the score of
+    route_rollout.score, the controller's visited count."""
+    from hpcpfc_lab.analysis.record import ALL_RULES
+    from hpcpfc_lab.tasks.route_space import TOKEN_DIM_SPACE
+    raw = json.loads((CONFIGS / "m4_train_x32_all.json").read_text())
+    net = build_network(raw, 0, "m4_test")
+    assert net.space is not None and net.token_dim == TOKEN_DIM_SPACE and net.kind == "main"
+    rec = record_set(net, M4_SET, noise_seed=4, batch_max=BATCH)
+    rules = np.asarray(ALL_RULES)[rec.ep["rule"]]
+    assert (rules == "B1").sum() == 16 and (rules == "B3").sum() == 16 and (rules == "B4").sum() == 12
+    groups = draw_set(net.model, net.route, M4_SET, BATCH, net.space)
+    E = net.model.cortex.E.numpy()
+    with torch.random.fork_rng(devices=[]), torch.no_grad():
+        torch.manual_seed(4)
+        for pack in pack_groups(groups, BATCH):
+            mb = merge_routes([g[2] for g in pack], E, TOKEN_DIM_SPACE)
+            ro = rollout(net.model, net.pfc, mb, labels=True, cp=net.controller)
+            correct = rollout_score(ro, mb)["episode_correct"]
+            pred2 = ro.pred2 if ro.pred2 is not None else np.full_like(ro.pred, -1)
+            for (_, _, g, first), sl in zip(pack, mb.slices):
+                for i in range(g.B):
+                    b, e = sl.start + i, first + i
+                    s, T = rec.steps_of(e), int(rec.ep["T"][e])
+                    assert T == g.T and rec.ep["correct"][e] == correct[b]
+                    assert np.array_equal(rec.st["cmd"][s], ro.cmd[:T, b])
+                    assert np.array_equal(rec.st["pred"][s], ro.pred[:T, b])
+                    assert np.array_equal(rec.st["pred2"][s], pred2[:T, b])
+    for e in range(rec.n_ep):
+        s = rec.steps_of(e)
+        v, t_act = rec.st["visited"][s], int(rec.ep["t_act"][e])
+        if rules[e] in ("B1", "B3", "B4"):
+            assert (v[:t_act] == -1).all() and v[t_act] == 0 and v.max() <= (1 if rules[e] == "B1" else 2)
+            assert rec.ep["y_slot"][e] >= (1 if rules[e] != "B1" else -1)
+        else:
+            assert (v == -1).all() and rec.ep["y_slot"][e] == -1
+
+
+def test_route_sets_draw_what_eval_groups_draws(main_net):
+    """The records of v3-M3 networks stay reproducible: for the six route rules draw_set is eval_groups."""
+    from hpcpfc_lab.tasks.route_train import eval_groups, n_delays
+    from hpcpfc_lab.analysis.record import SET_KEY
+    from hpcpfc_lab.tasks.seq import make_rng
+    ours = draw_set(main_net.model, main_net.route, SET, BATCH)
+    counts = [SET.n if di in SET.delay_indices else 0 for di in range(n_delays(main_net.route))]
+    ref = eval_groups(main_net.model, main_net.route, SET.conditions(), counts, make_rng(SET.seed, SET_KEY), BATCH)
+    assert len(ours) == len(ref)
+    for (ci, di, a, _), (cj, dj, b) in zip(ours, ref):
+        assert (ci, di) == (cj, dj) and np.array_equal(a.route, b.route) and np.array_equal(a.E, b.E)

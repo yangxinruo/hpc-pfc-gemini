@@ -11,6 +11,9 @@ import numpy as np
 
 from hpcpfc_lab.model.mec import JUMP
 from hpcpfc_lab.tasks.route import REPLAY_RULES, RULES
+from hpcpfc_lab.tasks.route_space import SPACE_RULES
+
+ALL_RULES = RULES + SPACE_RULES        # rule indices of a record (record.ALL_RULES)
 
 
 def _per_episode(rec, fn) -> np.ndarray:
@@ -78,7 +81,7 @@ def replay_position(rec) -> np.ndarray:
     where the replay stands (its answers follow its jumps); for PFC alone it is the item it has to say at t."""
     i = answers_before(rec)
     L = rec.per_step("L").astype(np.int64)
-    rule = np.asarray(RULES)[rec.per_step("rule")]
+    rule = np.asarray(ALL_RULES)[rec.per_step("rule")]
     pos = np.where(rule == "A1", i, np.where(rule == "A5", L + 1 - i, -1))
     replay = np.isin(rule, REPLAY_RULES)
     done = i > L + 1

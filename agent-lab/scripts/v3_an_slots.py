@@ -41,7 +41,7 @@ from hpcpfc_lab.analysis.record import Record, load_network, record_path, untrai
 from hpcpfc_lab.analysis.slots import (content_cross_time, content_cv, episode_folds, slot_encoding_cv,
                                        subspace_overlap)
 from hpcpfc_lab.paths import new_run_dir, write_run_meta
-from hpcpfc_lab.tasks.route import RULES
+from hpcpfc_lab.analysis.record import ALL_RULES as RULES
 
 FEATS = ("z", "x", "untrained")
 STUDY_HOP = 4

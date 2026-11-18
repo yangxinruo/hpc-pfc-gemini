@@ -30,6 +30,12 @@ Storage: one .npz per (network, set), z and x as float16 (the model's own noise 
 about 5e-4), latents as small integers; steps of all episodes are concatenated, episode e owns the steps
 ep["start"][e] .. ep["start"][e] + ep["T"][e] (its own steps from t = 0 on; padding is not stored).
 
+v3-M4 networks (configs with a block "space": the PFC widened to B1, B3, B4, tasks.route_space_train) are "main"
+networks; their sets may hold B1, B3, B4 episodes (tasks.route_space; delays: rule_delays), recorded with their
+scripted controller (tasks.route_space_oracle; "visited": how many objects of the question PFC has read), their
+answer heads (pred: the first head, pred2: B1's dy head) and their score (route_space.score). Rule indices are into
+ALL_RULES = the six route rules, then B1, B3, B4 (records of v3-M3 networks only use the first six).
+
 Per-episode fields (Record.ep): see EP_DOC. Per-step fields (Record.st): see ST_DOC.
 """
 
@@ -53,20 +59,27 @@ from hpcpfc_lab.tasks.route import PHASES, REPLAY_RULES, RULES, RouteParams, n_a
 from hpcpfc_lab.tasks.route import score as route_score
 from hpcpfc_lab.tasks.route_alone import LESION, alone_batch, alone_score
 from hpcpfc_lab.tasks.route_episode import decode_cells
-from hpcpfc_lab.tasks.route_mixed import merge_routes
+from hpcpfc_lab.tasks.route import make_route_batch
+from hpcpfc_lab.tasks.route_mixed import merge_routes, rule_delays
 from hpcpfc_lab.tasks.route_oracle import ControllerParams
-from hpcpfc_lab.tasks.route_rollout import RouteGroupOracles
-from hpcpfc_lab.tasks.route_train import (eval_groups, load_route_train_config, make_route_pfc, n_delays,
-                                          pack_groups, setup_exit1)
+from hpcpfc_lab.tasks.route_rollout import RouteGroupOracles, answer_heads, only_items
+from hpcpfc_lab.tasks.route_space import SPACE_RULES, TOKEN_DIM_SPACE, SpaceBatch, SpaceParams, make_space_batch
+from hpcpfc_lab.tasks.route_space import n_answers as space_n_answers
+from hpcpfc_lab.tasks.route_space import score as space_score
+from hpcpfc_lab.tasks.route_space_oracle import SpaceOracle
+from hpcpfc_lab.tasks.route_space_train import load_space_train_config, make_space_pfc
+from hpcpfc_lab.tasks.route_train import (delay_of, load_route_train_config, make_route_pfc, n_delays, pack_groups,
+                                          setup_exit1)
 from hpcpfc_lab.tasks.seq import make_rng
 
 SET_KEY = 50            # random stream of an episode set (route_train uses 40 - 42, route_ablate 43)
 KINDS = ("main", "alone")
 REGIONS = ("train", "test")
+ALL_RULES = RULES + SPACE_RULES
 STAGES = ("start", "on", "walk", "done")     # tasks.route_oracle START, ON, WALK, DONE
 
 EP_DOC = {
-    "rule": "index into tasks.route.RULES", "L": "objects on the route", "D": "delay steps (B0: site_gap x segments)",
+    "rule": "index into ALL_RULES", "L": "objects on the route", "D": "delay steps (B0: site_gap x segments)",
     "delay_index": "index of the delay (B0: of the carried segments)", "region": "index into REGIONS",
     "k": "A3's k, else 0", "d": "B2's direction index, else -1", "x_slot": "slot of X (A2, B2), else -1",
     "answer_slot": "B2: slot of the answer; B0: slot on the stop site or -1; else -1", "far": "B2: answer not X's "
@@ -77,6 +90,9 @@ EP_DOC = {
     "route": "(n_ep, L_max + 2, 2) site indices of the route, -1 padding",
     "E_route": "(n_ep, L_max + 2, N_s) the episode's embedding of each route slot, 0 padding",
     "me": "(n_ep, 2) cell the query starts on", "correct": "strict episode score (the network's own protocol)",
+    "y_slot": "B3, B4: slot of Y, else -1", "disp": "(n_ep, 2) B1, B3: X - me; B4: X - Y (sites); else 0",
+    "disp_y": "(n_ep, 2) B3: Y - me, else 0", "me_slot": "B1, B3: slot on the stop site, -1 empty; B4: L + 1; else -1",
+    "shortcut": "B3, B4: a question the shortcut answers (route_space.SpaceBatch.shortcut)",
     "lenient": "replay rules: immediate repeats dropped (main only; alone: = correct)",
 }
 ST_DOC = {
@@ -94,7 +110,9 @@ ST_DOC = {
     "pending_slot": "controller (rejoin direct): slot of the next landmark read and not jumped onto",
     "scored": "the answer of this step is scored", "target_slot": "slot of the scored answer's target (-1 none / "
     "'nothing')", "target": "class of the scored answer's target (-1 where not scored or an extra answer)",
-    "right": "scored and right",
+    "right": "scored and right", "pred2": "B1: the class given on the dy head, else -1",
+    "target2": "B1: the dy target on the scored step, else -1",
+    "visited": "B1, B3, B4 controller: objects of the question PFC has read (0 .. 2), -1 elsewhere",
 }
 
 
@@ -102,12 +120,13 @@ ST_DOC = {
 
 @dataclass(frozen=True)
 class EpisodeSet:
-    """n episodes per (region, L, rule, delay index); A3's k in [1, min(L, k_max)] (k_max None: [1, L])."""
+    """n episodes per (region, L, rule, delay index); A3's k in [1, min(L, k_max)] (k_max None: [1, L]).
+    delay_indices: indices into each rule's delays (rule_delays); None: all of them (B1, B3 have four)."""
 
     name: str
     rules: tuple
     lengths: tuple
-    delay_indices: tuple
+    delay_indices: tuple | None
     regions: tuple
     n: int
     items: str = "train"
@@ -115,9 +134,9 @@ class EpisodeSet:
     seed: int = 0
 
     def __post_init__(self):
-        unknown = [r for r in self.rules if r not in RULES]
+        unknown = [r for r in self.rules if r not in ALL_RULES]
         if unknown:
-            raise ValueError(f"set {self.name!r}: unknown rules {unknown}; the record supports {RULES}")
+            raise ValueError(f"set {self.name!r}: unknown rules {unknown}; the record supports {ALL_RULES}")
         if any(r not in REGIONS for r in self.regions):
             raise ValueError(f"set {self.name!r}: regions must be among {REGIONS}")
         if self.n < 1:
@@ -127,7 +146,8 @@ class EpisodeSet:
     def from_dict(cls, name: str, d: dict) -> EpisodeSet:
         kw = {k: v for k, v in d.items() if not k.startswith("_")}
         for k in ("rules", "lengths", "delay_indices", "regions"):
-            kw[k] = tuple(kw[k])
+            if kw.get(k) is not None:
+                kw[k] = tuple(kw[k])
         return cls(name=name, **kw)
 
     def conditions(self) -> list[dict]:
@@ -136,17 +156,35 @@ class EpisodeSet:
         return [{"split": reg, "L": int(L), "rule": rule, "region": reg, "items": self.items, "k_range": k_range}
                 for reg in self.regions for L in self.lengths for rule in self.rules]
 
-    def counts(self, rp: RouteParams) -> list[int]:
-        return [self.n if di in self.delay_indices else 0 for di in range(n_delays(rp))]
+    def wants(self, di: int) -> bool:
+        return self.delay_indices is None or di in self.delay_indices
 
 
-def draw_set(model, rp: RouteParams, es: EpisodeSet, batch_max: int) -> list[tuple]:
-    """The set's episodes: [(condition index, delay index, RouteBatch, first episode id)] in drawing order."""
-    groups = eval_groups(model, rp, es.conditions(), es.counts(rp), make_rng(es.seed, SET_KEY), batch_max)
+def draw_set(model, rp: RouteParams, es: EpisodeSet, batch_max: int, sp: SpaceParams | None = None) -> list[tuple]:
+    """The set's episodes: [(condition index, delay index, RouteBatch or SpaceBatch, first episode id)] in drawing
+    order. For the six route rules the draws are tasks.route_train.eval_groups' (same order, same random stream);
+    B1, B3, B4 use make_space_batch with their own delays (rule_delays) and sp."""
+    E_fixed = model.cortex.E.detach().cpu().numpy()
+    rng = make_rng(es.seed, SET_KEY)
     out, first = [], 0
-    for ci, di, b in groups:
-        out.append((ci, di, b, first))
-        first += b.B
+    for ci, c in enumerate(es.conditions()):
+        rule = c["rule"]
+        n_d = len(rule_delays(rule, rp, sp)) if rule in SPACE_RULES else n_delays(rp)
+        for di in range(n_d):
+            left = es.n if es.wants(di) else 0
+            while left > 0:
+                B = min(left, batch_max)
+                if rule in SPACE_RULES:
+                    if sp is None:
+                        raise ValueError(f"set {es.name!r} has {rule}: pass the network's SpaceParams")
+                    b = make_space_batch(rule, c["L"], rule_delays(rule, rp, sp)[di], B, rng, model.cfg.n_items, rp, sp,
+                                         c["region"], c["items"], E_fixed)
+                else:
+                    b = make_route_batch(rule, c["L"], delay_of(rp, rule, di), B, rng, model.cfg.n_items, rp,
+                                         c["region"], c["items"], E_fixed, c["k_range"])
+                out.append((ci, di, b, first))
+                first += b.B
+                left -= b.B
     return out
 
 
@@ -167,11 +205,20 @@ class Network:
     route: RouteParams
     controller: ControllerParams
     raw: dict
+    space: SpaceParams | None = None     # v3-M4 networks: the B1, B3, B4 settings; None for v3-M3
+
+    @property
+    def token_dim(self) -> int | None:
+        """The token width the batches are padded to (None: the route tasks' own)."""
+        return TOKEN_DIM_SPACE if self.space is not None else None
 
     def untrained_pfc(self):
-        """The GRU PFC with this run's initial weights (tasks.route_train.make_route_pfc with the run's seed)."""
+        """The GRU PFC with this run's initial weights (make_route_pfc / make_space_pfc with the run's seed; for a
+        v3-M4 run these are not the weights it started training from, which were v3-M3's trained ones)."""
         state = torch.random.get_rng_state()
         try:
+            if self.space is not None:
+                return make_space_pfc(self.model, self.route, self.seed)
             return make_route_pfc(self.model, self.seed)
         finally:
             torch.random.set_rng_state(state)
@@ -184,28 +231,33 @@ def run_path(run) -> Path:
 
 def build_network(raw: dict, seed: int, label: str, run: str = "") -> Network:
     """The model and PFC of a training config (tasks.route_train's format; with model.lesion "pfc_alone" the kind is
-    "alone") with PFC's initial weights. The torch random state is left as it was."""
-    if "space" in raw:
-        raise NotImplementedError(f"{run or label}: runs with B1 / B3 / B4 (v3-M4) are not supported by the record yet")
-    c = load_route_train_config(raw)
+    "alone"; with a block "space" a v3-M4 network, tasks.route_space_train's format) with PFC's initial weights. The
+    torch random state is left as it was."""
+    space = "space" in raw
+    c = load_space_train_config(raw) if space else load_route_train_config(raw)
     if c.model.lesion not in (None, "none", LESION):
         raise ValueError(f"{run or label}: lesion {c.model.lesion!r} is not supported")
     state = torch.random.get_rng_state()
     try:
         model = build_model(c.model, seed)
-        setup_exit1(model, c.exit1, seed)
-        pfc = make_route_pfc(model, seed)
+        if space:     # v3-M4 (scripts/v3_m4_train_diag.py): the checkpoint holds exit 1's weight
+            pfc = make_space_pfc(model, c.route, seed)
+            setup_exit1(model, c.exit1, seed, load=False)
+        else:
+            setup_exit1(model, c.exit1, seed)
+            pfc = make_route_pfc(model, seed)
     finally:
         torch.random.set_rng_state(state)
     model.eval()
     pfc.eval()
     return Network(label=label, run=run, kind="alone" if c.model.lesion == LESION else "main", seed=int(seed),
-                   n_z=c.model.n_z, step=0, model=model, pfc=pfc, route=c.route, controller=c.controller, raw=raw)
+                   n_z=c.model.n_z, step=0, model=model, pfc=pfc, route=c.route, controller=c.controller, raw=raw,
+                   space=c.space if space else None)
 
 
 def load_network(run, label: str | None = None, checkpoint: str = "final.pt") -> Network:
-    """A finished run of scripts/v3_m3_train.py (kind "main") or scripts/v3_alone_train.py (kind "alone"), with the
-    checkpoint's parameters loaded as scripts/v3_m3_reeval.py does."""
+    """A finished run of scripts/v3_m3_train.py or scripts/v3_m4_train.py (kind "main") or scripts/v3_alone_train.py
+    (kind "alone"), with the checkpoint's parameters loaded as the evaluations of those runs do."""
     path = run_path(run)
     meta = json.loads((path / "run_meta.json").read_text())
     net = build_network(copy.deepcopy(meta["config"]), int(meta["seed"]), label or path.name, path.name)
@@ -232,9 +284,10 @@ class Capture:
 @torch.no_grad()
 def run_pack(model, pfc, mb, kind: str, cp: ControllerParams) -> dict:
     """Every step of the mixed batch mb (for "alone": already cut by tasks.route_alone.alone_batch) with PFC's own
-    choices. Returns (T, B, ...) numpy arrays: z, x, pos, read (item read at the pointer, -1 blank), cmd, cue, pred,
-    and for "main" the controller's labels and its internal state (stage, count, last, head, off, pending as items /
-    move indices; -1 where it has none)."""
+    choices. Returns (T, B, ...) numpy arrays: z, x, pos, read (item read at the pointer, -1 blank), cmd, cue, pred
+    (pred2: B1's second head), and for "main" the controller's labels and its internal state (route rules: stage,
+    count, last, head, off, pending as items / move indices; B1, B3, B4: visited; -1 where it has none). The answers
+    are read per answer head as tasks.route_rollout.rollout does."""
     dt, dev = model.cfg.torch_dtype, model.cortex.E.device
     T, B = mb.T, mb.B
     n_cls = n_answers(mb.n_items)
@@ -243,9 +296,11 @@ def run_pack(model, pfc, mb, kind: str, cp: ControllerParams) -> dict:
     hard = torch.ones(B, dtype=torch.bool, device=dev) if kind == "alone" else None
     cap = Capture(pfc)
     E = None if mb.E is None else torch.as_tensor(mb.E, dtype=dt, device=dev)
+    heads = answer_heads(mb)
+    plain = only_items(heads)
     rec = {k: np.full((T, B), -1, dtype=np.int64) for k in
-           ("read", "cmd", "cue", "pred", "lab_cmd", "lab_cue", "lab_answer", "stage", "count", "last", "head",
-            "off", "pending")}
+           ("read", "cmd", "cue", "pred", "pred2", "lab_cmd", "lab_cue", "lab_answer", "stage", "count", "last",
+            "head", "off", "pending", "visited")}
     rec["pos"] = np.zeros((T, B, 2), dtype=np.int64)
     z = x = None
     thr = cp.blank_threshold
@@ -262,6 +317,9 @@ def run_pack(model, pfc, mb, kind: str, cp: ControllerParams) -> dict:
                 g = orc.batch
                 if g.rule == "B0" or not g.t_act <= t < g.T:
                     continue
+                if isinstance(orc, SpaceOracle):
+                    rec["visited"][t, sl] = orc.visited.sum(axis=1)
+                    continue
                 rec["stage"][t, sl], rec["count"][t, sl] = orc.stage, orc.count
                 rec["last"][t, sl], rec["head"][t, sl] = orc.last, orc.head
                 rec["off"][t, sl], rec["pending"][t, sl] = orc.off.astype(np.int64), orc.pending
@@ -277,21 +335,39 @@ def run_pack(model, pfc, mb, kind: str, cp: ControllerParams) -> dict:
         z[t], x[t] = out.pfc.z.cpu().numpy(), cap.x.cpu().numpy()
         rec["cmd"][t] = out.cmd.argmax(dim=-1).cpu().numpy()
         rec["cue"][t] = out.cue.argmax(dim=-1).cpu().numpy()
-        y = out.pfc.y[:, :n_cls]
-        rec["pred"][t] = torch.where((y != 0).any(dim=-1), y.argmax(dim=-1), -1).cpu().numpy()
+        if plain:
+            y = out.pfc.y[:, :n_cls]
+            rec["pred"][t] = torch.where((y != 0).any(dim=-1), y.argmax(dim=-1), -1).cpu().numpy()
+        else:                           # each episode's answer within its own class block(s), as rollout()
+            for lo, hi, rows, col in heads:
+                part = out.pfc.y[:, lo:hi]
+                got = torch.where((part != 0).any(dim=-1), part.argmax(dim=-1) + lo, -1).cpu().numpy()
+                rec["pred" if col == 0 else "pred2"][t, rows] = got[rows]
     rec["z"], rec["x"] = z, x
     return rec
 
 
-def main_scoring(mb, cmd: np.ndarray, pred: np.ndarray) -> dict:
-    """The main network's scored steps (tasks.route.score's events) per group: scored (T, B), target (T, B) class
-    (-1 for an answer beyond the target list), correct / lenient (B,)."""
+def main_scoring(mb, cmd: np.ndarray, pred: np.ndarray, pred2: np.ndarray | None = None) -> dict:
+    """The main network's scored steps (tasks.route.score's events; route_space.score's for B1, B3, B4) per group:
+    scored (T, B), target and target2 (T, B) classes (-1 for an answer beyond the target list, and target2 outside
+    B1), correct / lenient (B,)."""
     T, B = cmd.shape
     scored = np.zeros((T, B), dtype=bool)
     target = np.full((T, B), -1, dtype=np.int64)
+    target2 = np.full((T, B), -1, dtype=np.int64)
     correct = np.zeros(B, dtype=bool)
     lenient = np.zeros(B, dtype=bool)
+    pred2 = np.full_like(pred, -1) if pred2 is None else pred2
     for g, sl in zip(mb.groups, mb.slices):
+        if isinstance(g, SpaceBatch):
+            sc = space_score(g, cmd[:g.T, sl], np.stack([pred[:g.T, sl], pred2[:g.T, sl]], axis=-1))
+            correct[sl] = lenient[sl] = sc["episode_correct"]
+            for i, b in enumerate(range(sl.start, sl.stop)):
+                at = sc["answer_step"][i]
+                if at >= 0:
+                    scored[at, b] = True
+                    target[at, b], target2[at, b] = g.answers[i, 0], g.answers[i, 1]
+            continue
         sc = route_score(g, cmd[:g.T, sl], pred[:g.T, sl])
         correct[sl], lenient[sl] = sc["episode_correct"], sc["lenient_correct"]
         t0 = g.t_act
@@ -307,7 +383,7 @@ def main_scoring(mb, cmd: np.ndarray, pred: np.ndarray) -> dict:
                 if len(stops):
                     scored[t0 + stops[0], b] = True
                     target[t0 + stops[0], b] = want[0]
-    return {"scored": scored, "target": target, "correct": correct, "lenient": lenient}
+    return {"scored": scored, "target": target, "target2": target2, "correct": correct, "lenient": lenient}
 
 
 # ---- a record -------------------------------------------------------------------------------------------------------
@@ -333,7 +409,7 @@ class Record:
         return self.ep[name][self.st["ep"]]
 
     def rule_of_step(self) -> np.ndarray:
-        return np.asarray(RULES)[self.per_step("rule")]
+        return np.asarray(ALL_RULES)[self.per_step("rule")]
 
     def steps_of(self, e: int) -> slice:
         s = int(self.ep["start"][e])
@@ -368,8 +444,9 @@ def record_set(net: Network, es: EpisodeSet, noise_seed: int, batch_max: int = 1
     rp, cp = net.route, net.controller
     E_fixed = model.cortex.E.detach().cpu().numpy()
     n_cls = n_answers(model.cfg.n_items)
+    n_all = n_cls if net.space is None else space_n_answers(model.cfg.n_items, rp)
     floor = n_cls - 1
-    groups = draw_set(model, rp, es, batch_max)
+    groups = draw_set(model, rp, es, batch_max, net.space)
     conds = es.conditions()
     n_ep = sum(g[2].B for g in groups)
     L_max = max(es.lengths)
@@ -378,7 +455,7 @@ def record_set(net: Network, es: EpisodeSet, noise_seed: int, batch_max: int = 1
     with torch.random.fork_rng(devices=[]):
         torch.manual_seed(int(noise_seed))
         for pi, pack in enumerate(pack_groups(groups, batch_max)):
-            mb = merge_routes([g[2] for g in pack], E_fixed)
+            mb = merge_routes([g[2] for g in pack], E_fixed, net.token_dim)
             if net.kind == "alone":
                 ab = alone_batch(mb)
                 mb = ab.mb
@@ -386,10 +463,11 @@ def record_set(net: Network, es: EpisodeSet, noise_seed: int, batch_max: int = 1
             if net.kind == "alone":
                 sc = alone_score(rec["pred"], ab)
                 scored, target, live = ab.scored, ab.target, ab.live & mb.valid
+                target2 = np.full_like(target, -1)
                 correct = lenient = sc["episode_correct"]
             else:
-                sc = main_scoring(mb, rec["cmd"], rec["pred"])
-                scored, target, live = sc["scored"], sc["target"], mb.valid
+                sc = main_scoring(mb, rec["cmd"], rec["pred"], rec["pred2"])
+                scored, target, target2, live = sc["scored"], sc["target"], sc["target2"], mb.valid
                 correct, lenient = sc["correct"], sc["lenient"]
             for (ci, di, g, first), sl in zip(pack, mb.slices):
                 E_ep = g.E if g.E is not None else np.broadcast_to(E_fixed, (g.B,) + E_fixed.shape)
@@ -400,7 +478,7 @@ def record_set(net: Network, es: EpisodeSet, noise_seed: int, batch_max: int = 1
                     if not live[:T_b, b].all():
                         raise RuntimeError("the recorded steps of an episode are not contiguous from t = 0")
                     tok = g.tokens[i]
-                    lut = _slot_lut(tok, n_cls)
+                    lut = _slot_lut(tok, n_all)
                     slot = lambda a: lut[np.asarray(a)[:T_b, b]]
                     tt = np.arange(T_b)
                     obs = mb.obs[:T_b, b]
@@ -413,10 +491,17 @@ def record_set(net: Network, es: EpisodeSet, noise_seed: int, batch_max: int = 1
                     tgt_slot[tgt == floor] = -1
                     pad = lambda a, fill: np.concatenate([a, np.full((n_slot - len(a),) + a.shape[1:], fill,
                                                                      dtype=a.dtype)])
+                    space = isinstance(g, SpaceBatch)
                     ep_rows[e] = {
-                        "rule": RULES.index(g.rule), "L": g.L, "D": g.D, "delay_index": di,
-                        "region": REGIONS.index(conds[ci]["region"]), "k": int(g.k[i]), "d": int(g.d[i]),
-                        "x_slot": int(g.x_slot[i]), "answer_slot": int(g.answer_slot[i]), "far": bool(g.far[i]),
+                        "rule": ALL_RULES.index(g.rule), "L": g.L, "D": g.D, "delay_index": di,
+                        "region": REGIONS.index(conds[ci]["region"]), "k": 0 if space else int(g.k[i]),
+                        "d": -1 if space else int(g.d[i]), "x_slot": int(g.x_slot[i]),
+                        "answer_slot": -1 if space else int(g.answer_slot[i]), "far": False if space else bool(g.far[i]),
+                        "y_slot": int(g.y_slot[i]) if space else -1,
+                        "disp": g.disp[i] if space else np.zeros(2, dtype=np.int64),
+                        "disp_y": g.disp_y[i] if space else np.zeros(2, dtype=np.int64),
+                        "me_slot": int(g.me_slot[i]) if space else -1,
+                        "shortcut": bool(g.shortcut[i]) if space else False,
                         "n_study": g.n_study, "t_query": g.t_query, "t_act": g.t_act, "T_full": g.T, "T": T_b,
                         "tokens": pad(tok.astype(np.int64), -1), "route": pad(g.route[i].astype(np.int64), -1),
                         "E_route": pad(np.asarray(E_ep[i][tok], dtype=np.float32), 0.0), "me": g.me[i],
@@ -435,7 +520,10 @@ def record_set(net: Network, es: EpisodeSet, noise_seed: int, batch_max: int = 1
                         "count": rec["count"][:T_b, b], "last_slot": slot(rec["last"]),
                         "head": rec["head"][:T_b, b], "off": rec["off"][:T_b, b] > 0,
                         "pending_slot": slot(rec["pending"]), "scored": scored[:T_b, b], "target": tgt,
-                        "target_slot": np.maximum(tgt_slot, -1), "right": scored[:T_b, b] & (rec["pred"][:T_b, b] == tgt),
+                        "target_slot": np.maximum(tgt_slot, -1),
+                        "right": scored[:T_b, b] & (rec["pred"][:T_b, b] == tgt)
+                        & ((target2[:T_b, b] < 0) | (rec["pred2"][:T_b, b] == target2[:T_b, b])),
+                        "pred2": rec["pred2"][:T_b, b], "target2": target2[:T_b, b], "visited": rec["visited"][:T_b, b],
                     }
             if log is not None:
                 log(f"  pack {pi}: {mb.B} episodes, {mb.T} steps")
@@ -447,11 +535,12 @@ ST_DTYPES = {"t": np.int16, "z": np.float16, "x": np.float16, "phase": np.int8, 
              "pred": np.int16, "pred_slot": np.int8, "lab_cmd": np.int8, "lab_cue_slot": np.int8,
              "lab_answer_slot": np.int8, "stage": np.int8, "count": np.int8, "last_slot": np.int8, "head": np.int8,
              "off": bool, "pending_slot": np.int8, "scored": bool, "target": np.int16, "target_slot": np.int8,
-             "right": bool}
+             "right": bool, "pred2": np.int16, "target2": np.int16, "visited": np.int8}
 EP_DTYPES = {"rule": np.int8, "L": np.int8, "D": np.int16, "delay_index": np.int8, "region": np.int8, "k": np.int8,
              "d": np.int8, "x_slot": np.int8, "answer_slot": np.int8, "far": bool, "n_study": np.int16,
              "t_query": np.int16, "t_act": np.int16, "T_full": np.int16, "T": np.int32, "tokens": np.int16,
-             "route": np.int8, "E_route": np.float16, "me": np.int16, "correct": bool, "lenient": bool}
+             "route": np.int8, "E_route": np.float16, "me": np.int16, "correct": bool, "lenient": bool,
+             "y_slot": np.int8, "disp": np.int8, "disp_y": np.int8, "me_slot": np.int8, "shortcut": bool}
 
 
 def _assemble(net: Network, es: EpisodeSet, noise_seed: int, batch_max: int, ep_rows: list, st_rows: list) -> Record:
@@ -464,7 +553,7 @@ def _assemble(net: Network, es: EpisodeSet, noise_seed: int, batch_max: int, ep_
         st[k] = np.concatenate([r[k] for r in st_rows]).astype(ST_DTYPES[k])
     meta = {"label": net.label, "run": net.run, "kind": net.kind, "seed": net.seed, "n_z": net.n_z, "step": net.step,
             "noise_sigma": net.model.cfg.noise_sigma, "set": dataclasses.asdict(es), "noise_seed": int(noise_seed),
-            "batch_max": int(batch_max), "rules": list(RULES), "phases": list(PHASES), "regions": list(REGIONS),
+            "batch_max": int(batch_max), "rules": list(ALL_RULES), "phases": list(PHASES), "regions": list(REGIONS),
             "stages": list(STAGES), "n_items": net.model.cfg.n_items, "d_in": int(st["x"].shape[1]),
             "x_blocks": x_blocks(net.model.cfg, int(st["x"].shape[1])), "ep_doc": EP_DOC, "st_doc": ST_DOC,
             "n_ep": len(ep_rows), "N": int(len(st["ep"]))}

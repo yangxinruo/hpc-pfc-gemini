@@ -10,8 +10,10 @@ Writes $HPC_PFC_RUNS/lab/<stamp>_v3_an_record/ with run_meta.json, record.log, r
 meta), summary.json and report.txt. Checks printed per network (expected values in brackets):
     accuracy     strict accuracy per (rule, L) on the record's episodes [main ~0.98-1.00; alone as its handoff]
     residual     std of z_t - GRU(x_t, z_{t-1}) with the network's own weights [the model's noise, 0.05]
-    read         main, correct episodes: on the scored steps the pointer reads the target [1.000]
-    init         the untrained PFC equals the run's step-0 checkpoint [max |difference| 0]
+    read         main, correct episodes of the six route rules: on the scored steps the pointer reads the target
+                 [1.000]
+    init         the untrained PFC equals the run's step-0 checkpoint [max |difference| 0] (not for v3-M4 runs, which
+                 start from v3-M3's trained weights)
 """
 
 from __future__ import annotations
@@ -27,7 +29,7 @@ import torch
 from hpcpfc_lab.analysis.record import (Record, gru_residual, load_analysis_config, load_network, record_path,
                                         record_set, run_path)
 from hpcpfc_lab.paths import new_run_dir, write_run_meta
-from hpcpfc_lab.tasks.route import RULES
+from hpcpfc_lab.analysis.record import ALL_RULES as RULES
 
 
 def initial_checkpoint(run: str) -> Path | None:
@@ -47,7 +49,7 @@ def initial_checkpoint(run: str) -> Path | None:
 def init_check(net) -> float | None:
     """max |untrained PFC - step-0 checkpoint| over PFC's parameters (None without a step-0 checkpoint)."""
     path = initial_checkpoint(net.run)
-    if path is None:
+    if path is None or net.space is not None:    # a v3-M4 run starts from v3-M3's trained weights, not from init
         return None
     ck = torch.load(path, weights_only=False)["params"]
     init = {n: p.detach() for n, p in net.untrained_pfc().named_parameters()}
@@ -69,7 +71,9 @@ def read_check(rec: Record) -> float | None:
     """Main: on the scored steps of correct episodes, the fraction where the pointer reads the target slot."""
     if rec.meta["kind"] != "main":
         return None
-    m = rec.st["scored"] & rec.per_step("correct")
+    m = rec.st["scored"] & rec.per_step("correct") & (rec.per_step("rule") < 6)     # the six route rules
+    if not m.any():
+        return None
     return float((rec.st["read_slot"][m] == rec.st["target_slot"][m]).mean())
 
 

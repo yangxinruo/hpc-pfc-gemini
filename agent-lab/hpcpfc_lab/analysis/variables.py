@@ -24,7 +24,7 @@ from dataclasses import dataclass
 import numpy as np
 
 from hpcpfc_lab.analysis import events
-from hpcpfc_lab.tasks.route import RULES
+from hpcpfc_lab.analysis.events import ALL_RULES as RULES
 
 ON, WALK, DONE = 1, 2, 3
 

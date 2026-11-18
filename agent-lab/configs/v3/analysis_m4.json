@@ -1,0 +1,20 @@
+{
+  "_doc": "v3.x direction 1, the v3-M4 part (plan step 6; user 2026-11-18 'Yes, do v3-M4'): records of the v3-M4 networks (hpcpfc_lab/analysis/record.py, scripts/v3_an_record.py). Networks: the main line (exit 1 repeating along x every 32 cells, x32; B1, B3, B4 added together) and the control with the learned P_r, 3 seeds each (handoff 2026-11-15_v3-m4-prep.md, 'run 的位置'). Sets: b4 for the early answers of B4 (1920 episodes, training half; scripts/v3_an_m4_b4.py); survey: every rule of v3-M4 (six old + B1, B3, B4), trained L, every delay of each rule, both halves (for the learned r in the test half; scripts/v3_an_m4_region.py). Objects resampled per episode as in training (item set 'train'). noise_seed: PFC's noise draws (sigma 0.05, the model's default).",
+  "networks": {
+    "x32_s0": "20261116-022141_v3_m4_x32_all_s0",
+    "x32_s1": "20261116-073949_v3_m4_x32_all_s1",
+    "x32_s2": "20261116-134747_v3_m4_x32_all_s2",
+    "learned_s0": "20261116-032627_v3_m4_learned_all_s0",
+    "learned_s1": "20261116-032715_v3_m4_learned_all_s1",
+    "learned_s2": "20261116-032714_v3_m4_learned_all_s2"
+  },
+  "sets": {
+    "b4": {"rules": ["B4"], "lengths": [2, 3, 4, 6, 8], "delay_indices": null, "regions": ["train"], "n": 128,
+           "items": "train", "k_max": 6, "seed": 3},
+    "survey": {"rules": ["A1", "A2", "A3", "A5", "B0", "B2", "B1", "B3", "B4"], "lengths": [2, 3, 4, 6, 8],
+               "delay_indices": null, "regions": ["train", "test"], "n": 6, "items": "train", "k_max": 6, "seed": 4}
+  },
+  "noise_seed": 7,
+  "batch_max": 128,
+  "threads": 4
+}
