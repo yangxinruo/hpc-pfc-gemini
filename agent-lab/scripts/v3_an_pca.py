@@ -9,9 +9,12 @@ For every network, three feature sets over the same steps (the controls of the p
     untrained   the same GRU with its initial weights, driven by the same recorded inputs (record.untrained_z)
     x           PFC's input at the step
 Per feature set: participation ratio, components for 90% of the variance and the spectrum, over all steps, per
-phase and, in the query, per rule (main: from t_act on). PCA of z (top 10 components) and example trajectories
+phase and, in the query, per rule (main: from t_act on). For z also the number of principal components whose variance
+is more than twice that of PFC's own noise along them (noise_part: two replays with different noise draws), and for
+z and the untrained z the participation ratio of the noise-free covariance (cov(z) - cov(noise)). PCA of z (top 10
+components) and example trajectories
 (one episode per rule, L = 4, D = 20, training region) projected on z's first three components; the study's
-condition means (L, landmark seen, steps since it was seen) on them as well.
+condition means (L, landmark seen, steps since it was seen) on their own first three components.
 Between networks: linear CKA and Procrustes similarity (top 10 components) on matched steps (geometry.match_steps),
 at most max_rows rows drawn once per pair: every pair on the study and delay; pairs of the same kind on all their
 matched steps; each network against its untrained control.
@@ -32,22 +35,50 @@ import numpy as np
 import torch
 
 from hpcpfc_lab.analysis import events
-from hpcpfc_lab.analysis.geometry import (bin_means, dimension_summary, linear_cka, match_steps, pca,
-                                          procrustes_similarity, project)
-from hpcpfc_lab.analysis.record import Record, load_network, record_path, untrained_z
+from hpcpfc_lab.analysis.geometry import (bin_means, dimension_summary, linear_cka, match_steps, n_for_fraction,
+                                          participation_ratio, pca, procrustes_similarity, project)
+from hpcpfc_lab.analysis.record import Record, load_network, record_path, replay_gru, untrained_z
 from hpcpfc_lab.model.mec import JUMP
 from hpcpfc_lab.paths import new_run_dir, write_run_meta
 from hpcpfc_lab.tasks.route import PHASES, RULES
 
 EXAMPLE = {"L": 4, "delay_index": 2, "region": 0}
+NOISE_SEEDS = (101, 102)
 
 
 def feature_sets(rec: Record, net) -> dict:
     return {"z": rec.st["z"].astype(np.float32), "untrained": untrained_z(rec, net), "x": rec.st["x"].astype(np.float32)}
 
 
-def dims_of(rec: Record, feats: dict, sigma: float) -> dict:
-    """Dimension summaries per feature set: all steps, per phase, per rule in the query (from t_act on)."""
+def noise_part(rec: Record, pfc) -> np.ndarray:
+    """(N, n_z): the part of a GRU's state that is its own noise, estimated as (z_a - z_b) / sqrt(2) for two runs of
+    the GRU `pfc` on the recorded inputs with different noise draws (for the trained network exact in the study and
+    the delay, where the inputs do not depend on PFC; an approximation in the main network's query)."""
+    sigma = float(rec.meta["noise_sigma"])
+    a = replay_gru(pfc, rec, sigma, NOISE_SEEDS[0])
+    b = replay_gru(pfc, rec, sigma, NOISE_SEEDS[1])
+    return (a - b) / np.sqrt(2.0)
+
+
+def signal_spectrum(F: np.ndarray, Fn: np.ndarray) -> np.ndarray:
+    """Eigenvalues (descending, clipped at 0) of cov(F) - cov(Fn): the covariance of the state without its noise."""
+    C = np.cov(F.astype(np.float64), rowvar=False) - np.cov(Fn.astype(np.float64), rowvar=False)
+    return np.clip(np.linalg.eigvalsh(C)[::-1], 0, None)
+
+
+def signal_dims(Fz: np.ndarray, Fn: np.ndarray, ratio: float = 2.0) -> dict:
+    """Principal components of z whose variance exceeds `ratio` times the noise variance along the same direction,
+    and the noise's share of z's total variance."""
+    p = pca(Fz)
+    nv = ((Fn - Fn.mean(0)) @ p["components"].T).var(axis=0, ddof=1)
+    return {"n_signal": int((p["all_variance"] > ratio * nv).sum()), "noise_share": float(nv.sum() / p["total"]),
+            "noise_var_on_pcs": nv[:60].tolist()}
+
+
+def dims_of(rec: Record, feats: dict, noise: dict) -> dict:
+    """Dimension summaries per feature set: all steps, per phase, per rule in the query (from t_act on). For the two
+    GRU states (noise[name] given) also the participation ratio of the noise-free covariance (signal_pr, signal_n90)
+    and, for z, the spectrum against the noise along z's PCs (signal_dims)."""
     phase = rec.st["phase"]
     rule = rec.per_step("rule")
     acting = events.query_step(rec) >= 0
@@ -58,9 +89,15 @@ def dims_of(rec: Record, feats: dict, sigma: float) -> dict:
     for name, F in feats.items():
         out[name] = {}
         for m_name, m in masks.items():
-            if m.sum() > 2 * F.shape[1]:
-                d = dimension_summary(F[m], sigma if name != "x" else 0.0)
+            if m.sum() > 2 * F.shape[1] and F[m].var(axis=0).sum() > 1e-8:
+                d = dimension_summary(F[m])
                 d["var_frac"] = d["var_frac"][:60]
+                if name in noise:
+                    sv = signal_spectrum(F[m], noise[name][m])
+                    d.update(signal_pr=participation_ratio(sv), signal_n90=n_for_fraction(sv, 0.9),
+                             noise_total=float(noise[name][m].var(axis=0, ddof=1).sum()))
+                if name == "z":
+                    d.update(signal_dims(F[m], noise[name][m]))
                 out[name][m_name] = d
     return out
 
@@ -86,7 +123,7 @@ def trajectories(rec: Record, p: dict) -> dict:
     study = rec.st["phase"] == 0
     keys = np.stack([rec.per_step("L"), rec.st["n_seen"], events.study_hop(rec)], axis=1)[study]
     uk, means = bin_means(rec.st["z"][study].astype(np.float32), keys, min_count=5)
-    out["study_keys"], out["study_means_proj"] = uk, project(means, p, 3)
+    out["study_keys"], out["study_means_proj"] = uk, project(means, pca(means, 3), 3)     # their own PCs
     return out
 
 
@@ -130,8 +167,8 @@ def main():
             rec = Record.load(record_path(rec_run / "records", label, args.set))
             net = load_network(rec.meta["run"], label)
             F = feature_sets(rec, net)
-            sigma = float(rec.meta["noise_sigma"])
-            results["dims"][label] = dims_of(rec, F, sigma)
+            noise = {"z": noise_part(rec, net.pfc), "untrained": noise_part(rec, net.untrained_pfc())}
+            results["dims"][label] = dims_of(rec, F, noise)
             p = pca(F["z"], 10)
             results.setdefault("pca", {})[label] = {"variance": p["variance"].tolist(), "total": p["total"]}
             for k, v in trajectories(rec, p).items():
@@ -139,9 +176,11 @@ def main():
             recs[label], feats[label] = rec, F
             d = results["dims"][label]
             log(f"{label}: PR z {d['z']['all']['pr']:.1f} (untrained {d['untrained']['all']['pr']:.1f}, x "
-                f"{d['x']['all']['pr']:.1f}); n90 z {d['z']['all']['n90']}; above the noise floor "
-                f"{d['z']['all']['n_above_noise']}; per phase z PR " +
-                ", ".join(f"{ph} {d['z'][ph]['pr']:.1f}" for ph in PHASES if ph in d["z"]) +
+                f"{d['x']['all']['pr']:.1f}); noise-free PR z {d['z']['all']['signal_pr']:.1f} (untrained "
+                f"{d['untrained']['all']['signal_pr']:.1f}); n90 z {d['z']['all']['n90']}; PCs above 2x the noise "
+                f"{d['z']['all']['n_signal']} (noise share {d['z']['all']['noise_share']:.3f}); per phase z PR " +
+                ", ".join(f"{ph} {d['z'][ph]['pr']:.1f} ({d['z'][ph]['signal_pr']:.1f} noise-free)"
+                          for ph in PHASES if ph in d["z"]) +
                 f"; total var z {d['z']['all']['total_var']:.2f} ({time.perf_counter() - t0:.0f} s)")
             sim = similarity(F["z"], F["untrained"], np.random.default_rng(0), args.max_rows)
             results["pairs"][f"{label}|{label}:untrained|all"] = sim

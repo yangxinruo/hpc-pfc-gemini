@@ -177,3 +177,17 @@ def test_save_and_load(tmp_path, alone_rec):
         assert set(a) == set(b)
         for k in a:
             assert np.array_equal(a[k], b[k]) and a[k].dtype == b[k].dtype, k
+
+
+def test_variables_on_a_record(main_rec, alone_rec):
+    from hpcpfc_lab.analysis.variables import variables
+    for rec in (main_rec, alone_rec):
+        vs = variables(rec)
+        assert {"study_n_seen", "study_hop", "region", "rule"} <= set(vs)
+        for v in vs.values():
+            assert v.mask.shape == (rec.N,) and len(v.y) == v.mask.sum() and v.kind in ("class", "reg")
+        rule = vs["rule"]
+        assert np.array_equal(rule.y, rec.per_step("rule")[rule.mask])
+        assert (rec.st["phase"][vs["study_n_seen"].mask] == 0).all()
+    assert "answer_index" in variables(alone_rec) and "stage" not in variables(alone_rec)
+    assert not variables(alone_rec)["region"].mask[alone_rec.st["phase"] == 2].any()   # no r in the lesioned query

@@ -52,11 +52,10 @@ def n_above(var: np.ndarray, floor: float) -> int:
     return int((np.asarray(var) > floor).sum())
 
 
-def dimension_summary(X: np.ndarray, sigma: float = 0.0) -> dict:
+def dimension_summary(X: np.ndarray) -> dict:
     p = pca(X)
     v = p["all_variance"]
     return {"n": int(len(X)), "total_var": p["total"], "pr": participation_ratio(v), "n90": n_for_fraction(v, 0.9),
-            "n_above_noise": n_above(v, noise_floor(sigma)) if sigma > 0 else None,
             "var_frac": (v / v.sum()).tolist()}
 
 
