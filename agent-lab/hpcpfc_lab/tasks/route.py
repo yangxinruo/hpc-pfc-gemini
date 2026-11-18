@@ -303,6 +303,12 @@ class RouteBatch:
         return int(self.rule in SHOWN_RULES)
 
     @property
+    def replay(self) -> bool:
+        """Whether the rule reports every landmark it reaches (A1, A5) rather than one answer where it stops (the hook
+        that tasks.route_grid's cells override; score() and the scripted controller read it)."""
+        return self.rule in REPLAY_RULES
+
+    @property
     def t_act(self) -> int:
         """First step driven by PFC's commands."""
         return self.t_query + self.n_show
@@ -510,7 +516,7 @@ def score(batch: RouteBatch, cmd: np.ndarray, pred: np.ndarray) -> dict:
     lenient = np.zeros(B, dtype=bool)
     answer_step = np.full(B, -1)
     n_given = np.zeros(B, dtype=np.int64)
-    replay = batch.rule in REPLAY_RULES
+    replay = batch.replay
     for b in range(B):
         target = batch.answers[b, :batch.n_ans[b]]
         if replay:

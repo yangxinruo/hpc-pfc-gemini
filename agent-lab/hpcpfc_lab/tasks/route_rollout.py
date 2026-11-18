@@ -118,8 +118,9 @@ class RouteGroupOracles:
     def __init__(self, mb: RouteMixedBatch, model, cp: ControllerParams = ControllerParams()):
         self.mb = mb
         self.slices = mb.slices
-        self.oracles = [SpaceOracle(g, model, cp) if isinstance(g, SpaceBatch) else RouteOracle(g, model, cp)
-                        for g in mb.groups]
+        # a batch class may name its own controller (tasks.route_grid.GridBatch.oracle_cls); RouteOracle otherwise
+        self.oracles = [SpaceOracle(g, model, cp) if isinstance(g, SpaceBatch)
+                        else getattr(g, "oracle_cls", RouteOracle)(g, model, cp) for g in mb.groups]
 
     @torch.no_grad()
     def label(self, t: int, st) -> Labels:
