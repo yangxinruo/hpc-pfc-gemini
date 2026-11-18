@@ -172,3 +172,33 @@ HPC_PFC_RUNS=$STAGE/outputs .venv/bin/python -m scripts.v3_m4_continue --from <�
 # sweep.txt: configs/v3/m4_train_x32_all.json v3_m4_x32_all_lr0p1 0    （tag = 新 run 目录名里的 tag）
 # job.sh: m4_job.sh 的副本，--array 和 --time 按这次的任务数和步数改
 ```
+
+## 字段网格（组合任务组，`grid_job.sh`，2026-11-18 起）
+
+从头训练（不用起点的 checkpoint），每个 array task 一个 run，`sweep.txt` 一行一个：`CONFIG SPLIT TOKEN TAG SEED`
+（`scripts/v3_grid_train.py --split --token` 覆盖 config 的 `grid.split`、`grid.token`）。出口 1 用 `x32`，data 区里已有
+（`data/hpc-pfc/v3-m4-exit1/exit1_x32.pt`，v3-M4 时传的）。
+
+`job.conf`：
+
+```bash
+EXIT1_DATA=v3-m4-exit1
+EXIT1_NAME=20261115-214705_v3_m4_exit1
+EXTRA_ARGS=""
+MARGIN_SEC=3600
+```
+
+`sweep.txt`（18 个：三种切分和 12 格都训练，字段 token；主切分上的 one-hot 和随机码；各 3 个 seed）：
+
+```text
+configs/v3/grid_train.json main fields v3_grid_main_fields 0
+configs/v3/grid_train.json split2 fields v3_grid_split2_fields 0
+configs/v3/grid_train.json split3 fields v3_grid_split3_fields 0
+configs/v3/grid_train.json full fields v3_grid_full_fields 0
+configs/v3/grid_train.json main onehot v3_grid_main_onehot 0
+configs/v3/grid_train.json main random v3_grid_main_random 0
+（每种再加 seed 1、2）
+```
+
+pilot 要跑到作业里内存最大的那一步，也就是**完整大小的最终评估**（v3-M4 的教训）：`--array=0-0`、
+`EXTRA_ARGS="--max-steps 30 --eval-every 30 --anneal-steps 20"`，`final_n` 不改。最终评估按 `eval.chunk` 个条件一批生成题。
