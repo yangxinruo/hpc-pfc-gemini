@@ -46,6 +46,8 @@ def fig_content(res: dict, out: Path, plt):
         ch = np.nanmean(curve(nets, labs, "study_lag", lags_s, "z", "chance"), 0)
         ax.plot(lags_s, ch, color=INK2, lw=0.8, ls="-.", label="chance (1 / L)")
         ax.set_title(f"{GROUP_NAME[g]}\nstudy, between landmarks", fontsize=9)
+        ax.annotate("lag 0: a 2% trace\nis still in the input", (0, 0.97), (1.2, 0.86), fontsize=7, color=INK2,
+                    arrowprops=dict(arrowstyle="-", color=INK2, lw=0.6))
         ax.set_xlabel("landmarks back (0 = the one just passed)")
         ax = axs[1, c]
         for k, L in enumerate((4, 6, 8)):
@@ -81,53 +83,56 @@ def fig_content(res: dict, out: Path, plt):
     plt.close(fig)
 
 
-def frame_summary(M: np.ndarray) -> tuple[float, float]:
-    """Mean diagonal and mean off-diagonal of the cross-time matrices (n_coord, nb, nb), NaN-aware."""
-    d = np.nanmean(np.stack([np.diag(m) for m in M]))
-    off = ~np.eye(M.shape[1], dtype=bool)
-    o = np.nanmean(np.stack([m[off] for m in M]))
+def frame_summary(M: np.ndarray, chance: float) -> tuple[float, float]:
+    """Above-chance accuracy on the diagonal (same time bin) and on the adjacent bins (|a - b| = 1) of the cross-time
+    matrices (n_coord, nb, nb), NaN-aware."""
+    nb = M.shape[1]
+    adj = np.abs(np.subtract.outer(np.arange(nb), np.arange(nb))) == 1
+    d = np.nanmean(np.stack([np.diag(m) for m in M])) - chance
+    o = np.nanmean(np.stack([m[adj] for m in M])) - chance
     return float(d), float(o)
 
 
 def fig_frames(res: dict, mats: dict, out: Path, plt):
     G = groups_of(res["labels"])
-    fig, axs = plt.subplots(2, 3, figsize=(12.5, 7.4))
-    for r, phase in enumerate(("study", "replay")):
+    phases = (("study", 1 / 8, "between landmarks, L = 8, objects 1+ back", "landmark just passed"),
+              ("replay", 1 / 6, "on the scored answers, L = 6", "answer index"))
+    fig, axs = plt.subplots(2, 3, figsize=(12.8, 7.6), layout="constrained")
+    for r, (phase, chance, what, unit) in enumerate(phases):
         ax = axs[r, 0]
-        xs = np.arange(len(G))
+        names = [g for g in G if not (phase == "replay" and g == "main")]
+        xs = np.arange(len(names))
         for k, frame in enumerate(("absolute", "relative")):
             dd, oo = [], []
-            for g, labs in G.items():
-                s = [frame_summary(mats[f"{lab}__frame_{phase}_{frame}"]) for lab in labs]
+            for g in names:
+                s = [frame_summary(mats[f"{lab}__frame_{phase}_{frame}"], chance) for lab in G[g]]
                 dd.append(np.mean([a for a, _ in s]))
                 oo.append(np.mean([b for _, b in s]))
             col = SERIES[0] if frame == "absolute" else SERIES[1]
-            ax.bar(xs + (k - 0.5) * 0.38, oo, width=0.36, color=col, label=f"{frame}: off the diagonal")
+            ax.bar(xs + (k - 0.5) * 0.38, oo, width=0.36, color=col, label=f"{frame}: next / previous bin")
             ax.plot(xs + (k - 0.5) * 0.38, dd, "_", ms=14, mew=2, color=INK2,
-                    label="same time bin (diagonal)" if k == 0 else None)
-        ax.set_xticks(xs, [GROUP_NAME[g].replace("PFC alone ", "alone ") for g in G], fontsize=8)
-        ax.set_ylim(0, 1)
-        ax.set_ylabel("object identified")
-        ax.set_title(f"{phase}: does a decoder carry over in time?", fontsize=9)
-        if r == 0:
-            ax.legend(fontsize=7, loc="upper right")
+                    label="same bin (diagonal)" if k == 0 else None)
+        ax.axhline(0, color=INK2, lw=0.6)
+        ax.set_xticks(xs, [GROUP_NAME[g].replace("PFC alone ", "alone ") for g in names], fontsize=8)
+        ax.set_ylabel("object identified, above chance")
+        ax.set_title(f"{phase} ({what}):\ndoes a decoder carry over to the next bin?", fontsize=9)
+        ax.legend(fontsize=7, loc="upper left")
         for c, frame in enumerate(("absolute", "relative")):
             ax = axs[r, c + 1]
-            lab = "alone512_s0" if f"alone512_s0__frame_{phase}_{frame}" in mats else res["labels"][0]
+            lab = "alone512_s0"
             M = np.nanmean(mats[f"{lab}__frame_{phase}_{frame}"], axis=0)
-            im = ax.imshow(M, origin="lower", cmap="Blues", vmin=0, vmax=1)
+            im = ax.imshow(M, origin="lower", cmap="Blues", vmin=0, vmax=0.8)
             ax.grid(False)
-            b0 = 1
+            b0 = 2 if phase == "study" else 1
             ax.set_xticks(range(M.shape[0]), range(b0, b0 + M.shape[0]))
             ax.set_yticks(range(M.shape[0]), range(b0, b0 + M.shape[0]))
-            unit = "landmarks seen - 1" if phase == "study" else "answer index"
             ax.set_xlabel(f"test bin ({unit})")
             ax.set_ylabel(f"train bin ({unit})")
-            what = "route slot fixed" if frame == "absolute" else "lag from current position fixed"
-            ax.set_title(f"{lab}, {phase}: {frame} ({what})", fontsize=8)
-    fig.colorbar(im, ax=axs[:, 1:], fraction=0.02, pad=0.02, label="object identified")
-    fig.suptitle("Absolute vs relative slots: generalization across time of the content decoders (trained z)",
-                 x=0.01, ha="left", fontsize=10, color=INK2)
+            fixed = "route slot fixed" if frame == "absolute" else "lag from the current position fixed"
+            ax.set_title(f"{lab}, {phase}: {frame}\n({fixed}; mean over coordinates)", fontsize=8)
+    fig.colorbar(im, ax=axs[:, 1:], fraction=0.03, pad=0.02, label="object identified")
+    fig.suptitle("Absolute vs relative slots: content decoders (trained z) tested in other time bins, held-out "
+                 "episodes", x=0.01, ha="left", fontsize=10, color=INK2)
     fig.savefig(out / "v3_an_slots_frames.png")
     plt.close(fig)
 
@@ -135,7 +140,8 @@ def fig_frames(res: dict, mats: dict, out: Path, plt):
 def fig_encoding(res: dict, mats: dict, out: Path, plt):
     nets = res["networks"]
     G = groups_of(res["labels"])
-    fig, axs = plt.subplots(1, 4, figsize=(15, 3.6), gridspec_kw={"width_ratios": [1.6, 1, 1, 1]})
+    fig, axs = plt.subplots(1, 4, figsize=(15, 4.0), gridspec_kw={"width_ratios": [1.6, 1, 1, 1]},
+                            layout="constrained")
     ax = axs[0]
     for g, labs in G.items():
         for k, L in enumerate((4, 6, 8)):
@@ -148,10 +154,11 @@ def fig_encoding(res: dict, mats: dict, out: Path, plt):
                 ha="center", va="top", fontsize=8, color=INK2)
     ax.set_xticks([])
     ax.set_xlabel("object slot 1 .. L, for L = 4, 6, 8")
-    ax.set_ylabel("share of z's variance (query start)")
-    ax.set_title("Encoding model: each slot's share", fontsize=9)
-    ax.legend(fontsize=7)
-    for ax, lab in zip(axs[1:], ("main_s0", "alone128_s0", "alone512_s0")):
+    ax.set_ylabel("share of z's held-out variance (query start)")
+    ax.set_title("Encoding model z = Σ A_j R_p e_j, cross-validated", fontsize=9)
+    ax.axhline(0, color=INK2, lw=0.6)
+    ax.legend(fontsize=7, ncol=2, loc="upper center", bbox_to_anchor=(0.5, -0.12))
+    for ax, lab in zip(axs[1:], ("alone128_s0", "alone256_s0", "alone512_s0")):     # main: share 0, no subspace
         key = f"{lab}__encoding_overlap_L6"
         if key not in mats:
             ax.axis("off")
@@ -161,7 +168,8 @@ def fig_encoding(res: dict, mats: dict, out: Path, plt):
         ax.set_xticks(range(6), range(1, 7))
         ax.set_yticks(range(6), range(1, 7))
         rnd = nets[lab]["encoding"]["L6"]["random_overlap"]
-        ax.set_title(f"{lab}, L = 6: slot subspace overlap\n(top 8 dims; random ≈ {rnd:.3f})", fontsize=8)
+        share = np.mean(nets[lab]["encoding"]["L6"]["share"])
+        ax.set_title(f"{lab}, L = 6\nsubspace overlap (random {rnd:.3f})\nmean share {share:.3f}", fontsize=8)
         ax.set_xlabel("slot")
     fig.colorbar(im, ax=axs[1:], fraction=0.02, pad=0.02)
     fig.savefig(out / "v3_an_slots_encoding.png")

@@ -7,16 +7,21 @@ Run from agent-lab/:
 Content of route slot j (an object, 1 .. L) decoded from three feature sets (z, x of the same step, the untrained z
 under the same inputs), identified among the episode's own L objects (chance 1 / L), episodes split in 5 folds:
 
-    study_lag      study steps in the middle between two landmarks (4 steps after the last one was read; nothing is
-                   read there, so x carries no object): slot j at lag m = (landmarks seen - 1) - j >= 0 behind the
-                   landmark just passed
+    study_lag      study steps in the middle between two landmarks (4 steps after the last one was read): slot j at
+                   lag m = (landmarks seen - 1) - j >= 0 behind the landmark just passed. The blank signal is 0.98
+                   there, but x_rec still carries about 2% of the landmark just passed (the query by position is soft),
+                   and x has no noise, so x decodes lag 0 perfectly: lag 0 is in the input, lags >= 1 are not
     query_start    the first step PFC drives (t_act): every object slot j, per L
     replay         the scored answer steps of A1 / A5: slot j relative to the answer due now, lag in the order of the
                    replay (+1 = the next answer, -1 = the one just given), and per (answer index, slot) for L = 4, 6
-    frames         generalization across time (z only): absolute (slot j fixed) vs relative (lag m fixed) coordinates,
-                   bins = answer index (replay, A1, L = 6) and landmarks seen (study, L = 8)
-    encoding       z at t_act = sum_j A_j R_p e_j + b per L (z only): each slot's share of z's variance and the overlap
-                   of the slots' top-8 subspaces
+    frames         generalization across time (z only): absolute (route slot j fixed) vs relative (lag m fixed)
+                   coordinates. Study: L = 8, bins = the landmark just passed (2 .. 8), only objects at lag >= 1 (lag
+                   0 is in the input; absolute j = 1 .. 7, relative m = 1 .. 3). Replay: A1 and A5, L = 6, bins = the
+                   answer index (1 .. 6), absolute j = 1 .. 6, relative m = -2 .. 2 in replay order (for the main
+                   network lag 0 is in the input: its replay frames say nothing)
+    encoding       z at t_act = sum_j A_j R_p e_j + b per L (z only), cross-validated by episode: each slot's share
+                   of z's held-out variance, the held-out R^2, and the overlap of the slots' top-8 subspaces (model
+                   fitted on all episodes; only meaningful for slots with a share clearly above 0)
 
 Writes $HPC_PFC_RUNS/lab/<stamp>_v3_an_slots/: run_meta.json, slots.log, results.json, matrices.npz.
 """
@@ -33,7 +38,7 @@ import torch
 
 from hpcpfc_lab.analysis import events
 from hpcpfc_lab.analysis.record import Record, load_network, record_path, untrained_z
-from hpcpfc_lab.analysis.slots import (content_cross_time, content_cv, episode_folds, slot_encoding,
+from hpcpfc_lab.analysis.slots import (content_cross_time, content_cv, episode_folds, slot_encoding_cv,
                                        subspace_overlap)
 from hpcpfc_lab.paths import new_run_dir, write_run_meta
 from hpcpfc_lab.tasks.route import RULES
@@ -179,16 +184,16 @@ def run_network(label: str, rec: Record, F: dict, fold: np.ndarray, Rp: np.ndarr
     st = np.flatnonzero((rec.st["phase"] == 0) & (hop == STUDY_HOP) & (rec.per_step("L") == FRAME_STUDY_L))
     st_eps = rec.st["ep"][st]
     cur = rec.st["n_seen"][st].astype(np.int64) - 1
-    bins_s = list(range(1, FRAME_STUDY_L + 1))
+    bins_s = list(range(2, FRAME_STUDY_L + 1))      # the landmark just passed; lag 0 (in the input) is left out
     for frame in ("absolute", "relative"):
-        coords = range(1, FRAME_STUDY_L + 1) if frame == "absolute" else range(0, 4)
+        coords = range(1, FRAME_STUDY_L) if frame == "absolute" else range(1, 4)
         acc = []
         for u in coords:
             bins = []
             for c in bins_s:
                 ok = cur == c
                 j = np.full(ok.sum(), u) if frame == "absolute" else cur[ok] - u
-                good = (j >= 1) & (j <= c) & (j <= FRAME_STUDY_L)
+                good = (j >= 1) & (j <= c - 1)
                 bins.append((st[ok][good], st_eps[ok][good], j[good], np.full(good.sum(), FRAME_STUDY_L)))
             acc.append(content_cross_time(F["z"], E, bins, fold))
         mats[f"frame_study_{frame}"] = np.stack(acc)
@@ -198,13 +203,13 @@ def run_network(label: str, rec: Record, F: dict, fold: np.ndarray, Rp: np.ndarr
         eps_L = np.flatnonzero(rec.ep["L"] == Lv)
         Z = F["z"][start_rows[eps_L]].astype(np.float64)
         U = np.einsum("ejn,dn->ejd", E[eps_L, 1:Lv + 1].astype(np.float64), Rp)
-        enc = slot_encoding(Z, U, alpha=1.0)
+        enc = slot_encoding_cv(Z, U, fold[eps_L])
         ov = subspace_overlap(enc["A"], ENC_K)
-        res["encoding"][f"L{Lv}"] = {"share": enc["share"].tolist(), "r2": enc["r2"],
+        res["encoding"][f"L{Lv}"] = {"share": enc["share"].tolist(), "r2": enc["r2"], "alpha": enc["alpha"],
                                      "random_overlap": ENC_K / Z.shape[1]}
         mats[f"encoding_overlap_L{Lv}"] = ov
     log("  encoding at t_act, slot shares of z's variance: " + "; ".join(
-        f"{k}: " + " ".join(f"{s:.3f}" for s in v["share"]) + f" (R2 {v['r2']:.2f})"
+        f"{k}: " + " ".join(f"{s:.3f}" for s in v["share"]) + f" (held-out R2 {v['r2']:.2f})"
         for k, v in res["encoding"].items()))
     return res, mats
 

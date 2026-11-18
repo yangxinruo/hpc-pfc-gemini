@@ -6,7 +6,7 @@ import pytest
 
 from hpcpfc_lab.analysis.decode import cross_time, cv_decode
 from hpcpfc_lab.analysis.slots import (content_cross_time, content_cv, episode_folds, identify, slot_encoding,
-                                       subspace_overlap)
+                                       slot_encoding_cv, subspace_overlap)
 
 N_S, L, N_EP = 32, 4, 300
 
@@ -98,3 +98,17 @@ def test_cv_decode_and_cross_time():
     assert np.nanmean(M[:5, :5]) > np.nanmean(M[:5, 5:]) + 0.2       # the flipped code does not transfer
     reg = cv_decode(F, y.astype(float), groups, "reg")
     assert reg["r2"] > 0.7
+
+
+def test_cross_validated_encoding_is_zero_without_content():
+    E, Z, rows, Rp = synthetic(n_z=64)
+    first = rows[:, 1] == 0
+    U = np.einsum("ejn,dn->ejd", E[rows[first, 0], 1:L + 1], Rp)
+    fold = episode_folds(int(first.sum()), 5)
+    enc = slot_encoding_cv(Z[first], U, fold)
+    assert enc["r2"] > 0.9 and np.allclose(enc["share"], 0.25, atol=0.05)
+    noise = np.random.default_rng(5).normal(size=Z[first].shape)
+    held_in = slot_encoding(noise, U, alpha=1.0)["share"]
+    held_out = slot_encoding_cv(noise, U, fold)
+    assert held_in.sum() > 0.05                       # the in-sample fit invents slots in pure noise (~ p / n) ...
+    assert np.abs(held_out["share"]).max() < 0.02 and held_out["r2"] < 0.02   # ... the held-out one does not

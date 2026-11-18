@@ -116,6 +116,31 @@ def slot_encoding(Z: np.ndarray, X_slots: np.ndarray, alpha: float = 1.0) -> dic
     return {"A": A, "share": np.array(share), "r2": 1 - float((resid ** 2).sum()) / total}
 
 
+def slot_encoding_cv(Z: np.ndarray, X_slots: np.ndarray, fold: np.ndarray) -> dict:
+    """The encoding model of slot_encoding, cross-validated: fitted (RidgeCV over ALPHAS) on the training folds,
+    scored on the held-out rows. share_j = sum <A_j u_j, z_c> / sum |z_c|^2 over held-out rows (the part of z's
+    held-out variance along slot j's predicted contribution; about 0 for a slot z does not encode, negative possible),
+    r2 the held-out R^2 of the full model. fold: (n,) fold of each row. A: the model fitted on all rows."""
+    n, J, d = X_slots.shape
+    X = X_slots.reshape(n, J * d)
+    num = np.zeros(J)
+    den = 0.0
+    sse = 0.0
+    for f in np.unique(fold):
+        tr, te = fold != f, fold == f
+        m = RidgeCV(alphas=ALPHAS).fit(X[tr], Z[tr])
+        A = m.coef_.reshape(Z.shape[1], J, d).transpose(1, 0, 2)
+        zc = Z[te] - Z[tr].mean(0)
+        xc = X_slots[te] - X_slots[tr].mean(0)
+        parts = np.einsum("njd,jzd->njz", xc, A)
+        num += np.einsum("njz,nz->j", parts, zc)
+        den += float((zc ** 2).sum())
+        sse += float(((Z[te] - m.predict(X[te])) ** 2).sum())
+    full = RidgeCV(alphas=ALPHAS).fit(X, Z)
+    return {"A": full.coef_.reshape(Z.shape[1], J, d).transpose(1, 0, 2), "share": num / den, "r2": 1 - sse / den,
+            "alpha": float(full.alpha_)}
+
+
 def subspace_overlap(A: np.ndarray, k: int) -> np.ndarray:
     """(J, J): mean squared cosine of the principal angles between the top-k left singular subspaces of A_j and A_j'
     (columns in z space). 1 on the diagonal; about k / n_z for random subspaces."""
