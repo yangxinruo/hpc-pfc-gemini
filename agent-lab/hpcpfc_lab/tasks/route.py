@@ -37,7 +37,9 @@ The query lasts n_show + oracle_steps(rule, L) + query_slack steps; an episode t
 
 The token PFC reads (for v3-M3; the scripted controllers take the same information from the batch):
     [phase one-hot (study, delay, query) | rule one-hot (A1, A2, A3, A5, B0, B2) | k / k_scale | d one-hot]
-The rule, k and d are given on every query step and are zero before.
+The rule, k and d are given on every query step and are zero before. Variant RouteParams.cue_steps (stage C's
+working-memory variant, tasks.route_cue; default None = every query step): they are given on the first cue_steps
+query steps only, the phase one-hot on every step as before.
 """
 
 from __future__ import annotations
@@ -51,6 +53,7 @@ from hpcpfc_lab.model.cortex import special_tokens
 from hpcpfc_lab.model.mec import JUMP, MOVES, STAY
 from hpcpfc_lab.model.step import StepInput
 from hpcpfc_lab.tasks.mixed import episode_embeddings
+from hpcpfc_lab.tasks.route_cue import N_KEEP, check_cue_steps, mask_cue
 from hpcpfc_lab.tasks.seq import _draw_items
 
 RULES = ("A1", "A2", "A3", "A5", "B0", "B2")
@@ -66,6 +69,7 @@ DIR_OFFSET = K_INDEX + 1
 TOKEN_DIM = DIR_OFFSET + len(DIRECTIONS)
 
 assert MOVES[STAY] == (0, 0)
+assert N_KEEP == len(PHASES)        # tasks.route_cue keeps the phase one-hot
 
 
 def n_answers(n_items: int) -> int:
@@ -97,6 +101,9 @@ class RouteParams:
     read_radius:    a landmark is read from at least this many cells away on every side (v3-M0: 2 towards -x / -y,
                     3 towards +x / +y); only used for the worst-case step count oracle_steps
     max_redraw:     attempts to draw a route with a "far" B2 question
+    cue_steps:      stage C's working-memory variant (tasks.route_cue): None (default) = the rule, k and d are in the
+                    token on every query step; n >= 1 = on the first n query steps only, zero after (the phase
+                    one-hot stays). Covers tasks.route_space's rules too (their token's rule bits)
     """
 
     site_gap: int = 8
@@ -113,6 +120,7 @@ class RouteParams:
     b2_far_frac: float = 0.5
     read_radius: int = 2
     max_redraw: int = 1000
+    cue_steps: int | None = None
 
     def __post_init__(self):
         for name, (lo, hi) in self.regions.items():
@@ -122,6 +130,7 @@ class RouteParams:
             raise ValueError("need 0 <= read_radius < site_gap")
         if not 0.0 <= self.b2_far_frac <= 1.0:
             raise ValueError("need 0 <= b2_far_frac <= 1")
+        check_cue_steps(self.cue_steps)
 
     @classmethod
     def from_dict(cls, d: dict) -> RouteParams:
@@ -480,6 +489,7 @@ def make_route_batch(rule: str, L: int, delay: int, B: int, rng: np.random.Gener
     token[t_query:, :, K_INDEX] = k / float(prm.k_scale)
     has_d = np.flatnonzero(d >= 0)
     token[t_query:, has_d, DIR_OFFSET + d[has_d]] = 1.0
+    mask_cue(token, t_query, prm.cue_steps)
 
     E_ep = None
     if items in prm.resample_sets:
