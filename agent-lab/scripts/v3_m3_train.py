@@ -20,6 +20,11 @@ learning rate multiplied by --anneal-lr-scale, then the same final evaluation on
 source run's with train.lr changed and a block "anneal" {from, from_step, from_stop, steps, end_step, lr_before};
 nothing else changes. history.json and evals.json hold the source run's steps followed by the new ones.
 Figures: scripts/v3_plot_m3.py.
+
+A config block "init" {runs: {seed: run name under $HPC_PFC_RUNS/lab}, checkpoint} (new runs only; stage C's
+configs/v3/wm_finetune.json): the run starts from the trained parameters of that run's checkpoints/<checkpoint>
+(exit 1's frozen P_r comes from the block "exit1" as usual), with a fresh optimizer, step 0 and the seed's own random
+streams. Without the block a new run starts from PyTorch's initialization, as before.
 """
 
 from __future__ import annotations
@@ -36,7 +41,7 @@ import torch
 
 from hpcpfc_lab.model.build import build_model
 from hpcpfc_lab.model.counts import model_counts
-from hpcpfc_lab.paths import git_state, new_run_dir, write_run_meta
+from hpcpfc_lab.paths import git_state, new_run_dir, runs_root, write_run_meta
 from hpcpfc_lab.report import jsonable
 from hpcpfc_lab.tasks.m2_train import load_params
 from hpcpfc_lab.tasks.route_train import (config_summary, final_eval, final_report, load_route_train_config,
@@ -111,6 +116,10 @@ def main():
     model = build_model(c.model, seed)
     exit1 = setup_exit1(model, c.exit1, seed, load=not args.resume)
     pfc = make_route_pfc(model, seed)
+    init_from = None
+    if raw.get("init") and not args.resume and start is None:
+        init_from = runs_root() / "lab" / raw["init"]["runs"][str(seed)] / "checkpoints" / raw["init"]["checkpoint"]
+        load_params(init_from, model, pfc)
     if args.resume:
         rec = {"time": dt.datetime.now().isoformat(timespec="seconds"), "command": [sys.executable, *sys.argv],
                "threads": args.threads, **{k: v for k, v in git_state().items() if k in ("commit", "branch", "dirty")}}
@@ -121,10 +130,13 @@ def main():
     else:
         write_run_meta(run_dir, raw, seed, extra={"config_path": args.config, "threads": args.threads,
                                                   "counts": model_counts(model, pfc), "exit1": exit1,
-                                                  "anneal_from": None if start is None else str(start)})
+                                                  "anneal_from": None if start is None else str(start),
+                                                  "init_from": None if init_from is None else str(init_from)})
     log(f"run directory: {run_dir}")
     log(f"seed {seed}; {config_summary(c)}")
     log(f"exit 1: {exit1}")
+    if init_from is not None:
+        log(f"start: the trained parameters of {init_from} (fresh optimizer, step 0)")
     if raw.get("anneal"):
         log(f"annealing phase: { {k: v for k, v in raw['anneal'].items() if not k.startswith('_')} }")
 
