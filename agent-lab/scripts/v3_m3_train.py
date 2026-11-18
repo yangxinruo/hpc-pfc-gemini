@@ -63,6 +63,8 @@ def main():
                     "rate (a new run; its config and seed are the source run's)")
     ap.add_argument("--anneal-steps", type=int, default=3000, help="steps of the annealing phase")
     ap.add_argument("--anneal-lr-scale", type=float, default=0.1, help="the learning rate is multiplied by this")
+    ap.add_argument("--hours", type=float, default=None, help="pause training at a step boundary after this long "
+                    "(cluster jobs; resume with --resume, which then also makes the final evaluation)")
     ap.add_argument("--threads", type=int, default=4, help="torch threads")
     ap.add_argument("--tag", default=None, help="default: v3_m3_train, with --anneal-from v3_m3_anneal")
     args = ap.parse_args()
@@ -149,7 +151,10 @@ def main():
             res = {"step": ck["step"], "stop": ck.get("stop")}
         else:
             res = train(model, pfc, c, seed, run_dir, resume=bool(args.resume), log=log, start=start,
-                        end_step=end_step)
+                        end_step=end_step, hours=args.hours)
+            if res.pop("paused"):
+                log(f"training: {time.time() - t0:.0f} s; paused, no final evaluation yet")
+                return
         log(f"training: {time.time() - t0:.0f} s; final evaluation ...")
         fe = final_eval(model, pfc, c, seed)
         verdict, lines = final_report(fe, c, raw, seed, res)

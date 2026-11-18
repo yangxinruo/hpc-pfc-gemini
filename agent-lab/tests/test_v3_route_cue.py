@@ -167,3 +167,31 @@ def test_space_ceiling_unchanged(model, rule):
     assert not b.token[b.t_query + 1:, :, N_KEEP:].any()
     _, sc = space_run_and_score(model, SpaceOraclePFC(model, SpaceOracle(b, model)), b, H)
     assert sc["episode_correct"].all()
+
+
+# ---- the first-deviation bookkeeping (tasks.route_cue_diag) ---------------------------------------------------------
+
+def test_first_deviations():
+    from hpcpfc_lab.model.mec import JUMP, STAY
+    from hpcpfc_lab.tasks.route_cue_diag import deviation_kind, first_deviations, survival
+
+    assert deviation_kind(JUMP, STAY) == "stopped_early" and deviation_kind(STAY, 0) == "went_on"
+    assert deviation_kind(0, 1) == "wrong_move" and deviation_kind(JUMP, JUMP) == "wrong_jump"
+    assert deviation_kind(0, JUMP) == "jump_for_move" and deviation_kind(JUMP, 2) == "move_for_jump"
+    T, B = 8, 4
+    lab_cmd = np.array([[STAY] * B, [JUMP] * B, [0] * B, [0] * B, [JUMP] * B, [STAY] * B, [STAY] * B, [STAY] * B])
+    lab_cue = np.full((T, B), 5)
+    used = lab_cmd == JUMP
+    act = np.ones((T, B), dtype=bool)
+    act[0] = False                                          # the step before t_act
+    cmd, cue = lab_cmd.copy(), lab_cue.copy()
+    cmd[3, 1] = 1                                           # episode 1: a wrong move after the first jump
+    cue[4, 2] = 7                                           # episode 2: the second jump with a wrong cue
+    cmd[6, 3] = 0                                           # episode 3: moves on after its stop (step 6) ...
+    dev = first_deviations(cmd, cue, lab_cmd, lab_cue, used, act, np.zeros(B, dtype=int))
+    assert dev["since_cue"].tolist() == [-1, 3, 4, 6]
+    assert list(dev["kind"]) == ["none", "wrong_move", "wrong_jump", "went_on"]
+    assert dev["progress"].tolist() == [2, 1, 1, 2]
+    until = np.array([-1, -1, -1, 5])                       # ... which does not count after its scored answer
+    assert first_deviations(cmd, cue, lab_cmd, lab_cue, used, act, np.zeros(B, dtype=int), until)["since_cue"][3] == -1
+    assert survival(np.array([-1, 0, 2, 2]), 3).tolist() == [0.75, 0.75, 0.25, 0.25]
