@@ -1,0 +1,135 @@
+"""Figures of the v3-M4 analyses (v3.x direction 1): scripts/v3_an_m4_b4.py (B4's early answers),
+scripts/v3_an_n.py (how n changes z) and scripts/v3_an_m4_region.py (the learned r in the test half). Only plotting:
+reads the runs' results and writes PNGs to <run>/figures/.
+
+Run from agent-lab/:
+    .venv/bin/python -m scripts.v3_an_plot_m4 --b4 <run dir of v3_an_m4_b4>
+    .venv/bin/python -m scripts.v3_an_plot_m4 --n <run dir of v3_an_n>
+    .venv/bin/python -m scripts.v3_an_plot_m4 --region <run dir of v3_an_m4_region>
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+from pathlib import Path
+
+import numpy as np
+
+from hpcpfc_lab.analysis.plotstyle import INK2, SERIES, setup
+
+NET_COLOR = {"x32": SERIES[0], "learned": SERIES[1]}
+FEAT_COLOR = {"z": SERIES[0], "x": SERIES[1], "untrained": SERIES[2]}
+FEAT_LABEL = {"z": "trained z", "x": "input x, same step", "untrained": "untrained z, same inputs"}
+
+
+def fig_b4(run: Path, plt):
+    res = json.loads((run / "results.json").read_text())
+    arr = dict(np.load(run / "arrays.npz"))
+    labels = list(res)
+    out = run / "figures"
+    out.mkdir(exist_ok=True)
+    fig = plt.figure(figsize=(15, 8.6), layout="constrained")
+    gs = fig.add_gridspec(2, 4)
+    ax = fig.add_subplot(gs[0, 0:2])
+    xs = np.arange(len(labels))
+    for k, f in enumerate(("z", "x", "untrained")):
+        v = [res[l]["visited"][f]["early_as2"] or 0 for l in labels]
+        ax.bar(xs + (k - 1) * 0.22, v, width=0.2, color=FEAT_COLOR[f], label=f"early episodes: {FEAT_LABEL[f]}")
+    ax.plot(xs - 0.22, [res[l]["visited"]["z"]["scripted_decision_as2"] for l in labels], "_", ms=12, mew=2,
+            color=INK2, label="scripted episodes, held out (trained z)")
+    for i, l in enumerate(labels):
+        ax.text(i, 1.02, f"early {res[l]['counts']['early']}\ncue = Y {res[l]['early_cue']['Y']:.2f}", ha="center",
+                fontsize=7, color=INK2)
+    ax.set_xticks(xs, labels, fontsize=8)
+    ax.set_ylim(0, 1.15)
+    ax.set_ylabel("decision step decoded as 'Y visited'")
+    ax.set_title("At the step it answers early, does PFC 'think' it went to Y?", fontsize=9)
+    ax.legend(fontsize=7, loc="upper left", bbox_to_anchor=(0.0, 0.88))
+
+    ax = fig.add_subplot(gs[0, 2])
+    lab = max(labels, key=lambda l: res[l]["counts"]["early"])
+    bins = np.linspace(-0.6, 1.6, 45)
+    for key, name, col in (("proj_scripted_1", "scripted, after X", SERIES[0]),
+                           ("proj_scripted_2", "scripted, after Y", SERIES[2]),
+                           ("proj_early", "early, decision step", SERIES[1])):
+        v = arr[f"{lab}__z__{key}"]
+        ax.hist(v, bins=bins, density=True, histtype="step", lw=1.6, color=col, label=f"{name} ({len(v)})")
+    ax.set_xlabel("position on the axis 'after X' (0) -> 'after Y' (1), trained z")
+    ax.set_ylabel("density")
+    ax.set_title(f"{lab}: where the early episodes' state sits", fontsize=9)
+    ax.legend(fontsize=7)
+
+    ax = fig.add_subplot(gs[0, 3])
+    names = [n for n in ("token", "x_rec", "r", "v_in", "v_out") if any(res[l]["input_blocks_auc"].get(n) for l in labels)]
+    for i, l in enumerate(labels):
+        v = [res[l]["input_blocks_auc"].get(n) or np.nan for n in names]
+        ax.plot(range(len(names)), v, "o-", color=NET_COLOR[l.split("_")[0]], ms=3, lw=1, alpha=0.8,
+                label=l.split("_")[0] if l.endswith("s0") else None)
+    ax.axhline(0.5, color=INK2, lw=0.6, ls="--")
+    ax.set_xticks(range(len(names)), names)
+    ax.set_ylim(0.3, 1.02)
+    ax.set_ylabel("AUC, early vs scripted (held out)")
+    ax.set_title("Which input at the decision step\npredicts an early answer", fontsize=9)
+    ax.legend(fontsize=7)
+
+    show = [l for l in ("x32_s0", "x32_s2", "learned_s2") if l in labels]
+    for k, l in enumerate(show):
+        ax = fig.add_subplot(gs[1, k])
+        M = arr[f"{l}__early_by_x_site"]
+        im = ax.imshow(M, origin="lower", cmap="Blues", vmin=0, vmax=1, aspect="auto")
+        ax.grid(False)
+        for r in range(M.shape[0]):
+            for c in range(M.shape[1]):
+                ax.text(c, r, f"{M[r, c]:.2f}", ha="center", va="center", fontsize=7,
+                        color="white" if M[r, c] > 0.5 else INK2)
+        ax.set_xticks(range(M.shape[1]))
+        ax.set_yticks(range(M.shape[0]))
+        ax.set_xlabel("X's site column in the region")
+        ax.set_ylabel("X's site row")
+        ax.set_title(f"{l}: share answering early, by X's site", fontsize=9)
+    ax = fig.add_subplot(gs[1, 3])
+    sw = [res[l]["r_swap"] for l in labels]
+    ax.bar(xs - 0.25, [s.get("early_jump_with_row3", np.nan) for s in sw], width=0.24, color=SERIES[0],
+           label="early episodes: r of row 3 -> 'jump'")
+    ax.bar(xs, [s["mid_stay_with_row7"] for s in sw], width=0.24, color=SERIES[1],
+           label="X in rows 2-5: r of row 7 -> 'stay'")
+    ax.bar(xs + 0.25, [s["mid_stay_with_row0"] for s in sw], width=0.24, color=SERIES[3],
+           label="X in rows 2-5: r of row 0 -> 'stay'")
+    ax.set_xticks(xs, [l.replace("learned", "lrn") for l in labels], fontsize=7, rotation=30)
+    ax.set_ylim(0, 1.05)
+    ax.set_ylabel("share of decisions that flip")
+    ax.set_title("Swap only r at the decision step\n(one step, open loop, no noise)", fontsize=9)
+    ax.legend(fontsize=6.5, loc="upper center", bbox_to_anchor=(0.5, -0.2))
+    fig.suptitle("B4 'answers after X without going to Y' (v3-M4, 1920 B4 episodes per network, training half)",
+                 x=0.01, ha="left", fontsize=10, color=INK2)
+    fig.savefig(out / "v3_an_m4_b4.png")
+    plt.close(fig)
+    print(f"figures in {out}")
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--b4", default=None)
+    ap.add_argument("--n", default=None)
+    ap.add_argument("--region", default=None)
+    args = ap.parse_args()
+    plt = setup()
+    if args.b4:
+        fig_b4(Path(args.b4).expanduser().resolve(), plt)
+    if args.n:
+        fig_n(Path(args.n).expanduser().resolve(), plt)
+    if args.region:
+        fig_region(Path(args.region).expanduser().resolve(), plt)
+
+
+def fig_n(run: Path, plt):        # filled in with scripts/v3_an_n.py
+    raise NotImplementedError
+
+
+def fig_region(run: Path, plt):   # filled in with scripts/v3_an_m4_region.py
+    raise NotImplementedError
+
+
+if __name__ == "__main__":
+    main()
