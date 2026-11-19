@@ -19,6 +19,10 @@ chain on the cluster: scripts/hoffman2/base_job.sh); the final evaluations also 
 --final-lengths L ...: run the final evaluations only on these route lengths (a pilot: the heaviest conditions, to
 measure time and memory; their episodes are then not the final evaluation's) and write final_eval_pilot*.json.
 --lr: override the variant's learning rate (the learning-rate pilot).
+--long-slots N: with --resume of a finished DNC run, only the evaluation on longer routes with N memory slots instead
+of the variant's n_slots_long (final_eval_long_slots<N>.json / final_report_long_slots<N>.txt; run_meta.json is not
+changed). The DNC trains with n_slots; on the same episodes, more slots in the evaluation change its answers, so the
+longer routes are evaluated with both.
 """
 
 from __future__ import annotations
@@ -34,7 +38,7 @@ from pathlib import Path
 import torch
 
 from hpcpfc_lab.baselines.train import (build_net, final_eval, final_report, load_baseline_config, load_ck, n_params,
-                                        summary, train_baseline)
+                                        net_kwargs, summary, train_baseline)
 from hpcpfc_lab.model.build import build_model
 from hpcpfc_lab.paths import git_state, new_run_dir, write_run_meta
 from hpcpfc_lab.report import jsonable
@@ -63,6 +67,8 @@ def main():
                     help="with --hours: leave a final evaluation to the next job when fewer hours than this are left")
     ap.add_argument("--threads", type=int, default=4, help="torch threads")
     ap.add_argument("--tag", default=None, help="default: v3_base_<variant>")
+    ap.add_argument("--long-slots", type=int, default=None,
+                    help="with --resume of a finished DNC run: only the longer-route evaluation with this many slots")
     args = ap.parse_args()
     torch.set_num_threads(args.threads)
     t_start = time.time()
@@ -89,6 +95,10 @@ def main():
         seed = int(raw["seeds"][0] if args.seed is None else args.seed)
         run_dir = new_run_dir(f"{args.tag or 'v3_base_' + variant}_s{seed}")
     c = load_baseline_config(raw, variant)
+    if args.long_slots is not None:
+        if not args.resume or c.arch != "dnc" or args.final_lengths is not None:
+            ap.error("--long-slots needs --resume of a DNC run (and no --final-lengths)")
+        c.variant["n_slots_long"] = int(args.long_slots)
 
     log_file = open(run_dir / "train.log", "a")
 
@@ -124,7 +134,13 @@ def main():
             log(f"paused after {time.time() - t_start:.0f} s at step {res['step']}")
             return
         pilot = args.final_lengths is not None
-        for long, name in ((False, "final_eval"), (True, "final_eval_long")):
+        evals = ((False, "final_eval"), (True, "final_eval_long"))
+        if args.long_slots is not None:
+            if not done_path.exists():
+                log(f"--long-slots: {done_path} missing (training not finished); nothing done")
+                return
+            evals = ((True, f"final_eval_long_slots{args.long_slots}"),)
+        for long, name in evals:
             out = run_dir / f"{name}{'_pilot' if pilot else ''}.json"
             if out.exists():
                 log(f"{out.name} exists; skipped")
@@ -143,7 +159,8 @@ def main():
             log(f"{name}: {'L ' + str(args.final_lengths) + ' only (pilot)' if pilot else 'all conditions'} ...")
             fe = final_eval(net, model, c, seed, long=long, conds=conds)
             lines = final_report(fe, c, seed, res, long=long)
-            out.write_text(json.dumps({"seed": seed, "variant": variant, **res, **fe}, default=jsonable))
+            out.write_text(json.dumps({"seed": seed, "variant": variant, **res, **net_kwargs(c, long), **fe},
+                                      default=jsonable))
             out.with_name(out.stem.replace("final_eval", "final_report") + ".txt").write_text("\n".join(lines) + "\n")
             log(f"{name}: {fe['seconds']:.0f} s")
             for line in lines:

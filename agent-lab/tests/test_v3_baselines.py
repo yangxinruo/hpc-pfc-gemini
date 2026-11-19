@@ -287,3 +287,38 @@ def test_final_evaluations_rows(model):
     assert {r["L"] for r in fe["rows"]} == {2, 3} and {r["L"] for r in fl["rows"]} == {2, 3, 4}
     assert {r["rule"] for r in fe["rows"]} == {"A1", "A2", "B0"}
     assert all("pos_right" in r for r in fe["rows"] if r["rule"] in REPLAY_RULES)
+
+
+def test_long_slots_evaluation(tmp_path, monkeypatch):
+    """scripts/v3_base_train.py --long-slots N on a finished DNC run: only final_eval_long_slots<N>.json, on the episodes
+    of final_eval_long.json; with N = n_slots_long it repeats final_eval_long.json exactly (the slots are the only
+    change)."""
+    import sys
+    from scripts import v3_base_train
+    monkeypatch.setenv("HPC_PFC_RUNS", str(tmp_path))
+    cfg = tmp_path / "base.json"
+    cfg.write_text(json.dumps(small_raw()))
+
+    def run(*a):
+        monkeypatch.setattr(sys, "argv", ["v3_base_train", "--threads", "1", *a])
+        v3_base_train.main()
+
+    run("--config", str(cfg), "--variant", "dnc_tiny", "--seed", "0", "--tag", "t")
+    (run_dir,) = (tmp_path / "lab").glob("*_t_s0")
+    long = json.loads((run_dir / "final_eval_long.json").read_text())
+    assert long["n_slots"] == 10
+    for n in (8, 10):
+        run("--resume", str(run_dir), "--long-slots", str(n))
+        fl = json.loads((run_dir / f"final_eval_long_slots{n}.json").read_text())
+        assert fl["n_slots"] == n
+        key = lambda r: (r["split"], r["rule"], r["L"], r["delay"])
+        assert sorted((key(r), r["n"]) for r in fl["rows"]) == sorted((key(r), r["n"]) for r in long["rows"])
+        if n == 10:
+            assert [r["correct"] for r in fl["rows"]] == [r["correct"] for r in long["rows"]]
+            assert [r["answers_right"] for r in fl["rows"]] == [r["answers_right"] for r in long["rows"]]
+    assert sorted(p.name for p in run_dir.glob("final_eval*.json")) == [
+        "final_eval.json", "final_eval_long.json", "final_eval_long_slots10.json", "final_eval_long_slots8.json"]
+    meta = json.loads((run_dir / "run_meta.json").read_text())
+    assert meta["config"]["variants"]["dnc_tiny"]["n_slots_long"] == 10
+    with pytest.raises(SystemExit):
+        run("--config", str(cfg), "--variant", "dnc_tiny", "--long-slots", "8")

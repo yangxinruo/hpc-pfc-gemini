@@ -19,7 +19,10 @@ Writes into --out:
                             A3 with k > 6), and the episode-by-episode comparison with the main network
 
 Series: the main network in ink, PFC alone in grey (dashed), the three baselines in the first three categorical slots
-(validated all-pairs on the figures' surface); every series also has its own marker.
+(validated all-pairs on the figures' surface); every series also has its own marker. The DNC twice on the longer
+routes when the runs have final_eval_long_slots16.json (v3_base_train.py --long-slots 16): with the 16 slots it trained
+with (solid) and with the 32 of final_eval_long.json (dotted; the CA1 analogy, but on the same episodes the extra slots
+alone change its answers). The learning curves show each run once.
 """
 
 from __future__ import annotations
@@ -44,8 +47,9 @@ from scripts.v3_plot_m3 import AQUA, BLUE, GRID, INK, INK2, MUTED, ORANGE, RULE_
 FAMILIES = {          # variant prefix -> (label, colour, marker, line style)
     "tf_abs": ("Transformer, sinusoidal positions", BLUE, "s", "-"),
     "tf_rope": ("Transformer, rotary positions", ORANGE, "^", "-"),
-    "dnc": ("DNC", AQUA, "D", "-"),
+    "dnc": ("DNC, 16 slots (as trained)", AQUA, "D", "-"),
 }
+DNC_32 = ("DNC, 32 slots on the longer routes", AQUA, "d", ":")
 MAIN_STYLE = ("main network (PFC GRU 128 + HPC)", INK, "o", "-")
 ALONE_STYLE = ("PFC alone", MUTED, "v", "--")
 SIZES = (("small", "about 130 thousand trainable parameters", 128), ("large", "about 1.1 million", 512))
@@ -57,7 +61,8 @@ def load(path, final_name: str = "final_eval.json") -> dict:
     read = lambda name: json.loads((d / name).read_text()) if (d / name).exists() else None
     meta = read("run_meta.json")
     return {"dir": d, "meta": meta, "seed": int(meta["seed"]), "evals": read("evals.json"),
-            "final": read(final_name), "final_long": read("final_eval_long.json")}
+            "final": read(final_name), "final_long": read("final_eval_long.json"),
+            "final_long16": read("final_eval_long_slots16.json")}
 
 
 def variant_of(run: dict) -> str:
@@ -87,15 +92,21 @@ def series_for(size: str, base: list, main_long: list, alone: list, width: int) 
         out.append((f"{ALONE_STYLE[0]} (GRU {width})", *ALONE_STYLE[1:], al, "final"))
     for fam, (label, col, mk, ls) in FAMILIES.items():
         runs = [r for r in base if family_size(variant_of(r)) == (fam, size)]
-        if runs:
+        if not runs:
+            continue
+        if fam != "dnc":
             out.append((label, col, mk, ls, runs, "final_long"))
+            continue
+        if all(r.get("final_long16") is not None for r in runs):
+            out.append((label, col, mk, ls, runs, "final_long16"))
+        out.append((*DNC_32, runs, "final_long"))
     return out
 
 
 def legend_handles(rows: list) -> list:
     """One entry per series in a fixed order (main network, PFC alone, the baselines in FAMILIES' order)."""
     present = {label.split(" (GRU")[0] for _, series in rows for label, *_ in series}
-    styles = [MAIN_STYLE, ALONE_STYLE] + list(FAMILIES.values())
+    styles = [MAIN_STYLE, ALONE_STYLE] + list(FAMILIES.values()) + [DNC_32]
     return [Line2D([], [], color=col, marker=mk, linestyle=ls, label=label)
             for label, col, mk, ls in styles if label in present]
 
@@ -158,7 +169,7 @@ def plot_curves(rows: list, out: Path):
     for i, (row_title, series) in enumerate(rows):
         ax = axes[0, i]
         for label, col, mk, ls, runs, which in series:
-            if label == MAIN_STYLE[0]:
+            if label == MAIN_STYLE[0] or (label == DNC_32[0] and any(s[0] == FAMILIES["dnc"][0] for s in series)):
                 continue
             for k, run in enumerate(runs):
                 tl = [int(L) for L in run["meta"]["config"]["train"]["lengths"]]
@@ -170,6 +181,11 @@ def plot_curves(rows: list, out: Path):
         ax.grid(axis="y", color=GRID, linewidth=0.6)
     axes[0, 0].set_ylabel("training split, trained L, rules but B0\nmean strict accuracy")
     handles = [h for h in legend_handles(rows) if h.get_label() != MAIN_STYLE[0]]
+    if any(s[0] == FAMILIES["dnc"][0] for _, series in rows for s in series):      # each run once
+        handles = [h for h in handles if h.get_label() != DNC_32[0]]
+        for h in handles:
+            if h.get_label() == FAMILIES["dnc"][0]:
+                h.set_label("DNC")
     fig.legend(handles=handles, loc="upper center", ncol=len(handles), bbox_to_anchor=(0.5, 0.0), frameon=False)
     fig.suptitle("Learning curves (periodic evaluations; one line per seed)", x=0.008, ha="left", fontsize=12,
                  fontweight="bold", y=1.04)
@@ -249,7 +265,7 @@ def report(rows: list, main_long: list, out: Path):
                          "network gets right and the baseline wrong / the other way round / n")
             by = {r["seed"]: r for r in main_long}
             for label, _, _, _, runs, which in series:
-                if which != "final_long":
+                if not which.startswith("final_long"):
                     continue
                 tot = defaultdict(lambda: [0, 0, 0])
                 try:
