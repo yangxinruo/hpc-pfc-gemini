@@ -167,8 +167,59 @@ def fig_n(run: Path, plt):
     print(f"figures in {out}")
 
 
-def fig_region(run: Path, plt):   # filled in with scripts/v3_an_m4_region.py
-    raise NotImplementedError
+def fig_region(run: Path, plt):
+    res = json.loads((run / "results.json").read_text())
+    labels = list(res)
+    feats = ("z", "x", "untrained")
+    out = run / "figures"
+    out.mkdir(exist_ok=True)
+    fig, axs = plt.subplots(1, 4, figsize=(17, 4.4), layout="constrained")
+    xs = np.arange(len(labels))
+    for ax, key, title, ylabel in ((axs[0], "off_pc", "Leaving the training half's subspace",
+                                    "variance outside the 95% PCs:\ntest half / held-out training half"),
+                                   (axs[1], "nn", "Distance to the nearest training-half state",
+                                    "median nearest-neighbour distance:\ntest half / held-out training half")):
+        for k, f in enumerate(feats):
+            v = [res[l][f][key]["all"]["ratio"] if key == "off_pc" else res[l][f][key]["ratio"] for l in labels]
+            ax.bar(xs + (k - 1) * 0.26, v, width=0.24, color=FEAT_COLOR[f], label=FEAT_LABEL[f])
+        ax.axhline(1.0, color=INK2, lw=0.8, ls="--")
+        ax.set_xticks(xs, labels, fontsize=7, rotation=30)
+        ax.set_ylabel(ylabel)
+        ax.set_title(title, fontsize=9)
+    axs[0].legend(fontsize=7, loc="upper left")
+    ax = axs[2]
+    for k, f in enumerate(("z", "x")):
+        held = [res[l][f]["position"]["held_x"] for l in labels]
+        test = [res[l][f]["position"]["test_x"] for l in labels]
+        ax.bar(xs + (k - 0.5) * 0.36, test, width=0.34, color=FEAT_COLOR[f], label=f"{FEAT_LABEL[f]}: test half")
+        ax.plot(xs + (k - 0.5) * 0.36, held, "_", ms=12, mew=2, color=INK2,
+                label="held-out training half" if k == 0 else None)
+    ax.axhline(0, color=INK2, lw=0.6)
+    ax.set_xticks(xs, labels, fontsize=7, rotation=30)
+    ax.set_ylabel("R² of the pointer's x (within its half)")
+    ax.set_title("Is a test-half place read as the same\ntraining-half place? (decoder fitted on the training half)",
+                 fontsize=9)
+    ax.legend(fontsize=7, loc="lower left")
+    ax = axs[3]
+    for l in labels:
+        tc = res[l]["z"]["time"]
+        v = [np.nan if a is None else a for a in tc["study"]] + [np.nan] + \
+            [np.nan if a is None else a for a in tc["query"][:8]]
+        ax.plot(range(len(v)), v, "-o", ms=3, color=NET_COLOR[l.split("_")[0]], lw=1.2,
+                label=l.split("_")[0] if l.endswith("s0") else None)
+    ax.axhline(1.0, color=INK2, lw=0.8, ls="--")
+    n_s = len(res[labels[0]]["z"]["time"]["study"])
+    ax.set_xticks(list(range(0, n_s, 2)) + [n_s + 1 + i for i in range(0, 8, 2)],
+                  [f"S{i}" for i in range(0, n_s, 2)] + [f"Q{2 * i}" for i in range(0, 8, 2)], fontsize=7)
+    ax.set_xlabel("study: landmarks seen (S)  |  query: steps from its start (Q)")
+    ax.set_ylabel("off-subspace ratio, trained z")
+    ax.set_title("When z drifts off (test / training half)", fontsize=9)
+    ax.legend(fontsize=7)
+    fig.suptitle("v3-M4 with the learned exit 1: the test half, against x32 (r the same in both halves); "
+                 "1740 episodes per network, every rule, both halves", x=0.01, ha="left", fontsize=10, color=INK2)
+    fig.savefig(out / "v3_an_m4_region.png")
+    plt.close(fig)
+    print(f"figures in {out}")
 
 
 if __name__ == "__main__":
