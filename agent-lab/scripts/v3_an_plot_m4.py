@@ -123,8 +123,48 @@ def main():
         fig_region(Path(args.region).expanduser().resolve(), plt)
 
 
-def fig_n(run: Path, plt):        # filled in with scripts/v3_an_n.py
-    raise NotImplementedError
+def fig_n(run: Path, plt):
+    res = json.loads((run / "results.json").read_text())
+    labels = list(res)
+    sits = ("arrived", "walk_last", "walk_blank", "walk_next", "stopped")
+    names = {"arrived": "right after a jump", "walk_last": "walking, still\nreads the last one",
+             "walk_blank": "walking,\nreads nothing", "walk_next": "walking, reads\nthe next one",
+             "stopped": "stopped"}
+    out = run / "figures"
+    out.mkdir(exist_ok=True)
+    fig, axs = plt.subplots(1, 3, figsize=(15, 4.4), layout="constrained")
+    xs = np.arange(len(sits))
+    ax = axs[0]
+    for i, l in enumerate(labels):
+        q = np.array([res[l][s]["n_q"] if s in res[l] else [np.nan] * 3 for s in sits])
+        col = SERIES[0] if l.startswith("main") else SERIES[1]
+        off = (i - len(labels) / 2) * 0.06
+        ax.vlines(xs + off, q[:, 0], q[:, 2], color=col, lw=1, alpha=0.7)
+        ax.plot(xs + off, q[:, 1], "o", color=col, ms=3, label=("v3-M3 main" if l == "main_s0" else
+                                                                 "v3-M4 x32" if l == "x32_s0" else None))
+    ax.set_xticks(xs, [names[s] for s in sits], fontsize=7)
+    ax.set_ylabel("n (median, 5-95%)")
+    ax.set_title("What n is in each situation of the query", fontsize=9)
+    ax.legend(fontsize=7)
+    for ax, key, title in ((axs[1], "set1", "set n = 1 (\"it is not what I cued\")"),
+                           (axs[2], "set0", "set n = 0 (\"it is what I cued\")")):
+        for i, l in enumerate(labels):
+            v = [res[l][s][key]["cmd_changed"] if s in res[l] else np.nan for s in sits]
+            col = SERIES[0] if l.startswith("main") else SERIES[1]
+            ax.plot(xs + (i - len(labels) / 2) * 0.06, v, "o", color=col, ms=4)
+        for k, s in enumerate(sits):
+            dz = np.mean([res[l][s][key]["dz_over_step"] for l in labels if s in res[l]])
+            ax.text(k, 1.02, f"|dz| {dz:.2f}", ha="center", fontsize=7, color=INK2)
+        ax.set_xticks(xs, [names[s] for s in sits], fontsize=7)
+        ax.set_ylim(0, 1.08)
+        ax.set_ylabel("share of steps whose command changes")
+        ax.set_title(f"One step, open loop: {title}", fontsize=9)
+    axs[1].text(0.15, 0.3, "every change is\nwalk / stay -> jump", fontsize=7, color=INK2)
+    fig.suptitle("How the mismatch n acts on PFC (|dz|: change of z relative to a normal step; route rules, "
+                 "from t_act on)", x=0.01, ha="left", fontsize=10, color=INK2)
+    fig.savefig(out / "v3_an_n.png")
+    plt.close(fig)
+    print(f"figures in {out}")
 
 
 def fig_region(run: Path, plt):   # filled in with scripts/v3_an_m4_region.py
