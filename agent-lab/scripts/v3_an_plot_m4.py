@@ -6,6 +6,7 @@ Run from agent-lab/:
     .venv/bin/python -m scripts.v3_an_plot_m4 --b4 <run dir of v3_an_m4_b4>
     .venv/bin/python -m scripts.v3_an_plot_m4 --n <run dir of v3_an_n>
     .venv/bin/python -m scripts.v3_an_plot_m4 --region <run dir of v3_an_m4_region>
+    .venv/bin/python -m scripts.v3_an_plot_m4 --edge <run dir of v3_an_m4_edge> --b4 <run dir of v3_an_m4_b4>
 """
 
 from __future__ import annotations
@@ -113,14 +114,81 @@ def main():
     ap.add_argument("--b4", default=None)
     ap.add_argument("--n", default=None)
     ap.add_argument("--region", default=None)
+    ap.add_argument("--edge", default=None, help="needs --b4 too (the early counts)")
     args = ap.parse_args()
     plt = setup()
-    if args.b4:
+    if args.edge:
+        fig_edge(Path(args.edge).expanduser().resolve(), Path(args.b4).expanduser().resolve(), plt)
+    elif args.b4:
         fig_b4(Path(args.b4).expanduser().resolve(), plt)
     if args.n:
         fig_n(Path(args.n).expanduser().resolve(), plt)
     if args.region:
         fig_region(Path(args.region).expanduser().resolve(), plt)
+
+
+def fig_edge(run: Path, b4_run: Path, plt):
+    res = json.loads((run / "results.json").read_text())
+    b4 = json.loads((b4_run / "results.json").read_text())
+    arr = dict(np.load(run / "arrays.npz"))
+    labels = list(res)
+    out = run / "figures"
+    out.mkdir(exist_ok=True)
+    fig = plt.figure(figsize=(16, 8.4), layout="constrained")
+    gs = fig.add_gridspec(2, 4)
+    for k, l in enumerate(("x32_s0", "learned_s0", "learned_s2")):
+        ax = fig.add_subplot(gs[0, k])
+        D = arr[f"{l}__r_rows"]
+        im = ax.imshow(D, origin="lower", cmap="Blues", vmin=0, vmax=D.max())
+        ax.grid(False)
+        ax.set_xticks(range(8))
+        ax.set_yticks(range(8))
+        ax.set_xlabel("site row")
+        ax.set_ylabel("site row")
+        ax.set_title(f"{l}: distance between the r of two site rows\n(rows 0-7: {D[0, 7]:.2f}; neighbours: "
+                     f"{np.mean([D[i, i + 1] for i in range(7)]):.2f})", fontsize=8)
+    ax = fig.add_subplot(gs[0, 3])
+    for l in labels:
+        ratio = res[l]["r_row0_row7"] / res[l]["r_adjacent"]
+        early = b4[l]["counts"]["early"] / b4[l]["n"]
+        ax.plot(ratio, early, "o", ms=7, color=NET_COLOR[l.split("_")[0]])
+        ax.annotate(l, (ratio, early), (5, 3), textcoords="offset points", fontsize=7, color=INK2)
+    ax.axvline(1.0, color=INK2, lw=0.6, ls="--")
+    ax.set_xlabel("r distance rows 0-7 / neighbouring rows\n(1: the code wraps, row 7 next to row 0)")
+    ax.set_ylabel("share of B4 episodes answered early")
+    ax.set_title("Wrapped r and early answers (6 networks)", fontsize=9)
+    rows = np.arange(8)
+    for k, (key, title, ylabel) in enumerate((("margin", "Stay - jump logit at the decision step\n(scripted episodes, no noise)", "logit margin (0 = threshold)"),
+                                              ("push_answer", "Training's pull on that decision: answer loss\n(dashed: imitation loss)", "d/d jump - d/d stay (> 0: toward stay)"),
+                                              ("scripted_acc", "Accuracy when PFC does go to Y\n(scripted episodes)", "accuracy"))):
+        ax = fig.add_subplot(gs[1, k])
+        for l in labels:
+            v = [r[key] if r[key] is not None else np.nan for r in res[l]["by_row"]]
+            ax.plot(rows, v, "-o", ms=3, lw=1.2, color=NET_COLOR[l.split("_")[0]], alpha=0.85,
+                    label=l.split("_")[0] if l.endswith("s0") else None)
+            if key == "push_answer":
+                vi = [r["push_imitation"] if r["push_imitation"] is not None else np.nan for r in res[l]["by_row"]]
+                ax.plot(rows, vi, "--", lw=1, color=NET_COLOR[l.split("_")[0]], alpha=0.6)
+        ax.axhline(0, color=INK2, lw=0.6)
+        ax.set_xticks(rows)
+        ax.set_xlabel("X's site row")
+        ax.set_ylabel(ylabel)
+        ax.set_title(title, fontsize=9)
+        if k == 0:
+            ax.legend(fontsize=7)
+    ax = fig.add_subplot(gs[1, 3])
+    for l in labels:
+        v = [r["early_share"] for r in res[l]["by_row"]]
+        ax.plot(rows, v, "-o", ms=3, lw=1.2, color=NET_COLOR[l.split("_")[0]], alpha=0.85)
+    ax.set_xticks(rows)
+    ax.set_xlabel("X's site row")
+    ax.set_ylabel("share answered early")
+    ax.set_title("Early answers by X's row", fontsize=9)
+    fig.suptitle("Why X on the top / bottom row makes B4 skip Y (v3-M4; 1920 B4 episodes per network; the training's "
+                 "gradients computed on the same episodes, no update)", x=0.01, ha="left", fontsize=10, color=INK2)
+    fig.savefig(out / "v3_an_m4_edge.png")
+    plt.close(fig)
+    print(f"figures in {out}")
 
 
 def fig_n(run: Path, plt):
