@@ -194,3 +194,9 @@ HPC_PFC_RUNS=$STAGE/outputs .venv/bin/python -m scripts.v3_m4_continue --from <�
   第四列可选：学习率（`--lr`，学习率 pilot 用）。
 - 一个 run 写两次最终评估：`final_eval.json`（L = 2 … 12，题目同主网络的 reeval 和 PFC alone）和 `final_eval_long.json`（L = 2 … 24，题目同主网络的加长评估和 PFC alone 加长组）。
   有 `final.pt` 的 run 续跑时只补还没有的评估。
+- 资源（2026-11-18 的正式 sweep 量出来的）：峰值内存 1.7 – 3.1 GB（`--mem=4G` 够），墙钟 0.9 – 19 小时（dnc_large 在慢节点上最长），
+  一个 24 小时作业都能跑完；`--chain 2` 只是保险。
+- DNC 训练时 16 个 slot，`final_eval_long.json` 按 config 用 32 个；同样的题目上，多出来的 slot 本身就会改变它的答案。
+  所以 DNC 在长路线上另外用 16 个 slot 评估一次：`base_dnc_slots_job.sh`（一个 array 任务一个已训练完的 DNC run，
+  `outputs/lab/<run>/` 里放这个 run 的 `run_meta.json` 和 `checkpoints/final.pt`，`sweep.txt` 每行一个 run 目录名），
+  调用 `v3_base_train --resume <run> --long-slots 16`，写 `final_eval_long_slots16.json`。每个 3 – 5 分钟，1.6 GB。

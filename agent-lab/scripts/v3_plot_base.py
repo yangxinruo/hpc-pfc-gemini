@@ -197,6 +197,7 @@ def plot_curves(rows: list, out: Path):
 def plot_positions(rows: list, out: Path, lengths=(4, 8, 16, 24), rule: str = "A1", split: str = "train"):
     fig, axes = plt.subplots(len(rows), len(lengths), figsize=(15, 3.2 * len(rows) + 0.5), sharey=True,
                              squeeze=False)
+    drawn = set()
     for i, (row_title, series) in enumerate(rows):
         for j, L in enumerate(lengths):
             ax = axes[i, j]
@@ -211,6 +212,7 @@ def plot_positions(rows: list, out: Path, lengths=(4, 8, 16, 24), rule: str = "A
                 if per:
                     ax.plot(range(L + 2), np.mean(per, axis=0), color=col, marker=mk, linestyle=ls, markersize=3.5,
                             linewidth=1.3)
+                    drawn.add(label.split(" (GRU")[0])
             ax.set_ylim(-0.03, 1.04)
             ax.grid(axis="y", color=GRID, linewidth=0.6)
             ax.set_xticks([0, L + 1], ["BEGIN", "END"])
@@ -218,10 +220,10 @@ def plot_positions(rows: list, out: Path, lengths=(4, 8, 16, 24), rule: str = "A
                 ax.set_title(f"{RULE_NAME[rule]}, L = {L}" + ("" if L <= TRAINED_MAX else " (not trained)"))
             if j == 0:
                 ax.set_ylabel(f"{row_title}\nfraction right at the position")
-    handles = legend_handles(rows)
+    handles = [h for h in legend_handles(rows) if h.get_label() in drawn]     # the main network: no per-position counts
     fig.legend(handles=handles, loc="upper center", ncol=len(handles), bbox_to_anchor=(0.5, 0.0), frameon=False)
-    fig.suptitle("Replay: which positions of the list are said right (training region)", x=0.008, ha="left",
-                 fontsize=12, fontweight="bold")
+    fig.suptitle("Replay: which positions of the list are said right (training region; the main network's evaluation "
+                 "has no per-position counts)", x=0.008, ha="left", fontsize=12, fontweight="bold")
     fig.tight_layout(rect=(0, 0, 1, 0.93))
     fig.savefig(out / "v3_base_positions.png", dpi=150, bbox_inches="tight")
     plt.close(fig)
