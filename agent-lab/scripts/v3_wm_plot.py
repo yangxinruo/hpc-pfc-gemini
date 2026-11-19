@@ -173,7 +173,8 @@ def plot_on_track(ser: dict, out: Path, horizon: int = 110):
         ax.set_xlabel("steps since the cue", color=INK2, fontsize=8)
         ax.set_ylim(-0.03, 1.03)
     axes[0].set_ylabel("episodes still on the track", color=INK2, fontsize=8)
-    fig.legend(loc="upper center", ncol=min(len(ser), 3), frameon=False, fontsize=8, bbox_to_anchor=(0.5, 1.02))
+    fig.legend(loc="upper center", ncol=2 if len(ser) == 4 else min(len(ser), 3), frameon=False, fontsize=8,
+               bbox_to_anchor=(0.5, 1.02))
     fig.tight_layout(rect=(0, 0, 1, 0.86))
     fig.savefig(out, dpi=160)
     plt.close(fig)
