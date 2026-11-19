@@ -424,6 +424,20 @@ def follows(batch: RouteBatch, traj: list[tuple]) -> dict[str, np.ndarray]:
     return out
 
 
+def same_script(cell, L: int, x_slot: int, k: int, others) -> tuple:
+    """The cells among others whose controller makes exactly the jumps of cell's on an episode (visit_slots with the
+    episode's X and k; X <= 0 where the episode has none, k = 0 outside the k column). On such an episode the other
+    cell's script also answers cell's question (score() reads the answer at the stop, or at every landmark reached
+    for a replay), so a held-out cell can be right there without using its own code: e.g. X+all with X the last
+    object jumps X -> END like X+1, X-1 with X the first object jumps X -> BEGIN like X-all, END-k with k = 1 is
+    END-1."""
+    own = visit_slots(cell, L, int(x_slot), int(k))
+    if own is None:
+        raise ValueError(f"{cell_of(cell).name} is not defined on this episode (L {L}, X {x_slot}, k {k})")
+    return tuple(cell_of(o).name for o in others
+                 if cell_of(o) != cell_of(cell) and visit_slots(o, L, int(x_slot), int(k)) == own)
+
+
 # ---- the scripted controller ----------------------------------------------------------------------------------------
 
 class GridOracle(RouteOracle):

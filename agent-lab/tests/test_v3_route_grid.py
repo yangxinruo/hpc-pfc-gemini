@@ -236,6 +236,24 @@ def test_visit_slots_by_hand():
     assert visit_slots("X+k", L, 4, 2) is None               # off the route
 
 
+def test_same_script_by_hand():
+    from hpcpfc_lab.tasks.route_grid import same_script, trained_cells
+    L = 4
+    main = trained_cells("main")
+    assert same_script("X+all", L, 4, 0, main) == ("X+1",)          # X the last object: X -> END
+    assert same_script("X+all", L, 2, 0, main) == ()
+    assert same_script("X-1", L, 1, 0, main) == ("X-all",)          # X the first object: X -> BEGIN
+    assert same_script("X-1", L, 3, 0, main) == ()
+    assert same_script("END-k", L, 0, 1, main) == ("END-1",)
+    assert same_script("END-k", L, 0, 3, main) == ()
+    assert same_script("END-k", L, 0, L, main) == ()                # k <= L: END-all walks on to BEGIN
+    assert same_script("X+k", L, 2, 1, CELL_NAMES) == ("X+1",)      # every cell but itself
+    assert same_script("X+k", L, 2, 1, ("X+k",)) == ()
+    assert same_script("BEGIN+all", L, 0, 0, CELL_NAMES) == ()
+    with pytest.raises(ValueError):
+        same_script("X+1", L, 0, 0, main)                            # no X on the episode
+
+
 @pytest.mark.parametrize("cell", CELL_NAMES)
 def test_controller_follows_its_own_cell(model, cell):
     """On track, the executed trajectory of a cell's controller is its own visit_slots, and the fields read off it

@@ -7,10 +7,14 @@
                     training runs (scripts/v3_grid_train.py), grouped by (split, token):
                     grid_maps.png       each condition's 4 x 3 grid of final accuracy (training half, training
                                         lengths, mean over seeds; held-out cells outlined)
+                    heldout_summary.png each held-out cell's final zero-shot accuracy per token mode: on all its
+                                        episodes, and on the episodes where no trained cell's script gives the
+                                        answer (tasks.route_grid.same_script), per seed
                     heldout_curves.png  each held-out cell's accuracy at the periodic evaluations (zero-shot
                                         during training), per token mode, with the cell trained ("full") as reference
                     breakdown.png       the wrong episodes of each held-out cell by whose script they executed
-                                        (the cells of its row and column, another cell, none)
+                                        (its own: jumps right, answer wrong; the cells of its row and column;
+                                        another cell; none)
                     lengths.png         held-out cells against L (training half and test half)
                     report.txt          the numbers behind them, per seed
 
@@ -34,7 +38,8 @@ from matplotlib.patches import FancyBboxPatch  # noqa: E402
 import numpy as np  # noqa: E402
 from matplotlib.colors import LinearSegmentedColormap  # noqa: E402
 
-from hpcpfc_lab.tasks.route_grid import CELL_NAMES, CELLS, DISTANCES, EXISTING, ROWS, SPLITS, neighbours  # noqa: E402
+from hpcpfc_lab.tasks.route_grid import (CELL_NAMES, CELLS, DISTANCES, EXISTING, ROWS, SPLITS, cell_of,  # noqa: E402
+                                         neighbours, same_script, trained_cells)
 
 INK, INK2, MUTED, GRID = "#0b0b0b", "#52514e", "#8a8984", "#e4e3df"
 SURFACE = "#fcfcfb"
@@ -235,15 +240,89 @@ def breakdown_of(rs: list, cell, split="train", lengths=TRAIN_L) -> dict:
     return {"n": n, "wrong": wrong, "follow": tot}
 
 
+def held_out_accs(r: dict, cell, half="train", lengths=TRAIN_L) -> dict:
+    """One run's final zero-shot accuracy of a held-out cell over its kept episodes: "all"; "new", over the episodes
+    where no trained cell of the run's split makes the same jumps (same_script); "shared", the fraction of the others."""
+    split = r["final"]["split"]
+    trained = trained_cells(split)
+    c = cell_of(cell)
+    ok_all, ok_new, n_shared = [], [], 0
+    for row in r["final"]["rows"]:
+        if row["rule"] != cell or row["split"] != half or row["L"] not in lengths:
+            continue
+        ok = np.asarray(row["ok"])
+        xs = np.asarray(row["x"]) if c.shown else np.zeros(len(ok), dtype=int)
+        ks = np.asarray(row["k"]) if c.dist == "k" else np.zeros(len(ok), dtype=int)
+        shared = np.array([bool(same_script(cell, row["L"], x, k, trained)) for x, k in zip(xs, ks)], dtype=bool)
+        ok_all.append(ok)
+        ok_new.append(ok[~shared])
+        n_shared += int(shared.sum())
+    ok_all, ok_new = np.concatenate(ok_all), np.concatenate(ok_new)
+    return {"all": float(ok_all.mean()), "new": float(ok_new.mean()) if len(ok_new) else float("nan"),
+            "shared": n_shared / len(ok_all)}
+
+
+def plot_summary(runs: dict, out: Path) -> Path:
+    items = [(s, t, c) for s, t in CONDITIONS if (s, t) in runs and s != "full" for c in SPLITS[s]]
+    items.sort(key=lambda it: (("main", "split2", "split3").index(it[0]), SPLITS[it[0]].index(it[2]),
+                               ("fields", "onehot", "random").index(it[1])))
+    if not items:
+        return None
+    fig, ax = plt.subplots(figsize=(10, 0.42 * len(items) + 1.9), facecolor=SURFACE)
+    ax.set_facecolor(SURFACE)
+    labels, prev = [], None
+    for i, (split, token, cell) in enumerate(items):
+        accs = [held_out_accs(r, cell) for r in runs[(split, token)]]
+        col = TOKEN_COLOR[token]
+        new = np.array([a["new"] for a in accs])
+        ax.scatter(new, np.full(len(new), i), s=18, color=col, alpha=0.55, lw=0, zorder=3)
+        ax.scatter([np.nanmean(new)], [i], s=70, color=col, zorder=4, edgecolor=SURFACE, lw=1.5,
+                   )
+        ax.scatter([np.mean([a["all"] for a in accs])], [i], s=70, facecolor="none", edgecolor=col, lw=1.4,
+                   marker="D", zorder=4)
+        sh = np.mean([a["shared"] for a in accs])
+        ax.text(1.03, i, f"{np.nanmean(new):.2f} / {np.mean([a['all'] for a in accs]):.2f}" +
+                (f"   ({sh:.0%} answered by a trained script)" if sh > 0 else ""),
+                va="center", fontsize=8, color=INK2)
+        if prev is not None and prev != (split, cell):
+            ax.axhline(i - 0.5, color=GRID, lw=0.8)
+        prev = (split, cell)
+        labels.append(f"{cell}  ({split}, {token})")
+    ax.set_yticks(range(len(items)), labels)
+    for t, lab in zip(ax.get_yticklabels(), items):
+        t.set_color(TOKEN_COLOR[lab[1]] if lab[1] != "fields" else INK)
+    ax.invert_yaxis()
+    ax.set_xlim(-0.02, 1.5)
+    ax.set_xticks([0, 0.25, 0.5, 0.75, 1.0])
+    ax.grid(axis="x", color=GRID, lw=0.6)
+    ax.set_xlabel("zero-shot accuracy (training half, L 2-8, final evaluation)", fontsize=9, color=INK2)
+    ax.tick_params(labelsize=8.5, colors=INK2, length=0)
+    for sp in ("top", "right", "left"):
+        ax.spines[sp].set_visible(False)
+    from matplotlib.lines import Line2D
+    ax.legend([Line2D([], [], ls="", marker="o", ms=8, color=INK2),
+               Line2D([], [], ls="", marker="D", ms=7, mfc="none", mec=INK2)],
+              ["episodes no trained cell's script answers (mean; small dots: seeds)", "all episodes (mean)"],
+              loc="upper left", bbox_to_anchor=(0.0, -0.09), ncol=2, fontsize=8, frameon=False)
+    ax.set_title("Held-out cells: zero-shot accuracy by token (blue fields, orange one-hot, green random code)",
+                 fontsize=11, color=INK, loc="left")
+    fig.tight_layout(rect=(0, 0.03, 1, 1))
+    path = out / "heldout_summary.png"
+    fig.savefig(path, dpi=150, facecolor=SURFACE)
+    plt.close(fig)
+    return path
+
+
 def plot_breakdown(runs: dict, out: Path) -> Path:
     items = [(s, t, c) for s, t in CONDITIONS if (s, t) in runs and s != "full" for c in SPLITS[s]]
     if not items:
         return None
-    fig, ax = plt.subplots(figsize=(11, 0.55 * len(items) + 2.4), facecolor=SURFACE)
+    fig, ax = plt.subplots(figsize=(11, 0.5 * len(items) + 1.6), facecolor=SURFACE)
     ax.set_facecolor(SURFACE)
-    kinds = ["row", "col", "other", "none"]
-    kind_color = {"row": "#2a78d6", "col": "#eb6834", "other": "#8a8984", "none": "#d6d5d0"}
-    kind_label = {"row": "follows a cell of its row (the distance field ignored)",
+    kinds = ["self", "row", "col", "other", "none"]
+    kind_color = {"self": "#1baf7a", "row": "#2a78d6", "col": "#eb6834", "other": "#8a8984", "none": "#d6d5d0"}
+    kind_label = {"self": "follows its own script (jumps right, answer wrong)",
+                  "row": "follows a cell of its row (the distance field ignored)",
                   "col": "follows a cell of its column (start or direction ignored)",
                   "other": "follows another cell", "none": "follows no cell's script"}
     labels = []
@@ -251,9 +330,10 @@ def plot_breakdown(runs: dict, out: Path) -> Path:
         b = breakdown_of(runs[(split, token)], cell)
         nb = neighbours(cell)
         f = b["follow"]
-        # each wrong episode once: the first matching kind in the order row, column, other, none
-        parts = {"row": sum(f.get(c, 0) for c in nb["row"]), "col": sum(f.get(c, 0) for c in nb["col"]),
-                 "other": sum(v for c, v in f.items() if c not in nb["row"] + nb["col"] + ("none",)),
+        # shares of the wrong episodes (an episode that follows several scripts counts for each, then rescaled)
+        parts = {"self": f.get(cell, 0), "row": sum(f.get(c, 0) for c in nb["row"]),
+                 "col": sum(f.get(c, 0) for c in nb["col"]),
+                 "other": sum(v for c, v in f.items() if c not in nb["row"] + nb["col"] + ("none", cell)),
                  "none": f.get("none", 0)}
         scale = sum(parts.values())
         x = 0.0
@@ -262,7 +342,8 @@ def plot_breakdown(runs: dict, out: Path) -> Path:
             ax.barh(i, w, left=x, color=kind_color[k], height=0.62, edgecolor=SURFACE, lw=1,
                     label=kind_label[k] if i == 0 else None)
             x += w
-        top = sorted(((v, c) for c, v in f.items() if c != "none"), reverse=True)[:2]
+        top = sorted(((v, c) for c, v in f.items() if c not in ("none", cell) and v >= 0.01 * max(b["wrong"], 1)),
+                     reverse=True)[:2]
         note = ", ".join(f"{c} {v / max(b['wrong'], 1):.0%}" for v, c in top)
         ax.text(x + 0.01, i, f"error {b['wrong'] / max(b['n'], 1):.2f}" + (f"; most often {note}" if note else ""),
                 va="center", fontsize=8, color=INK2)
@@ -276,10 +357,11 @@ def plot_breakdown(runs: dict, out: Path) -> Path:
     ax.tick_params(labelsize=8.5, colors=INK2, length=0)
     for sp in ("top", "right", "left"):
         ax.spines[sp].set_visible(False)
-    ax.legend(loc="upper left", bbox_to_anchor=(0.0, -0.22), ncol=2, fontsize=8, frameon=False)
+    fig.legend(*ax.get_legend_handles_labels(), loc="lower left", ncol=3, fontsize=8, frameon=False,
+               bbox_to_anchor=(0.01, 0.0))
     ax.set_title("Wrong episodes of the held-out cells, by whose script the executed jumps follow", fontsize=11,
                  color=INK, loc="left")
-    fig.tight_layout()
+    fig.tight_layout(rect=(0, 0.07, 1, 1))
     path = out / "breakdown.png"
     fig.savefig(path, dpi=150, facecolor=SURFACE)
     plt.close(fig)
@@ -326,6 +408,10 @@ def report_runs(runs: dict) -> list[str]:
             mark = "*" if cell in SPLITS[split] else " "
             lines.append(f"  {cell:>10s}{mark} " + "  ".join(f"{v:.3f}" for v in vals) + f"   mean {np.mean(vals):.3f}")
         for cell in SPLITS[split]:
+            accs = [held_out_accs(r, cell) for r in rs]
+            lines.append(f"  {cell} zero-shot: all episodes " + "  ".join(f"{a['all']:.3f}" for a in accs) +
+                         "; episodes no trained cell's script answers " + "  ".join(f"{a['new']:.3f}" for a in accs) +
+                         f" (the others {np.mean([a['shared'] for a in accs]):.0%})")
             b = breakdown_of(rs, cell)
             top = sorted(((v, c) for c, v in b["follow"].items()), reverse=True)
             lines.append(f"  {cell} wrong {b['wrong']} / {b['n']}; follow: " + ", ".join(f"{c} {v}" for v, c in top))
@@ -335,7 +421,8 @@ def report_runs(runs: dict) -> list[str]:
 def plot_runs(dirs, out: Path) -> list:
     runs = load_runs(dirs)
     out.mkdir(parents=True, exist_ok=True)
-    paths = [plot_maps(runs, out), plot_curves(runs, out), plot_breakdown(runs, out), plot_lengths(runs, out)]
+    paths = [plot_maps(runs, out), plot_summary(runs, out), plot_curves(runs, out), plot_breakdown(runs, out),
+             plot_lengths(runs, out)]
     (out / "report.txt").write_text("\n".join(report_runs(runs)) + "\n")
     return [p for p in paths if p is not None] + [out / "report.txt"]
 
