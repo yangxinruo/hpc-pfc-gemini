@@ -1,0 +1,36 @@
+{
+  "_doc": "v3.4-M0 of model spec v3.4 (section 10), check E: the checkpoints trained on the CA1 slot layer, put on the CA1 fields layer without training, on the same episodes and the same PFC noise (hpcpfc_lab/tasks/v34_carry.py, scripts/v34_m0_carry.py). An arm is a set of changes to the source run's own ModelConfig; 'slots' changes nothing and must give the run's own numbers again. Two steps (spec section 10): jump_decode 'stored' (the pointer lands exactly, so only the readouts differ from the slot layer), then 'centres' (v3.4's default: the landing point is also 0.067 cells off). The three field_readout values are compared; 'divisive-plain' is s / (s + c) without the scaling to 1 on a landmark (an extra row). Not a pass / fail check: it decides whether v3.4 needs its own training.",
+  "base": "slots",
+  "arms": [
+    {"name": "slots", "model": {}, "note": "the run's own model (v3.3, 16 CA1 cells): the baseline on the same episodes"},
+    {"name": "fields stored", "model": {"memory": "fields", "jump_decode": "stored"}, "note": "step 1: only the readouts change"},
+    {"name": "fields", "model": {"memory": "fields"}, "note": "step 2, v3.4's defaults: jump_decode centres, the landing 0.067 cells off"},
+    {"name": "fields stored divisive", "model": {"memory": "fields", "jump_decode": "stored", "field_readout": "divisive"}},
+    {"name": "fields divisive", "model": {"memory": "fields", "field_readout": "divisive"}},
+    {"name": "fields stored raw", "model": {"memory": "fields", "jump_decode": "stored", "field_readout": "raw"}},
+    {"name": "fields raw", "model": {"memory": "fields", "field_readout": "raw"}},
+    {"name": "fields stored divisive-plain", "model": {"memory": "fields", "jump_decode": "stored", "field_readout": "divisive", "field_div_norm": false}}
+  ],
+  "groups": {
+    "m3": {
+      "_doc": "v3-M3: the six route tasks, 3 seeds (docs/PLAN.md, checkpoint list). Evaluated as scripts/v3_m3_reeval.py --resample-sets train test (the numbers PLAN reports: the test objects drawn afresh per episode); 'stored_eval' are those re-evaluations, which the 'slots' arm must reproduce episode by episode.",
+      "kind": "route",
+      "resample_sets": ["train", "test"],
+      "runs": ["lab/20261115-121130_v3_m3_anneal_s0", "lab/20261115-124524_v3_m3_anneal_s1", "lab/20261115-131915_v3_m3_anneal_s2"],
+      "stored_eval": ["lab/20261115-162402_v3_m3_reeval_s0", "lab/20261115-162705_v3_m3_reeval_s1", "lab/20261115-163002_v3_m3_reeval_s2"]
+    },
+    "m4": {
+      "_doc": "v3-M4: all nine tasks with the fitted exit 1 'x32', 3 seeds. Evaluated as the runs' own final evaluation, which the 'slots' arm must reproduce.",
+      "kind": "space",
+      "runs": ["lab/20261116-022141_v3_m4_x32_all_s0", "lab/20261116-073949_v3_m4_x32_all_s1", "lab/20261116-134747_v3_m4_x32_all_s2"],
+      "stored_eval": ["lab/20261116-022141_v3_m4_x32_all_s0", "lab/20261116-073949_v3_m4_x32_all_s1", "lab/20261116-134747_v3_m4_x32_all_s2"]
+    }
+  },
+  "expect": [
+    "written 2026-11-22 before the first run of this check; the spec gives no number for it (its risk 1: the checkpoints may not carry over)",
+    "'slots': the stored final evaluation again, every row with the same per-episode outcomes",
+    "what checks C and F say PFC will meet: on a landmark and up to 2 cells away it reads the same numbers as before (to 3 decimals); at 3 cells, where the controller's rule 'jump once an item is read' switches, blank differs by 0.06 on average and 'blank < 0.5' on about a quarter of the states; with 'centres' every jump lands 0.067 cells off, the same offset everywhere, and r differs by a few percent",
+    "the agent's guess, not from the spec: 'fields stored' stays within a few points of the slot accuracy on every rule (a trained PFC that jumps one step earlier or later still lands on the landmark; replay rules may lose a little because one extra or missing step changes the report sequence); 'fields' (centres) equals 'fields stored' or is slightly below it on the six route tasks, and may lose more on B1, B3, B4, whose answers are read from r; 'divisive' and 'raw' are clearly worse than 'logistic' (blank is no longer a sharp signal at the edge of a field), 'divisive-plain' the worst (x_rec has 2/3 of its amplitude on a landmark)",
+    "how to read it (spec section 10): both steps carry over -> the other lines' results can be used on v3.4 as they are; only 'stored' carries over -> the problem is the landing offset; neither -> v3.4 needs its own training of M3 and M4"
+  ]
+}

@@ -11,7 +11,7 @@ tau_t is the task token of step t (StepInput.token); x_perc, x_rec, r, n come fr
 z_0 = 0. Illegal answer classes are masked by the task (it knows the rule), not here. No write gate yet
 (writes by PFC are a candidate, spec 6). With tie_item_heads False the item heads are plain linear maps.
 
-With the CA1 slot layer (ModelConfig.memory = "slots", v3.x) the GRU input is
+With a layer of CA1 cells (ModelConfig.memory = "slots", v3.x, or "fields", v3.4) the GRU input is
 [tau_t, R_p x_perc, R_r x_rec, r, n, a_0, v_in, v_out]: n is of order 1 already and is not scaled by n_scale; a_0 (the
 blank signal) is there with blank_to_pfc, the two headings (4 numbers) with heading = "landmark" (model spec v3.3
 section 9). PFCOut.w_logits is the write gate of spec v3.1 section 5, step 2b (a candidate): only stub controllers
@@ -126,7 +126,7 @@ class GRUPFC(nn.Module):
         tok = inp.token
         if tok is None:
             tok = st.g.new_zeros(B, self.token_dim)
-        if self.cfg.memory == "slots":
+        if self.cfg.has_ca1_layer:
             parts = [tok, self.R_p(st.x_perc), self.R_r(st.x_rec), st.r, st.n.unsqueeze(-1)]
             if self.cfg.blank_to_pfc:
                 parts.append(st.blank.unsqueeze(-1))
