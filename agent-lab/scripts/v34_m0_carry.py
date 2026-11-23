@@ -8,7 +8,8 @@ Run from agent-lab/:
 
 --groups / --arms / --runs pick a subset of the config's groups, arms and of each group's runs (by position); the
 base arm ("slots") is always run. --into <run dir> adds to an earlier run of this script (arms already there are not
-run again), so the main arms can be run first and the controls later.
+run again; the base arm's stored outcomes are used for the comparison), so the main arms can be run first and the
+controls later.
 
 Writes $HPC_PFC_RUNS/lab/<stamp>_v34_m0_carry/ with run_meta.json, log.txt, results.json (per group, run and arm:
 the summary against the base arm and the evaluation's rows), outcomes.npz (every episode's outcome per group, run and
@@ -146,10 +147,14 @@ def main():
             src = runs_root() / rel
             per_run = results.setdefault(gname, {}).setdefault(rel, {})
             base_rows = None
+            key = f"{gname}|{rel}|{base}"
+            if base in per_run and key in saved:   # --into: the base arm's outcomes of the earlier run, row by row
+                ok, i, base_rows = saved[key], 0, []
+                for r in per_run[base]["rows"]:
+                    base_rows.append({**r, "ok": ok[i:i + r["n"]].tolist()})
+                    i += r["n"]
             for a in [base] + [x for x in arms if x != base]:
-                if a in per_run and a != base:
-                    continue
-                if a == base and a in per_run and all(x in per_run for x in arms):
+                if a in per_run and (a != base or base_rows is not None):
                     continue
                 got = vc.evaluate_checkpoint(src, spec["kind"], arm_changes[a], spec.get("resample_sets"), args.final_n)
                 if a == base:

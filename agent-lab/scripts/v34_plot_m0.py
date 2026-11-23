@@ -2,7 +2,7 @@
 
 Run from agent-lab/:
     .venv/bin/python -m scripts.v34_plot_m0 --tasks <run of v34_m0_check --part tasks> \
-        --model <run of v34_m0_check --part model> --carry <run of v34_m0_carry> [--out <directory>]
+        --model <run of v34_m0_check --part model> --carry <runs of v34_m0_carry ...> [--out <directory>]
 
 Writes <first run given>/figures/ (or --out):
     v34_m0_readouts.png   check C: what PFC reads on the fields layer against the slot layer, by the pointer's distance
@@ -11,7 +11,9 @@ Writes <first run given>/figures/ (or --out):
     v34_m0_jumps.png      checks F and I: where a jump lands relative to its landmark; landmarks closer than 8 cells:
                           what is read on a landmark, whether its jump still lands on it
     v34_m0_carry.png      check E: the trained checkpoints on the fields layer without training, on the same episodes:
-                          accuracy per arm and checkpoint, and per rule for the two steps against the slot layer
+                          accuracy per checkpoint and per rule for the two steps against the slot layer, one row per
+                          group of checkpoints (the groups of all the runs given)
+    v34_m0_carry_readouts.png   check E: the same with each field_readout, for the groups that have those arms
 The numbers are in each run's report.txt.
 """
 
@@ -34,6 +36,8 @@ ARM_COLOR = {"v3.3": MUTED, "v3.4 stored": BLUE, "v3.4": ORANGE}
 ARM_LABEL = {"v3.3": "slot layer (v3.3)", "v3.4 stored": "fields, exact jumps (\"stored\")",
              "v3.4": "fields, default (\"centres\")"}
 CARRY_COLOR = {"slots": MUTED, "stored": BLUE, "centres": ORANGE}
+GROUP_NAME = {"m3": "v3-M3 checkpoints (six route tasks)", "m4": "v3-M4 checkpoints (nine tasks)",
+              "stage_c": "stage-C checkpoints (cue shown for 1 step)", "compose": "composition-grid checkpoints"}
 
 
 def _style(ax, title: str, xlabel: str = "", ylabel: str = ""):
@@ -81,16 +85,19 @@ def plot_readouts(run: Path, out: Path):
         ax.plot(x, col(a, "blank_fields"), color=ARM_COLOR[a], marker="o", markersize=6, linewidth=2,
                 label=ARM_LABEL[a], linestyle="-" if a == "v3.4 stored" else "--")
     ax.axhline(0.5, color=AXIS, linewidth=1, linestyle=":")
-    ax.text(len(labels) - 1, 0.52, "READ rule: blank above 0.5", fontsize=8, color=MUTED, ha="right")
+    ax.text(0, 0.52, "READ rule: blank above 0.5", fontsize=8, color=MUTED, ha="left")
     _style(ax, "Blank signal PFC reads (mean)", "cells from the nearest landmark", "blank")
     _legend(ax, loc="upper left")
     ax = axes[1]
     w = 0.36
     for k, a in enumerate(arms):
         off = (k - (len(arms) - 1) / 2) * (w + 0.03)
-        ax.bar(x + off, col(a, "d_blank_mean"), width=w, color=ARM_COLOR[a], label=f"{ARM_LABEL[a]}: mean")
+        ax.bar(x + off, col(a, "d_blank_mean"), width=w, color=ARM_COLOR[a])
         ax.scatter(x + off, col(a, "d_blank_max", np.max), color=ARM_COLOR[a], marker="_", s=260, linewidths=2,
-                   label=f"{ARM_LABEL[a]}: largest", zorder=3)
+                   zorder=3)
+    # colours as in the first panel; this legend only says what a bar and a tick are
+    ax.bar([np.nan], [np.nan], color=MUTED, label="bar: mean over the states")
+    ax.scatter([np.nan], [np.nan], color=MUTED, marker="_", s=260, linewidths=2, label="tick: largest")
     _style(ax, "Difference from the slot layer, same commands", "cells from the nearest landmark", "|blank difference|")
     _legend(ax, loc="upper left")
     ax = axes[2]
@@ -170,65 +177,134 @@ def _kind(arm: str) -> str:
     return "slots" if arm == "slots" else ("stored" if "stored" in arm else "centres")
 
 
-def plot_carry(run: Path, out: Path):
-    results = json.loads((run / "results.json").read_text())
-    groups = [g for g in results if results[g]]
+MAIN_ARMS = ("slots", "fields stored", "fields")
+MAIN_LABEL = {"slots": "slot layer (the checkpoints' own)", "fields stored": "fields, exact jumps (\"stored\")",
+              "fields": "fields, default (\"centres\")"}
+# Check E's readout arms: (label on the axis, colour in the per-rule panel or None if not drawn there).
+READOUT_ARMS = {"slots": ("slot layer (the checkpoints' own)", MUTED),
+                "fields stored": ("logistic, \"stored\"", BLUE),
+                "fields": ("logistic, \"centres\" (v3.4 default)", None),
+                "fields stored divisive": ("divisive, \"stored\"", AQUA),
+                "fields divisive": ("divisive, \"centres\"", None),
+                "fields stored raw": ("raw, \"stored\"", VIOLET),
+                "fields raw": ("raw, \"centres\"", None),
+                "fields stored divisive-plain": ("divisive without (1 + c), \"stored\"", None)}
+
+
+def _load_carry(runs: list[Path]) -> dict:
+    """The groups of one or more runs of scripts/v34_m0_carry.py: {group: {checkpoint: {arm: result}}}."""
+    merged = {}
+    for run in runs:
+        for g, v in json.loads((run / "results.json").read_text()).items():
+            if v:
+                merged.setdefault(g, {}).update(v)
+    return merged
+
+
+def _common_arms(group: dict) -> list[str]:
+    runs = list(group)
+    return [a for a in group[runs[0]] if all(a in group[r] for r in runs)]
+
+
+def _overall_panel(ax, group: dict, arms: list[str], labels: list[str], colors: list[str], name: str, floor: float):
+    runs = list(group)
+    y = np.arange(len(arms))[::-1]
+    for yi, a, c in zip(y, arms, colors):
+        accs = [group[r][a]["summary"]["all"]["acc"] for r in runs]
+        ax.scatter(accs, [yi] * len(accs), s=42, facecolors=SURFACE, edgecolors=c, linewidths=1.6, zorder=3)
+        ax.scatter([np.mean(accs)], [yi], s=90, color=c, marker="|", linewidths=3, zorder=4)
+        ax.text(1.02, yi, f"{np.mean(accs):.3f}", va="center", fontsize=8, color=INK2,
+                transform=ax.get_yaxis_transform())
+    ax.set_yticks(y, labels)
+    lo = min(group[r][a]["summary"]["all"]["acc"] for r in runs for a in arms)
+    ax.set_xlim(min(floor, lo - 0.01), 1.0)
+    ax.set_ylim(-0.6, len(arms) - 0.4)
+    n_ep = group[runs[0]][arms[0]]["summary"]["all"]["n"]
+    _style(ax, f"{name}: all {n_ep:,} episodes per checkpoint\n(circles: checkpoints, bar: mean)",
+           "strict episode accuracy")
+    ax.grid(axis="x", color=GRID, linewidth=0.8)
+    ax.grid(axis="y", visible=False)
+
+
+def _rule_panel(ax, group: dict, arms: list[str], labels: list[str], colors: list[str], title: str, floor: float):
+    runs = list(group)
+    rules = [r["rule"] for r in group[runs[0]][arms[0]]["summary"]["rule"]]
+    x = np.arange(len(rules))
+    width = 0.66 / max(len(arms), 3)
+    lo = 1.0
+    for k, (a, lab, c) in enumerate(zip(arms, labels, colors)):
+        off = (k - (len(arms) - 1) / 2) * width
+        per = np.array([[next(v["acc"] for v in group[r][a]["summary"]["rule"] if v["rule"] == rule)
+                         for rule in rules] for r in runs])
+        lo = min(lo, float(per.min()))
+        for row in per:
+            ax.scatter(x + off, row, s=30, facecolors=SURFACE, edgecolors=c, linewidths=1.4, zorder=3)
+        ax.scatter(x + off, per.mean(axis=0), s=110, color=c, marker="_", linewidths=3, zorder=4, label=lab)
+    ax.set_xticks(x, rules)
+    if len(rules) > 9:
+        plt.setp(ax.get_xticklabels(), rotation=30, ha="right", rotation_mode="anchor")
+    ax.set_ylim(min(floor, lo - 0.02), 1.005 if floor > 0.5 else 1.03)
+    _style(ax, title, "", "strict episode accuracy")
+
+
+def plot_carry(runs: list[Path], out: Path):
+    """Check E, the two steps with the default readout, for every group of checkpoints in `runs`."""
+    results = _load_carry(runs)
+    groups = [g for g in GROUP_NAME if g in results] + [g for g in results if g not in GROUP_NAME]
+    fig, axes = plt.subplots(len(groups), 2, figsize=(13.5, 3.5 * len(groups)), squeeze=False,
+                             gridspec_kw={"width_ratios": [1.0, 1.35]})
+    for gi, g in enumerate(groups):
+        arms = [a for a in MAIN_ARMS if a in _common_arms(results[g])]
+        colors = [CARRY_COLOR[_kind(a)] for a in arms]
+        name = GROUP_NAME.get(g, g)
+        _overall_panel(axes[gi, 0], results[g], arms, arms, colors, name, 0.92)
+        _rule_panel(axes[gi, 1], results[g], arms, [MAIN_LABEL[a] for a in arms], colors,
+                    f"{name}: per rule\n(circles: checkpoints, bar: mean)", 0.9)
+        if gi == 0:
+            _legend(axes[gi, 1], loc="lower left")
+    fig.suptitle("v3.4-M0 check E: checkpoints trained on the slot layer, run on the fields layer without training "
+                 "(same episodes, same PFC noise)", fontsize=11, color=INK, x=0.01, ha="left")
+    fig.tight_layout(rect=(0, 0, 1, 0.975))
+    _save(fig, out / "v34_m0_carry.png")
+
+
+def plot_carry_readouts(runs: list[Path], out: Path):
+    """Check E, the three field_readout values (and the divisive form without its (1 + c)), for the groups that have
+    those arms."""
+    results = _load_carry(runs)
+    groups = [g for g in results if any(a not in MAIN_ARMS for a in _common_arms(results[g]))]
+    if not groups:
+        return
+    groups = [g for g in GROUP_NAME if g in groups] + [g for g in groups if g not in GROUP_NAME]
     fig, axes = plt.subplots(len(groups), 2, figsize=(13.5, 4.3 * len(groups)), squeeze=False,
                              gridspec_kw={"width_ratios": [1.0, 1.25]})
     for gi, g in enumerate(groups):
-        runs = list(results[g])
-        arms = [a for a in results[g][runs[0]] if all(a in results[g][r] for r in runs)]
-        ax = axes[gi, 0]
-        y = np.arange(len(arms))[::-1]
-        for yi, a in zip(y, arms):
-            accs = [results[g][r][a]["summary"]["all"]["acc"] for r in runs]
-            c = CARRY_COLOR[_kind(a)]
-            ax.scatter(accs, [yi] * len(accs), s=42, facecolors=SURFACE, edgecolors=c, linewidths=1.6, zorder=3)
-            ax.scatter([np.mean(accs)], [yi], s=90, color=c, marker="|", linewidths=3, zorder=4)
-            ax.text(1.002, yi, f"{np.mean(accs):.3f}", va="center", fontsize=8, color=INK2,
-                    transform=ax.get_yaxis_transform())
-        ax.set_yticks(y, arms)
-        lo = min(results[g][r][a]["summary"]["all"]["acc"] for r in runs for a in arms)
-        ax.set_xlim(min(0.9, lo - 0.02), 1.0)
-        n_ep = results[g][runs[0]][arms[0]]["summary"]["all"]["n"]
-        _style(ax, f"{g}: all episodes ({n_ep:,} per checkpoint; circles: checkpoints, bar: mean)",
-               "strict episode accuracy")
-        ax.grid(axis="x", color=GRID, linewidth=0.8)
-        ax.grid(axis="y", visible=False)
-        ax = axes[gi, 1]
-        main = [a for a in ("slots", "fields stored", "fields") if a in arms]
-        rules = [r["rule"] for r in results[g][runs[0]][main[0]]["summary"]["rule"]]
-        x = np.arange(len(rules))
-        for k, a in enumerate(main):
-            off = (k - (len(main) - 1) / 2) * 0.22
-            per = np.array([[next(v["acc"] for v in results[g][r][a]["summary"]["rule"] if v["rule"] == rule)
-                             for rule in rules] for r in runs])
-            c = CARRY_COLOR[_kind(a)]
-            for row in per:
-                ax.scatter(x + off, row, s=30, facecolors=SURFACE, edgecolors=c, linewidths=1.4, zorder=3)
-            ax.scatter(x + off, per.mean(axis=0), s=110, color=c, marker="_", linewidths=3, zorder=4,
-                       label={"slots": "slot layer (the checkpoints' own)", "fields stored": "fields, exact jumps "
-                              "(\"stored\")", "fields": "fields, default (\"centres\")"}[a])
-        ax.set_xticks(x, rules)
-        lo = min(next(v["acc"] for v in results[g][r][a]["summary"]["rule"] if v["rule"] == rule)
-                 for r in runs for a in main for rule in rules)
-        ax.set_ylim(min(0.9, lo - 0.02), 1.005)
-        _style(ax, f"{g}: per rule, logistic readout (circles: checkpoints, bar: mean)", "", "strict episode accuracy")
-        _legend(ax, loc="lower left")
-    fig.suptitle("v3.4-M0 check E: checkpoints trained on the slot layer, run on the fields layer without training "
-                 "(same episodes, same PFC noise)", fontsize=11, color=INK, x=0.01, ha="left")
-    fig.tight_layout(rect=(0, 0, 1, 0.96))
-    _save(fig, out / "v34_m0_carry.png")
+        arms = [a for a in _common_arms(results[g]) if a in READOUT_ARMS]
+        name = GROUP_NAME.get(g, g)
+        _overall_panel(axes[gi, 0], results[g], arms, [READOUT_ARMS[a][0] for a in arms],
+                       [CARRY_COLOR[_kind(a)] for a in arms], name, 0.2)
+        drawn = [a for a in arms if READOUT_ARMS[a][1] is not None]
+        _rule_panel(axes[gi, 1], results[g], drawn, [READOUT_ARMS[a][0] for a in drawn],
+                    [READOUT_ARMS[a][1] for a in drawn],
+                    f"{name}: per rule, exact jumps\n(circles: checkpoints, bar: mean)", 0.0)
+    handles, labels = axes[0, 1].get_legend_handles_labels()
+    fig.legend(handles, labels, fontsize=8, frameon=False, labelcolor=INK2, ncols=len(handles), loc="upper right",
+               bbox_to_anchor=(0.995, 0.955))
+    fig.suptitle("v3.4-M0 check E: the same checkpoints with each way of reading the fields layer (field_readout), "
+                 "without training", fontsize=11, color=INK, x=0.01, ha="left")
+    fig.tight_layout(rect=(0, 0, 1, 0.94))
+    _save(fig, out / "v34_m0_carry_readouts.png")
 
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--tasks", default=None)
     ap.add_argument("--model", default=None)
-    ap.add_argument("--carry", default=None)
+    ap.add_argument("--carry", nargs="+", default=None, help="one or more runs of scripts/v34_m0_carry.py")
     ap.add_argument("--out", default=None)
     args = ap.parse_args()
-    given = [Path(p).expanduser().resolve() for p in (args.tasks, args.model, args.carry) if p]
+    carry = [Path(p).expanduser().resolve() for p in (args.carry or [])]
+    given = [Path(p).expanduser().resolve() for p in (args.tasks, args.model) if p] + carry
     if not given:
         ap.error("give at least one of --tasks, --model, --carry")
     out = Path(args.out).expanduser().resolve() if args.out else given[0] / "figures"
@@ -237,8 +313,9 @@ def main():
         plot_readouts(Path(args.tasks).expanduser().resolve(), out)
     if args.model:
         plot_jumps(Path(args.model).expanduser().resolve(), out)
-    if args.carry:
-        plot_carry(Path(args.carry).expanduser().resolve(), out)
+    if carry:
+        plot_carry(carry, out)
+        plot_carry_readouts(carry, out)
 
 
 if __name__ == "__main__":
