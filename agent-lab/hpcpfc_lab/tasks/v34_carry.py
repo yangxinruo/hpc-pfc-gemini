@@ -11,7 +11,10 @@ from its forked generator, so every arm sees the same episodes and the same nois
 Kinds of source runs:
     route   scripts/v3_m3_train.py (six route tasks; tasks.route_train); "resample_sets" as scripts/v3_m3_reeval.py
     space   scripts/v3_m4_train.py (nine tasks; tasks.route_space_train)
-Other kinds (the stage-C and composition runs) need the task code of their own branches; see the handoff.
+    grid    scripts/v3_grid_train.py (the composition grid; tasks.route_grid_train, on lab/v3-compose only)
+The stage-C runs are of kind "route" with RouteParams.cue_steps, which lab/v3-stage-c adds. Those two groups are
+therefore evaluated from a checkout of their own branch with this milestone's commits on top (handoff
+2026-11-22_v34-m0-ca1-fields.md).
 """
 
 from __future__ import annotations
@@ -26,7 +29,7 @@ import numpy as np
 from hpcpfc_lab.model.build import build_model
 from hpcpfc_lab.tasks.m2_train import load_params
 
-KINDS = ("route", "space")
+KINDS = ("route", "space", "grid")
 ROW_KEY = ("split", "L", "rule", "delay_index")
 
 
@@ -70,6 +73,21 @@ def evaluate_checkpoint(run_dir: Path, kind: str, changes: dict, resample_sets=N
         ck = load_params(run_dir / "checkpoints" / checkpoint, model, pfc)
         fe = st.final_eval(model, pfc, c, seed)
         verdict, _ = st.final_report(fe, c, raw, seed, {"step": int(ck["step"]), "stop": ck.get("stop")})
+    elif kind == "grid":
+        try:
+            from hpcpfc_lab.tasks import route_grid_train as gt
+        except ImportError as err:
+            raise RuntimeError("kind 'grid' needs tasks.route_grid_train, which is on lab/v3-compose") from err
+        from hpcpfc_lab.tasks.route_train import setup_exit1
+
+        c = gt.load_grid_train_config(raw)
+        model = build_model(c.model, seed)
+        pfc = gt.make_grid_pfc(model, c.grid, seed)
+        setup_exit1(model, c.exit1, seed)
+        ck = load_params(run_dir / "checkpoints" / checkpoint, model, pfc)
+        fe = gt.final_eval(model, pfc, c, seed)
+        verdict, _ = gt.final_report(fe, c, raw, seed, {"step": int(ck["step"]), "stop": ck.get("stop"),
+                                                        "anneal_from": ck.get("anneal_from")})
     else:
         raise ValueError(f"unknown kind {kind!r}; expected one of {KINDS}")
     return {"rows": fe["rows"], "seconds": fe["seconds"], "step": int(ck["step"]), "seed": seed, "learned": verdict,
@@ -114,9 +132,13 @@ def _by(rows: list[dict], base: list[dict] | None, keys: tuple) -> list[dict]:
 
 
 def summarize(rows: list[dict], base: list[dict] | None = None) -> dict:
-    """Accuracy over everything, per rule, per (rule, L), per split and per (split, rule), against the base rows."""
-    return {"all": _by(rows, base, ())[0], "rule": _by(rows, base, ("rule",)), "rule_L": _by(rows, base, ("rule", "L")),
-            "split": _by(rows, base, ("split",)), "split_rule": _by(rows, base, ("split", "rule"))}
+    """Accuracy over everything, per rule, per (rule, L), per split and per (split, rule), against the base rows; for
+    the grid (rows with "held_out") also per trained / held-out cell."""
+    out = {"all": _by(rows, base, ())[0], "rule": _by(rows, base, ("rule",)), "rule_L": _by(rows, base, ("rule", "L")),
+           "split": _by(rows, base, ("split",)), "split_rule": _by(rows, base, ("split", "rule"))}
+    if rows and "held_out" in rows[0]:
+        out["held_out"] = _by(rows, base, ("held_out",))
+    return out
 
 
 def outcomes(rows: list[dict]) -> np.ndarray:
@@ -127,4 +149,4 @@ def outcomes(rows: list[dict]) -> np.ndarray:
 def light(rows: list[dict]) -> list[dict]:
     """The rows without their per-episode lists."""
     drop = ("ok", "lenient_ok", "k", "far", "has_item")
-    return [{k: v for k, v in r.items() if k not in drop and not isinstance(v, list)} for r in rows]
+    return [{k: v for k, v in r.items() if k not in drop and not isinstance(v, (list, dict))} for r in rows]

@@ -2,28 +2,130 @@
   "_doc": "v3.4-M0 of model spec v3.4 (section 10), check E: the checkpoints trained on the CA1 slot layer, put on the CA1 fields layer without training, on the same episodes and the same PFC noise (hpcpfc_lab/tasks/v34_carry.py, scripts/v34_m0_carry.py). An arm is a set of changes to the source run's own ModelConfig; 'slots' changes nothing and must give the run's own numbers again. Two steps (spec section 10): jump_decode 'stored' (the pointer lands exactly, so only the readouts differ from the slot layer), then 'centres' (v3.4's default: the landing point is also 0.067 cells off). The three field_readout values are compared; 'divisive-plain' is s / (s + c) without the scaling to 1 on a landmark (an extra row). Not a pass / fail check: it decides whether v3.4 needs its own training.",
   "base": "slots",
   "arms": [
-    {"name": "slots", "model": {}, "note": "the run's own model (v3.3, 16 CA1 cells): the baseline on the same episodes"},
-    {"name": "fields stored", "model": {"memory": "fields", "jump_decode": "stored"}, "note": "step 1: only the readouts change"},
-    {"name": "fields", "model": {"memory": "fields"}, "note": "step 2, v3.4's defaults: jump_decode centres, the landing 0.067 cells off"},
-    {"name": "fields stored divisive", "model": {"memory": "fields", "jump_decode": "stored", "field_readout": "divisive"}},
-    {"name": "fields divisive", "model": {"memory": "fields", "field_readout": "divisive"}},
-    {"name": "fields stored raw", "model": {"memory": "fields", "jump_decode": "stored", "field_readout": "raw"}},
-    {"name": "fields raw", "model": {"memory": "fields", "field_readout": "raw"}},
-    {"name": "fields stored divisive-plain", "model": {"memory": "fields", "jump_decode": "stored", "field_readout": "divisive", "field_div_norm": false}}
+    {
+      "name": "slots",
+      "model": {},
+      "note": "the run's own model (v3.3, 16 CA1 cells): the baseline on the same episodes"
+    },
+    {
+      "name": "fields stored",
+      "model": {
+        "memory": "fields",
+        "jump_decode": "stored"
+      },
+      "note": "step 1: only the readouts change"
+    },
+    {
+      "name": "fields",
+      "model": {
+        "memory": "fields"
+      },
+      "note": "step 2, v3.4's defaults: jump_decode centres, the landing 0.067 cells off"
+    },
+    {
+      "name": "fields stored divisive",
+      "model": {
+        "memory": "fields",
+        "jump_decode": "stored",
+        "field_readout": "divisive"
+      }
+    },
+    {
+      "name": "fields divisive",
+      "model": {
+        "memory": "fields",
+        "field_readout": "divisive"
+      }
+    },
+    {
+      "name": "fields stored raw",
+      "model": {
+        "memory": "fields",
+        "jump_decode": "stored",
+        "field_readout": "raw"
+      }
+    },
+    {
+      "name": "fields raw",
+      "model": {
+        "memory": "fields",
+        "field_readout": "raw"
+      }
+    },
+    {
+      "name": "fields stored divisive-plain",
+      "model": {
+        "memory": "fields",
+        "jump_decode": "stored",
+        "field_readout": "divisive",
+        "field_div_norm": false
+      }
+    }
   ],
   "groups": {
     "m3": {
       "_doc": "v3-M3: the six route tasks, 3 seeds (docs/PLAN.md, checkpoint list). Evaluated as scripts/v3_m3_reeval.py --resample-sets train test (the numbers PLAN reports: the test objects drawn afresh per episode); 'stored_eval' are those re-evaluations, which the 'slots' arm must reproduce episode by episode.",
       "kind": "route",
-      "resample_sets": ["train", "test"],
-      "runs": ["lab/20261115-121130_v3_m3_anneal_s0", "lab/20261115-124524_v3_m3_anneal_s1", "lab/20261115-131915_v3_m3_anneal_s2"],
-      "stored_eval": ["lab/20261115-162402_v3_m3_reeval_s0", "lab/20261115-162705_v3_m3_reeval_s1", "lab/20261115-163002_v3_m3_reeval_s2"]
+      "resample_sets": [
+        "train",
+        "test"
+      ],
+      "runs": [
+        "lab/20261115-121130_v3_m3_anneal_s0",
+        "lab/20261115-124524_v3_m3_anneal_s1",
+        "lab/20261115-131915_v3_m3_anneal_s2"
+      ],
+      "stored_eval": [
+        "lab/20261115-162402_v3_m3_reeval_s0",
+        "lab/20261115-162705_v3_m3_reeval_s1",
+        "lab/20261115-163002_v3_m3_reeval_s2"
+      ]
     },
     "m4": {
       "_doc": "v3-M4: all nine tasks with the fitted exit 1 'x32', 3 seeds. Evaluated as the runs' own final evaluation, which the 'slots' arm must reproduce.",
       "kind": "space",
-      "runs": ["lab/20261116-022141_v3_m4_x32_all_s0", "lab/20261116-073949_v3_m4_x32_all_s1", "lab/20261116-134747_v3_m4_x32_all_s2"],
-      "stored_eval": ["lab/20261116-022141_v3_m4_x32_all_s0", "lab/20261116-073949_v3_m4_x32_all_s1", "lab/20261116-134747_v3_m4_x32_all_s2"]
+      "runs": [
+        "lab/20261116-022141_v3_m4_x32_all_s0",
+        "lab/20261116-073949_v3_m4_x32_all_s1",
+        "lab/20261116-134747_v3_m4_x32_all_s2"
+      ],
+      "stored_eval": [
+        "lab/20261116-022141_v3_m4_x32_all_s0",
+        "lab/20261116-073949_v3_m4_x32_all_s1",
+        "lab/20261116-134747_v3_m4_x32_all_s2"
+      ]
+    },
+    "stage_c": {
+      "_doc": "stage C (the cue shown for 1 step, lab/v3-stage-c): the runs trained from scratch, 3 seeds; evaluated as their re-evaluations ('stored_eval': scripts/v3_m3_reeval.py --resample-sets train test). Needs RouteParams.cue_steps: run this group from a checkout of lab/v3-stage-c with this milestone's commits on top. The fine-tuned runs' checkpoints are not on this machine.",
+      "kind": "route",
+      "resample_sets": [
+        "train",
+        "test"
+      ],
+      "runs": [
+        "lab/20261118-183053_v3_wm_anneal_s0",
+        "lab/20261118-231037_v3_wm_anneal_s1",
+        "lab/20261119-032429_v3_wm_anneal_s2"
+      ],
+      "stored_eval": [
+        "lab/20261118-190448_v3_wm_reeval_s0",
+        "lab/20261118-234426_v3_wm_reeval_s1",
+        "lab/20261119-035806_v3_wm_reeval_s2"
+      ]
+    },
+    "compose": {
+      "_doc": "the composition grid (lab/v3-compose): the main split with the rule token split into fields ('main_fields'), 3 seeds; evaluated as the runs' own final evaluation. Needs tasks.route_grid_train: run this group from a checkout of lab/v3-compose with this milestone's commits on top. (The token 'fields' here is the grid's, not the CA1 fields layer.)",
+      "kind": "grid",
+      "runs": [
+        "lab/20261118-161952_v3_grid_main_fields_s0",
+        "lab/20261118-161952_v3_grid_main_fields_s1",
+        "lab/20261118-161953_v3_grid_main_fields_s2"
+      ],
+      "stored_eval": [
+        "lab/20261118-161952_v3_grid_main_fields_s0",
+        "lab/20261118-161952_v3_grid_main_fields_s1",
+        "lab/20261118-161953_v3_grid_main_fields_s2"
+      ]
     }
   },
   "expect": [

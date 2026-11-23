@@ -31,6 +31,13 @@ from hpcpfc_lab.report import jsonable, table
 from hpcpfc_lab.tasks import v34_carry as vc
 
 
+def _below(learned: dict) -> str:
+    """Cells below the run's own "learned" line, as "failed/all" ("-" if the verdict has no such list)."""
+    if not isinstance(learned, dict) or "failed" not in learned:
+        return "-"
+    return f"{len(learned['failed'])}/{learned.get('n_cells', '?')}"
+
+
 def report(results: dict, arms: list[str], base: str) -> str:
     out = []
     for gname, group in results.items():
@@ -50,8 +57,7 @@ def report(results: dict, arms: list[str], base: str) -> str:
             else:
                 row += ["  ".join(str(group[r][a]["summary"]["all"]["lost"]) for r in runs),
                         "  ".join(str(group[r][a]["summary"]["all"]["gained"]) for r in runs)]
-            row.append("  ".join(f"{len(group[r][a]['learned']['failed'])}/{group[r][a]['learned']['n_cells']}"
-                                 for r in runs))
+            row.append("  ".join(_below(group[r][a]["learned"]) for r in runs))
             body.append(row)
         out += [table(["arm"] + [f"acc s{s}" for s in seeds] + ["mean", f"episodes lost vs {base}", "gained",
                                                                    "cells below the 'learned' line"], body), ""]
@@ -73,6 +79,16 @@ def report(results: dict, arms: list[str], base: str) -> str:
                 row.append(f"{np.mean(accs):.3f}")
             body.append(row)
         out += ["  accuracy per split, mean over the checkpoints", table(["split"] + have, body), ""]
+        if "held_out" in group[runs[0]][have[0]]["summary"]:
+            body = []
+            for flag, label in ((False, "trained cells"), (True, "held-out cells")):
+                row = [label]
+                for a in have:
+                    accs = [next(x["acc"] for x in group[r][a]["summary"]["held_out"] if x["held_out"] == flag)
+                            for r in runs]
+                    row.append(f"{np.mean(accs):.3f}")
+                body.append(row)
+            out += ["  the grid's trained and held-out cells, mean over the checkpoints", table([""] + have, body), ""]
     return "\n".join(out)
 
 
@@ -152,7 +168,7 @@ def main():
                 if same is not None:
                     extra += f"; rows with the stored evaluation's outcomes: {same[0]} of {same[1]}"
                 log(f"  {gname} {Path(rel).name} [{a}]: acc {s['acc']:.4f}; cells below the 'learned' line "
-                    f"{len(got['learned']['failed'])} of {got['learned']['n_cells']}{extra} ({got['seconds']:.0f} s)")
+                    f"{_below(got['learned'])}{extra} ({got['seconds']:.0f} s)")
                 (run_dir / "results.json").write_text(json.dumps(results, default=jsonable))
                 np.savez_compressed(run_dir / "outcomes.npz", **saved)
     text = report(results, list(arm_changes), base)
