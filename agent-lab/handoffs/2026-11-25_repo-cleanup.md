@@ -23,9 +23,20 @@
 **B：push**
 - push 了 main、11 个末端 branch 和 30 个 `archive/*` tag。
 
+**补充（同一天，用户："那5个v3的方向也合并一下"）：5 个 v3 方向合进 main**
+- 在临时 worktree `.claude/worktrees/merge-v3-dirs`（branch `lab/merge-v3-dirs`，从 main 切出，有自己的 `.venv`）里逐个 `git merge --no-ff`，每合一个跑一次默认测试：
+  - `lab/v3-m4-y128`：922 passed。第一次跑时 collection error，原因是 `ModuleNotFoundError: sklearn`：这个 branch 在 `pyproject.toml` 和 `requirements.lock` 里加了 scikit-learn（分析用的 ridge 解码器），而 venv 是按合并前的 lock 装的；按合并后的 lock 重装后通过。
+  - `lab/v3-stage-c`：957 passed。
+  - `lab/v3-baselines`：984 passed。
+  - `lab/v3-compose`：1083 passed。唯一的冲突在 `scripts/hoffman2/README.md`：baselines 和 compose 各在文件末尾加了一节。解决方式是两节都保留，baselines 在前；核对过前 202 行和 baselines 版本完全一样，后面那节和 compose 新加的完全一样。`tasks/route.py` 是 git 自动合并的。
+  - `lab/v3.4-m0`：1109 passed（`tasks/route_oracle.py` 自动合并）。
+  - 最后在合并结果上跑 `pytest -m slow`：17 passed。
+- 注意：根目录的 `requirements.txt`（Hoffman2 用，注释写着要和 `requirements.lock` 保持一致）里没有 scikit-learn。这是 y128 branch 原本就有的遗漏，这次没改；如果要在集群上跑分析代码，需要补上。
+- 主目录的 `agent-lab/.venv` 要按新的 `requirements.lock` 再装一次（新增 scikit-learn、joblib、threadpoolctl）。
+
 ## 结果
 
-- 剩下的 branch：`main`、`lab/v3-base`（已合进 main）、5 个 v3 方向、6 个 V1.2 实验末端（`claude/model-v1-2-a1-a5-analysis-614556`、`claude/v11-m3-{aux-disp-cad5cb, teacher-gpu-26cb09, b1-phases-831955, lr-4e7b19, teacher-26cb09}`），以及 4 个保留对话自己的 branch。
+- 剩下的 branch（5 个 v3 方向合并、删掉已合并的 branch 之后）：`main`、`lab/v3.4-m0`（已合进 main，但保留的 v3.4-M0 对话的 worktree 还在用它）、6 个 V1.2 实验末端（`claude/model-v1-2-a1-a5-analysis-614556`、`claude/v11-m3-{aux-disp-cad5cb, teacher-gpu-26cb09, b1-phases-831955, lr-4e7b19, teacher-26cb09}`），以及 4 个保留对话自己的 branch。
 - 测试（合并结果，用 worktree 自己新建的 `.venv`，按 `requirements.lock` 安装）：`pytest` 901 passed、17 deselected（2 分 02 秒）；`pytest -m slow` 17 passed（5 分 33 秒）。唯一的 warning 是 `torch.jit.script` 已被弃用的提示。
 
 ## 解释
@@ -38,6 +49,7 @@
 
 ## 建议的下一步
 
-- 用户 review 完 5 个 v3 方向后，逐个合进 main，每合一个跑一次测试。
+- 5 个 v3 方向已经合进 main，但用户说还没完全 review 完；review 时发现的问题在 main 上改，或者开新 branch 改。
+- 在根目录 `requirements.txt` 里补上 scikit-learn（需要在集群上跑分析代码时）。
 - 任务结束就归档对话；用户可以考虑打开 app 的自动归档（Settings → Claude Code）。
 - `docs/PLAN.md` 里如果还写着 "`lab/v3-base` 未合并"，等用户同意后再改。
