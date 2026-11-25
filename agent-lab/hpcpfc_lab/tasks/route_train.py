@@ -598,7 +598,7 @@ def _nanmean(values) -> float:
 
 
 def train(model, pfc, c: RouteTrainConfig, seed: int, run_dir: Path, resume: bool = False, log=print,
-          start: Path | None = None, end_step: int | None = None) -> dict:
+          start: Path | None = None, end_step: int | None = None, hours: float | None = None) -> dict:
     """Train until the stop rule says so (tasks.curriculum.done). Writes run_dir/checkpoints/latest.pt every
     run.checkpoint_every steps, a kept step<N>.pt every run.keep_every steps, final.pt at the end, and history.json /
     evals.json next to the checkpoints. resume: continue from latest.pt. Returns {"step", "stop", "curriculum"}.
@@ -608,7 +608,10 @@ def train(model, pfc, c: RouteTrainConfig, seed: int, run_dir: Path, resume: boo
               streams, step count, stop-rule state, history and evaluations; only the learning rate becomes tp.lr.
               With the source run's own lr the continuation is that run's (as a resume). Ignored on resume.
     end_step: stop at this step (stop = "end_step") whatever the stop rule says; the stop rule is still updated and
-              logged at every evaluation."""
+              logged at every evaluation.
+    hours:    (cluster jobs, stage C) pause at the first step boundary after this much time: latest.pt is written,
+              no final.pt, and the result has "paused": True; a resume continues exactly. None (default): no pause.
+    Returns {"step", "stop", "curriculum", "paused"}."""
     tp, cp, ep, rp = c.train, c.curriculum, c.eval, c.run
     if tuple(sorted(cp.lengths(cp.last))) != tuple(sorted(tp.lengths)):
         raise ValueError(f"the curriculum's lengths {cp.lengths(cp.last)} are not the training lengths {tp.lengths}")
@@ -638,7 +641,7 @@ def train(model, pfc, c: RouteTrainConfig, seed: int, run_dir: Path, resume: boo
         (run_dir / "history.json").write_text(json.dumps(history, default=jsonable))
         (run_dir / "evals.json").write_text(json.dumps(evals, default=jsonable))
 
-    stop = None
+    stop, paused, t_start = None, False, time.time()
     while True:
         if rp.keep_every and step % rp.keep_every == 0 and not (ck_dir / f"step{step:06d}.pt").exists():
             save_checkpoint(ck_dir / f"step{step:06d}.pt", step, model, pfc, opt, rng, cstate)
@@ -665,6 +668,9 @@ def train(model, pfc, c: RouteTrainConfig, seed: int, run_dir: Path, resume: boo
         else:
             stop = "end_step" if step >= end_step else None
         if stop is not None:
+            break
+        if hours is not None and time.time() - t_start >= hours * 3600:
+            paused = True
             break
         mb = draw_batch(model, c.route, tp, rng)
         t0 = time.perf_counter()
@@ -693,11 +699,15 @@ def train(model, pfc, c: RouteTrainConfig, seed: int, run_dir: Path, resume: boo
         if step % rp.checkpoint_every == 0:
             save_checkpoint(ck_dir / "latest.pt", step, model, pfc, opt, rng, cstate, history, evals)
             dump()
-    save_checkpoint(ck_dir / "latest.pt", step, model, pfc, opt, rng, cstate, history, evals, {"stop": stop})
-    save_checkpoint(ck_dir / "final.pt", step, model, pfc, opt, None, None, extra={"stop": stop})
+    save_checkpoint(ck_dir / "latest.pt", step, model, pfc, opt, rng, cstate, history, evals,
+                    None if paused else {"stop": stop})
     dump()
-    log(f"stopped at step {step}: {stop}")
-    return {"step": step, "stop": stop, "curriculum": cstate.to_dict()}
+    if paused:
+        log(f"paused at step {step}: {hours:g} h are up (resume from checkpoints/latest.pt)")
+    else:
+        save_checkpoint(ck_dir / "final.pt", step, model, pfc, opt, None, None, extra={"stop": stop})
+        log(f"stopped at step {step}: {stop}")
+    return {"step": step, "stop": stop, "curriculum": cstate.to_dict(), "paused": paused}
 
 
 def config_summary(c: RouteTrainConfig) -> str:

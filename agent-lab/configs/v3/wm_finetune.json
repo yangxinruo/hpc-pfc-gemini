@@ -1,0 +1,235 @@
+{
+  "_doc": "Stage C, the working-memory variant, control (user 2026-11-18, on Hoffman2): the annealed v3-M3 network of the same seed trained on the variant (route.cue_steps = 1). Everything is configs/v3/wm_train.json's except the start (block 'init') and train.lr_warmup. Asks whether a network that read the rule from the token on every step can switch to holding it, and how fast.",
+  "preset": "v3.3",
+  "model": {
+    "_doc": "n_a: CA1 cells. An episode uses L + 2 <= 14 of them (nothing is written after the study) and unused cells are masked out of every query, so 16 cells read the same as v3.3's 512 to rounding (checked in scripts/v3_m3_check.py, check 'pipeline'); a training step is about 4 times faster. Running out of cells raises (slot_full = 'error').",
+    "n_a": 16
+  },
+  "route": {
+    "_doc": "as configs/v3/m3_train.json, with one change (stage C's working-memory variant, user 2026-11-18): cue_steps = 1, the rule, A3's k and B2's d are in the token on the first query step only and zero after; the phase one-hot stays (hpcpfc_lab/tasks/route_cue.py). It draws no random number, so the training batches are v3-M3's episodes with the masked token.",
+    "site_gap": 8,
+    "site_origin": 2,
+    "n_sites": 8,
+    "regions": {
+      "train": [
+        0,
+        4
+      ],
+      "test": [
+        4,
+        8
+      ]
+    },
+    "lengths": [
+      2,
+      3,
+      4,
+      6,
+      8,
+      12
+    ],
+    "delays": [
+      0,
+      5,
+      20
+    ],
+    "b0_segments": [
+      1,
+      2,
+      3
+    ],
+    "item_sets": {
+      "train": [
+        0,
+        100
+      ],
+      "test": [
+        80,
+        100
+      ]
+    },
+    "resample_sets": [
+      "train"
+    ],
+    "query_slack": 8,
+    "k_scale": 12,
+    "b2_far_frac": 0.5,
+    "read_radius": 2,
+    "max_redraw": 1000,
+    "cue_steps": 1
+  },
+  "controller": {
+    "_doc": "the scripted controller that gives the labels, as configs/v3/m1.json (the task's walk: align = 'jump'), with one change to how it labels after PFC deviates: rejoin = 'direct' (ControllerParams in hpcpfc_lab/tasks/route_oracle.py). v3-M1's rule ('strict') sends the controller back to the last landmark after any deviation; in two cases its labels then do not depend on anything PFC reads, and the overfit check of v3-M3 got stuck on them. 'direct': (1) an executed jump onto the landmark the controller would jump back to counts as that jump back, labelled or not; (2) a jump onto the next landmark that was asked for and not executed is asked again, instead of a jump back, for as long as the pointer still reads that landmark (so the cue of that label is always what PFC reads at that step). A wrong move while walking, or leaving that landmark, still means a jump back. On track the labels are the same (handoff 2026-11-15_v3-m3-train.md).",
+    "blank_threshold": 0.5,
+    "heading_min": 0.5,
+    "lost_after": 6,
+    "rejoin": "direct"
+  },
+  "exit1": {
+    "_doc": "exit 1's P_r: the one pretrained on the whole square in v3-M0 for the model of the same seed, multiplied by one constant so that the RMS of r over all lattice points is 'rms' (as saved it is about 10, every other input of PFC is of order 1), and frozen. The six tasks do not need r.",
+    "pretrained": "lab/20261113-232951_v3_m0_exit1/exit1_v3.3_seed{seed}.pt",
+    "rms": 1.0,
+    "freeze": true
+  },
+  "train": {
+    "_doc": "RouteTrainParams. Each episode of a batch draws (rule, L, delay) uniformly: 6 rules x 5 lengths x 3 delays (B0: 1, 2, 3 carried segments). Training region, training objects (fresh embeddings per episode), A3 with k <= k_max. Adam, global gradient-norm clipping, full BPTT; the imitation weight lambda_aux stays at 1. sigma and lambda_z are the model's defaults (0.05, 1e-4). hpc_grad 'answer_open': the answer loss goes back through HPC to every earlier command and cue (user 2026-11-14), open loop (an earlier command changes what PFC reads later, not what PFC does later: the gradient v3-M2 measured); the imitation losses go back through PFC alone. The other values were tried and dropped: 'all' (every loss through HPC, as v1.2: the imitation terms' gradient through HPC is 10 to 1000 times the direct one, the overfit check does not converge), 'answer_closed' (the answer term around the loop PFC -> HPC -> PFC: the first training run had 10 - 26% of its steps with a gradient norm above 10, up to 1e14, and was stopped at step 2400), 'none' (a control). lr_warmup 500: the learning rate rises linearly over the first 500 steps (as v3-M4 did when it went on from a trained PFC).",
+    "rules": [
+      "A1",
+      "A2",
+      "A3",
+      "A5",
+      "B0",
+      "B2"
+    ],
+    "lengths": [
+      2,
+      3,
+      4,
+      6,
+      8
+    ],
+    "region": "train",
+    "items": "train",
+    "batch": 64,
+    "lr": 0.001,
+    "grad_clip": 1.0,
+    "lambda_aux": 1.0,
+    "k_max": 6,
+    "lr_warmup": 500,
+    "hpc_grad": "answer_open"
+  },
+  "curriculum": {
+    "_doc": "the stop rule (hpcpfc_lab/tasks/curriculum.py with a single level: every training length from the first step, no curriculum over L). pass = every (rule, L) at or above 'criterion' on the training split (strict episode accuracy), 'patience' evaluations in a row; then 'consolidate_steps' more steps, stopping only once the latest evaluation passes; 'max_steps' at the latest. fail_check: at 20000 steps a rule whose training-split accuracy averaged over L is below 0.5 stops the run ('failed'), to be reported instead of running on.",
+    "levels": [
+      [
+        2,
+        3,
+        4,
+        6,
+        8
+      ]
+    ],
+    "criterion": 0.9,
+    "patience": 3,
+    "consolidate_steps": 3000,
+    "max_steps": 40000,
+    "require_pass_at_stop": true,
+    "fail_check": [
+      {
+        "rule": "A1",
+        "step": 20000,
+        "below": 0.5
+      },
+      {
+        "rule": "A2",
+        "step": 20000,
+        "below": 0.5
+      },
+      {
+        "rule": "A3",
+        "step": 20000,
+        "below": 0.5
+      },
+      {
+        "rule": "A5",
+        "step": 20000,
+        "below": 0.5
+      },
+      {
+        "rule": "B0",
+        "step": 20000,
+        "below": 0.5
+      },
+      {
+        "rule": "B2",
+        "step": 20000,
+        "below": 0.5
+      }
+    ]
+  },
+  "eval": {
+    "_doc": "RouteEvalParams. L = 12 is not trained (length test). Splits: region and object set; 'k': 'train' = A3 with k <= k_max, 'extrap' = A3 only, k in (k_max, L]. A periodic evaluation runs periodic_splits with n episodes per (rule, L, split) spread over the delays; the final evaluation runs every split with final_n episodes per (rule, L, delay, split), i.e. 600 per (rule, L, split).",
+    "lengths": [
+      2,
+      3,
+      4,
+      6,
+      8,
+      12
+    ],
+    "splits": {
+      "train": {
+        "region": "train",
+        "items": "train",
+        "k": "train"
+      },
+      "test_region": {
+        "region": "test",
+        "items": "train",
+        "k": "train"
+      },
+      "test_items": {
+        "region": "train",
+        "items": "test",
+        "k": "train"
+      },
+      "test_both": {
+        "region": "test",
+        "items": "test",
+        "k": "train"
+      },
+      "k_extrap": {
+        "region": "train",
+        "items": "train",
+        "k": "extrap"
+      }
+    },
+    "periodic_splits": [
+      "train",
+      "test_region",
+      "test_items"
+    ],
+    "curriculum_split": "train",
+    "every": 250,
+    "n": 64,
+    "final_n": 200,
+    "batch_max": 128
+  },
+  "run": {
+    "_doc": "checkpoints/latest.pt (everything a resume needs) every checkpoint_every steps; a kept backup checkpoints/step<N>.pt (parameters, optimizer, random states, stop-rule state) every keep_every steps (user 2026-11-14: keep backups every few thousand steps; 1000 costs about 3 MB each).",
+    "checkpoint_every": 250,
+    "log_every": 50,
+    "keep_every": 1000
+  },
+  "learned": {
+    "_doc": "the criterion for 'learned' (user 2026-11-14): on every seed, every (rule, split, L) of the trained lengths at or above 'criterion' on the strict episode accuracy of the final evaluation, over the four splits train, test_region, test_items, test_both; B0's episodes with an item on the stop site and with none each at or above it. L = 12 and A3's k > k_max are reported only.",
+    "criterion": 0.98,
+    "lengths": [
+      2,
+      3,
+      4,
+      6,
+      8
+    ],
+    "splits": [
+      "train",
+      "test_region",
+      "test_items",
+      "test_both"
+    ]
+  },
+  "seeds": [
+    0,
+    1,
+    2
+  ],
+  "init": {
+    "_doc": "the start (scripts/v3_m3_train.py, new runs): the trained parameters of the checkpoint 'checkpoint' of the run of the same seed (under $HPC_PFC_RUNS/lab); a fresh Adam; the step count starts at 0; the random streams are the seed's, as a run from scratch.",
+    "runs": {
+      "0": "20261115-121130_v3_m3_anneal_s0",
+      "1": "20261115-124524_v3_m3_anneal_s1",
+      "2": "20261115-131915_v3_m3_anneal_s2"
+    },
+    "checkpoint": "final.pt"
+  }
+}

@@ -57,6 +57,7 @@ from hpcpfc_lab.model.mec import STAY
 from hpcpfc_lab.model.step import StepInput
 from hpcpfc_lab.tasks.mixed import episode_embeddings
 from hpcpfc_lab.tasks.route import (DIRECTIONS, PHASES, TOKEN_DIM, RouteParams, _move_of, carried_walk, random_route)
+from hpcpfc_lab.tasks.route_cue import mask_cue
 from hpcpfc_lab.tasks.seq import _draw_items
 
 SPACE_RULES = ("B1", "B3", "B4")
@@ -397,6 +398,7 @@ def make_space_batch(rule: str, L: int, delay: int, B: int, rng: np.random.Gener
     token[n_study:t_query, :, PHASES.index("delay")] = 1.0
     token[t_query:, :, PHASES.index("query")] = 1.0
     token[t_query:, :, TOKEN_DIM + SPACE_RULES.index(rule)] = 1.0
+    mask_cue(token, t_query, rp.cue_steps)          # stage C's working-memory variant (default: nothing changes)
 
     E_ep = None
     if items in rp.resample_sets:

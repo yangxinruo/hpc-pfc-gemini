@@ -17,6 +17,11 @@ item sets as configs/v3/alone_long.json the episodes are those of that config's 
 final evaluation, 13 GB with the longer routes). The episodes are the same; which of PFC's noise draws an episode
 gets is not, so a chunked evaluation does not reproduce an unchunked one's outcomes episode by episode.
 
+--cue-steps N (stage C, the working-memory variant; tasks.route_cue): the rule, k and d in the token only on the first
+N query steps of this evaluation (RouteParams.cue_steps). It draws no random number, so the episodes, and PFC's noise
+on them, are those of the same evaluation without it: the per-episode outcomes pair up with an evaluation of the same
+checkpoint and options without --cue-steps (scripts/v3_wm_plot.py does that).
+
 --resample-sets: RouteParams.resample_sets of this evaluation, the item sets whose episodes get fresh object
 embeddings. The training runs use ("train",): the test objects are the model's 20 fixed vectors (rows 80 .. 99 of E).
 With "test" in the list the test objects are drawn per episode like the training objects (user 2026-11-15: with 20
@@ -75,6 +80,8 @@ def main():
     ap.add_argument("--n-a", type=int, default=None, help="override model.n_a, the number of CA1 cells")
     ap.add_argument("--chunk", type=int, default=None, help="draw and run the episodes of this many conditions "
                     "(split, L, rule) at a time (default: all at once; the same episodes, less memory)")
+    ap.add_argument("--cue-steps", type=int, default=None, help="stage C's working-memory variant: the rule, k and d "
+                    "only on the first N query steps (default: the run's own, i.e. every query step)")
     ap.add_argument("--threads", type=int, default=4, help="torch threads")
     ap.add_argument("--tag", default="v3_m3_reeval")
     args = ap.parse_args()
@@ -93,6 +100,8 @@ def main():
         raw.setdefault("eval", {})["lengths"] = [int(L) for L in args.lengths]
     if args.n_a is not None:
         raw.setdefault("model", {})["n_a"] = int(args.n_a)
+    if args.cue_steps is not None:
+        raw.setdefault("route", {})["cue_steps"] = int(args.cue_steps)
     c = load_route_train_config(raw)
     if max(c.eval.lengths) + 2 > c.model.n_a:
         ap.error(f"L = {max(c.eval.lengths)} needs {max(c.eval.lengths) + 2} CA1 cells, the model has {c.model.n_a} "
@@ -111,7 +120,8 @@ def main():
                              "evaluation's, the '..._before' ones the source run's. No training.",
                      "from": src.name, "checkpoint": args.checkpoint, "step": res["step"],
                      "resample_sets_before": before, "lengths_before": list(source.eval.lengths),
-                     "n_a_before": source.model.n_a, "chunk": args.chunk}
+                     "n_a_before": source.model.n_a, "chunk": args.chunk,
+                     "cue_steps": c.route.cue_steps, "cue_steps_before": source.route.cue_steps}
 
     run_dir = new_run_dir(f"{args.tag}_s{seed}")
     write_run_meta(run_dir, raw, seed, extra={"threads": args.threads, "exit1": exit1, "reeval_from": str(src)})
@@ -127,7 +137,8 @@ def main():
         log(f"seed {seed}; checkpoint {src.name}/checkpoints/{args.checkpoint} (step {res['step']}, stop "
             f"{res['stop']}); object sets with fresh embeddings per episode: {list(c.route.resample_sets)} (the run's "
             f"own: {before}); evaluated L {list(c.eval.lengths)} (the run's own: {list(source.eval.lengths)}); N_a "
-            f"{c.model.n_a} (the run's own: {source.model.n_a})")
+            f"{c.model.n_a} (the run's own: {source.model.n_a}); cue_steps {c.route.cue_steps} (the run's own: "
+            f"{source.route.cue_steps})")
         fe = final_eval(model, pfc, c, seed, chunk=args.chunk)
         verdict, lines = final_report(fe, c, raw, seed, res)
         (run_dir / "final_eval.json").write_text(json.dumps({"seed": seed, **res, **fe, "learned": verdict},

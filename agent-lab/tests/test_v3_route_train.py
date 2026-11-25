@@ -232,6 +232,25 @@ def test_resumed_run_repeats_the_uninterrupted_one(tmp_path, forcing):
     assert kept["step"] == 4 and {"params", "optimizer", "numpy_rng", "torch_rng", "curriculum"} <= set(kept)
 
 
+def test_paused_run_resumes_exactly(tmp_path):
+    """train(hours=0) (stage C's cluster jobs): it pauses at the first step boundary after the step-0 evaluation,
+    writes latest.pt and no final.pt; a resume then repeats the uninterrupted run."""
+    c = load_route_train_config(small_raw())
+    quiet = lambda s: None
+    model, pfc = setup(c)
+    res = train(model, pfc, c, 0, tmp_path / "p", log=quiet, hours=0.0)
+    assert res["paused"] and res["step"] == 0 and res["stop"] is None
+    assert not (tmp_path / "p" / "checkpoints" / "final.pt").exists()
+    model, pfc = setup(c)
+    res_p = train(model, pfc, c, 0, tmp_path / "p", resume=True, log=quiet)
+    params_p = {n: p.detach().clone() for n, p in trainable(model, pfc)}
+    model, pfc = setup(c)
+    res_a = train(model, pfc, c, 0, tmp_path / "a", log=quiet)
+    assert not res_p["paused"] and res_p["step"] == res_a["step"] == 6
+    for n, p in trainable(model, pfc):
+        assert torch.equal(p, params_p[n]), n
+
+
 def test_second_phase_continues_a_finished_run(tmp_path):
     """train(start=, end_step=), the annealing phase: a new run that continues a finished one from its latest.pt.
     With the source's learning rate it repeats the uninterrupted longer run exactly; with a lower one it takes that
