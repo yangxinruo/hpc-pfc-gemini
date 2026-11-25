@@ -1,0 +1,100 @@
+{
+  "_doc": "Field grid of the composition task set (docs/decisions.md 2026-11-18; hpcpfc_lab/tasks/route_grid.py, route_grid_train.py; scripts/v3_grid_train.py): a GRU PFC trained from scratch on the trained cells of a split, v3-M3's way, and evaluated on all 12 cells (held-out cells zero-shot). The 18 runs differ in grid.split and grid.token only (scripts/v3_grid_train.py --split / --token): main, split2, split3 and full with the fields token, main with onehot and random, 3 seeds each.",
+  "preset": "v3.3",
+  "model": {
+    "_doc": "n_a: CA1 cells, as configs/v3/m3_train.json (16 read the same as v3.3's 512 to rounding; about 4 times faster).",
+    "n_a": 16
+  },
+  "route": {
+    "_doc": "task spec v2.0 as configs/v3/m3_train.json (RouteParams in hpcpfc_lab/tasks/route.py).",
+    "site_gap": 8,
+    "site_origin": 2,
+    "n_sites": 8,
+    "regions": {"train": [0, 4], "test": [4, 8]},
+    "lengths": [2, 3, 4, 6, 8, 12],
+    "delays": [0, 5, 20],
+    "b0_segments": [1, 2, 3],
+    "item_sets": {"train": [0, 100], "test": [80, 100]},
+    "resample_sets": ["train", "test"],
+    "query_slack": 8,
+    "k_scale": 12,
+    "b2_far_frac": 0.5,
+    "read_radius": 2,
+    "max_redraw": 1000
+  },
+  "controller": {
+    "_doc": "ControllerParams as configs/v3/m3_train.json (rejoin 'direct': the labels v3-M3 trained on).",
+    "blank_threshold": 0.5,
+    "heading_min": 0.5,
+    "lost_after": 6,
+    "rejoin": "direct"
+  },
+  "grid": {
+    "_doc": "GridParams and the split (hpcpfc_lab/tasks/route_grid.py). split: main (held out END-k, X+all, X-1; the user's), split2 (BEGIN+1, X+k, X-all), split3 (END-1, X-k, BEGIN+all), full (all 12 trained). token: fields [start 3 | direction 2 | how far 3], onehot (a unit per cell), random (a fixed Gaussian code per cell of the fields' size and length, drawn from code_seed: the same codes in every run).",
+    "split": "main",
+    "token": "fields",
+    "code_seed": 0
+  },
+  "exit1": {
+    "_doc": "exit 1's P_r: the format repeating along x with the 32 cells between the regions (x32; v3-M4's main line, user 2026-11-18), RMS 1, frozen. The cells do not use r.",
+    "pretrained": "lab/20261115-214705_v3_m4_exit1/exit1_x32.pt",
+    "rms": 1.0,
+    "freeze": true
+  },
+  "train": {
+    "_doc": "RouteTrainParams as configs/v3/m3_train.json (from scratch: no warm-up). Each episode draws (cell, L, delay) uniformly from the split's trained cells x lengths x route.delays; the k column draws k from [1, min(L, k_max)]. 'rules' is not used (the split names the cells).",
+    "lengths": [2, 3, 4, 6, 8],
+    "region": "train",
+    "items": "train",
+    "batch": 64,
+    "lr": 0.001,
+    "grad_clip": 1.0,
+    "lambda_aux": 1.0,
+    "k_max": 6,
+    "lr_warmup": 0,
+    "hpc_grad": "answer_open"
+  },
+  "curriculum": {
+    "_doc": "the stop rule as v3-M3 over the trained cells only: every trained (cell, L) >= criterion on the training split, patience evaluations in a row; then consolidate_steps; max_steps at the latest. No fail_check.",
+    "levels": [[2, 3, 4, 6, 8]],
+    "criterion": 0.9,
+    "patience": 3,
+    "consolidate_steps": 3000,
+    "max_steps": 40000,
+    "require_pass_at_stop": true
+  },
+  "anneal": {
+    "_doc": "after the stop rule, this many steps at lr x lr_scale in the same run (v3-M3's annealing run folded in, as v3-M4's handoff suggested). The final checkpoint is the end of it.",
+    "steps": 3000,
+    "lr_scale": 0.1
+  },
+  "eval": {
+    "_doc": "RouteEvalParams. Every cell is evaluated, held-out ones zero-shot. The main test (decisions 2026-11-18): held-out cells at the training lengths in the training half, objects fresh per episode as in training. L = 12, the test half and k > k_max (k_extrap: the k column only) are reported apart. Periodic evaluations run the training split only (n episodes per (cell, L) spread over the delays); the final one every split with final_n per (cell, L, delay, split). chunk: conditions drawn and run at a time (bounds the memory; the episodes are the same).",
+    "lengths": [2, 3, 4, 6, 8, 12],
+    "splits": {
+      "train": {"region": "train", "items": "train", "k": "train"},
+      "test_region": {"region": "test", "items": "train", "k": "train"},
+      "k_extrap": {"region": "train", "items": "train", "k": "extrap"}
+    },
+    "periodic_splits": ["train"],
+    "curriculum_split": "train",
+    "every": 250,
+    "n": 64,
+    "final_n": 200,
+    "batch_max": 128,
+    "chunk": 6
+  },
+  "run": {
+    "_doc": "RouteRunParams.",
+    "checkpoint_every": 250,
+    "log_every": 50,
+    "keep_every": 1000
+  },
+  "learned": {
+    "_doc": "the verdict on the trained cells: every trained (cell, L) of 'lengths' >= criterion on 'splits'. The held-out cells' zero-shot accuracy is reported on the same lengths and splits.",
+    "criterion": 0.98,
+    "lengths": [2, 3, 4, 6, 8],
+    "splits": ["train"]
+  },
+  "seeds": [0, 1, 2]
+}

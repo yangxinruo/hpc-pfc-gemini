@@ -277,7 +277,7 @@ class RouteOracle:
             self.count[i] += 1
         self.last[i] = item
         self.reports[i].append((q, item))
-        replay = rule in REPLAY_RULES
+        replay = self.batch.replay                  # rule in REPLAY_RULES (tasks.route_grid's cells override it)
         v = self._heading(i, v_in, v_out)
         if self._finished(i, item) or np.linalg.norm(v) < self.prm.heading_min:
             self.stage[i], self.done_q[i] = DONE, q
