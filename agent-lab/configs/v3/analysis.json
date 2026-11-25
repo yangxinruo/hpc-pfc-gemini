@@ -1,0 +1,27 @@
+{
+  "_doc": "v3.x direction 1 (docs/PLAN.md, 下一步（2026-11-18） item 1; plan agreed with the user 2026-11-18): record trained PFCs on fixed episode sets (hpcpfc_lab/analysis/record.py, scripts/v3_an_record.py), then PCA, decoding and activity slots on the records. No training. Networks: run directories under $HPC_PFC_RUNS/lab (checkpoints/final.pt). Sets: EpisodeSet fields; every network runs the very same episodes (own random stream, key SET_KEY), with its own protocol (main: whole episode with the scripted controller following PFC; alone: cut after the last scored answer). noise_seed: PFC's noise draws (sigma 0.05, the model's default, kept as in the evaluations). Sizes chosen for the disk (97% full on 2026-11-18): float16 records, about 2 GB for all twelve networks.",
+  "networks": {
+    "main_s0": "20261115-121130_v3_m3_anneal_s0",
+    "main_s1": "20261115-124524_v3_m3_anneal_s1",
+    "main_s2": "20261115-131915_v3_m3_anneal_s2",
+    "alone128_s0": "20261116-011605_v3_alone_z128_s0",
+    "alone128_s1": "20261116-011734_v3_alone_z128_s1",
+    "alone128_s2": "20261116-011818_v3_alone_z128_s2",
+    "alone256_s0": "20261116-011648_v3_alone_z256_s0",
+    "alone256_s1": "20261116-011825_v3_alone_z256_s1",
+    "alone256_s2": "20261116-011906_v3_alone_z256_s2",
+    "alone512_s0": "20261116-011735_v3_alone_z512_s0",
+    "alone512_s1": "20261116-011815_v3_alone_z512_s1",
+    "alone512_s2": "20261116-011909_v3_alone_z512_s2"
+  },
+  "sets": {
+    "_doc": "survey: every rule, trained L, delay and both regions, 8 episodes per cell (1440): PCA, control variables, cross-seed comparisons. replay: A1 and A5 only, training region, 64 per (rule, L, delay) (1920): item content and activity slots. A3's k <= 6 as in training (k_max).",
+    "survey": {"rules": ["A1", "A2", "A3", "A5", "B0", "B2"], "lengths": [2, 3, 4, 6, 8], "delay_indices": [0, 1, 2],
+               "regions": ["train", "test"], "n": 8, "items": "train", "k_max": 6, "seed": 1},
+    "replay": {"rules": ["A1", "A5"], "lengths": [2, 3, 4, 6, 8], "delay_indices": [0, 1, 2],
+               "regions": ["train"], "n": 64, "items": "train", "k_max": 6, "seed": 2}
+  },
+  "noise_seed": 7,
+  "batch_max": 128,
+  "threads": 4
+}
