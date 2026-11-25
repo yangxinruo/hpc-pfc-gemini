@@ -240,10 +240,14 @@ _COUNTS = ("n", "correct", "answers", "answers_right", "n_item", "correct_item",
 
 def run_alone_eval(model, pfc, rp: RouteParams, conds: list[dict], counts: list[int], rng: np.random.Generator,
                    noise_seed: int, batch_max: int, keep_episodes: bool = False,
-                   chunk: int | None = None) -> list[dict]:
+                   chunk: int | None = None, predict=None) -> list[dict]:
     """PFC's answers on fresh episodes of each condition, counts[i] episodes per (condition, delay index i); the
     episodes and their packing are tasks.route_train.run_eval's, and so is `chunk` (conditions drawn and run at a
     time: the same episodes, less memory).
+
+    predict: a function AloneBatch -> the answer given at each step (T, B) that replaces PFC's run (the baselines of
+    hpcpfc_lab.baselines answer the same episodes without HPC); None: alone_rollout(model, pfc, ab).pred. `model` is
+    then only used for its embedding E and n_items, which the episodes are drawn with.
 
     One row per (split, L, rule, delay): n, correct (episodes with every answer right), acc, answers (scored steps),
     answers_right, answer_acc; B0: n_item / correct_item (the stop site holds an item) and n_none / correct_none (it
@@ -258,7 +262,8 @@ def run_alone_eval(model, pfc, rp: RouteParams, conds: list[dict], counts: list[
                  for pack in pack_groups(eval_groups(model, rp, part, counts, rng, batch_max), batch_max))
         for lo, pack in packs:
             ab = alone_batch(merge_routes([g[2] for g in pack], E_fixed))
-            sc = alone_score(alone_rollout(model, pfc, ab).pred, ab)
+            pred = alone_rollout(model, pfc, ab).pred if predict is None else predict(ab)
+            sc = alone_score(pred, ab)
             for (ci, di, b), sl in zip(pack, ab.mb.slices):
                 row = acc.setdefault((lo + ci, di), {**{k: 0 for k in _COUNTS}, "ok": [], "n_right": [], "k": [],
                                                       "far": [], "has_item": [],
@@ -308,24 +313,29 @@ def run_alone_eval(model, pfc, rp: RouteParams, conds: list[dict], counts: list[
     return rows
 
 
-def alone_periodic_eval(model, pfc, c: RouteTrainConfig, seed: int, step: int) -> dict:
-    """The episodes of the main network's periodic evaluation of `step` (same random keys)."""
+def alone_periodic_eval(model, pfc, c: RouteTrainConfig, seed: int, step: int, predict=None) -> dict:
+    """The episodes of the main network's periodic evaluation of `step` (same random keys). predict: run_alone_eval's."""
     t0 = time.perf_counter()
     conds = eval_conditions(c.eval, c.route, c.train.rules, c.train.k_max, c.eval.periodic_splits)
     rows = run_alone_eval(model, pfc, c.route, conds, spread(c.eval.n, range(n_delays(c.route))),
-                          make_rng(seed, EVAL_KEY, step, 0), _noise_seed(seed, EVAL_KEY, step, 1), c.eval.batch_max)
+                          make_rng(seed, EVAL_KEY, step, 0), _noise_seed(seed, EVAL_KEY, step, 1), c.eval.batch_max,
+                          predict=predict)
     return {"step": int(step), "rows": rows, "seconds": time.perf_counter() - t0}
 
 
 def alone_final_eval(model, pfc, c: RouteTrainConfig, seed: int, final_n: int | None = None,
-                     chunk: int | None = None) -> dict:
+                     chunk: int | None = None, predict=None, conds: list[dict] | None = None) -> dict:
     """The episodes of the main network's final evaluation (same random keys), every split. chunk: run_alone_eval's
-    (AloneParams.final_chunk in a training run)."""
+    (AloneParams.final_chunk in a training run). predict: run_alone_eval's. conds: the conditions to run instead of
+    all of eval_conditions (a pilot measures the time and memory of the heaviest ones; the episodes of a condition
+    depend on the conditions drawn before it, so a subset other than a prefix gets other episodes)."""
     t0 = time.perf_counter()
-    conds = eval_conditions(c.eval, c.route, c.train.rules, c.train.k_max)
+    if conds is None:
+        conds = eval_conditions(c.eval, c.route, c.train.rules, c.train.k_max)
     n = c.eval.final_n if final_n is None else int(final_n)
     rows = run_alone_eval(model, pfc, c.route, conds, [n] * n_delays(c.route), make_rng(seed, FINAL_KEY, 0),
-                          _noise_seed(seed, FINAL_KEY, 1), c.eval.batch_max, keep_episodes=True, chunk=chunk)
+                          _noise_seed(seed, FINAL_KEY, 1), c.eval.batch_max, keep_episodes=True, chunk=chunk,
+                          predict=predict)
     return {"rows": rows, "seconds": time.perf_counter() - t0}
 
 

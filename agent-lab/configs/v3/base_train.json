@@ -1,0 +1,222 @@
+{
+  "_doc": "Generic memory baselines without HPC (direction 3 of 2026-11-18, comparison training; plan agreed with the user 2026-11-18; hpcpfc_lab/baselines/, scripts/v3_base_train.py). A Transformer (sinusoidal or rotary position code) or a DNC learns the answers of the six route tasks of v3-M3 from scratch, reading the raw per-step input (token, the item seen, the real move; nothing of HPC, no absolute position). Answers, loss, score and the episodes are PFC alone's (configs/v3/alone_train.json): the blocks 'route', 'train', 'eval', 'run' are copies of it, with the changes marked. One run trains one entry of 'variants' (--variant).",
+  "preset": "v3.3",
+  "model": {
+    "_doc": "only for the embedding: the episodes are drawn with build_model(model, seed).cortex.E and n_items, as the main network's and PFC alone's, so the same seed draws the same episodes. No HPC step is run; n_a has no effect here.",
+    "n_a": 16
+  },
+  "route": {
+    "_doc": "as configs/v3/m3_train.json, with one change: resample_sets has 'test' too, so the test objects get fresh embeddings per episode like the training objects (the user's decision of 2026-11-15 for the main network's evaluation, scripts/v3_m3_reeval.py; training episodes only use the set 'train' and are drawn exactly as the main network's).",
+    "site_gap": 8,
+    "site_origin": 2,
+    "n_sites": 8,
+    "regions": {
+      "train": [
+        0,
+        4
+      ],
+      "test": [
+        4,
+        8
+      ]
+    },
+    "lengths": [
+      2,
+      3,
+      4,
+      6,
+      8,
+      12
+    ],
+    "delays": [
+      0,
+      5,
+      20
+    ],
+    "b0_segments": [
+      1,
+      2,
+      3
+    ],
+    "item_sets": {
+      "train": [
+        0,
+        100
+      ],
+      "test": [
+        80,
+        100
+      ]
+    },
+    "resample_sets": [
+      "train",
+      "test"
+    ],
+    "query_slack": 8,
+    "k_scale": 12,
+    "b2_far_frac": 0.5,
+    "read_radius": 2,
+    "max_redraw": 1000
+  },
+  "train": {
+    "_doc": "as configs/v3/alone_train.json (training region, training objects, L = 2 .. 8, A3 with k <= 6, batch 64, clipping 1.0), except lr: the default learning rate of the variants (each variant may set its own 'lr'; chosen by the learning-rate pilot, see 'variants').",
+    "rules": [
+      "A1",
+      "A2",
+      "A3",
+      "A5",
+      "B0",
+      "B2"
+    ],
+    "lengths": [
+      2,
+      3,
+      4,
+      6,
+      8
+    ],
+    "region": "train",
+    "items": "train",
+    "batch": 64,
+    "lr": 0.0003,
+    "grad_clip": 1.0,
+    "k_max": 6
+  },
+  "schedule": {
+    "_doc": "ScheduleParams (hpcpfc_lab/baselines/train.py): PFC alone's fixed number of steps (25000 at the learning rate, then 3000 at a tenth of it), with a linear warmup over the first 'warmup' steps. final_chunk: the final evaluations draw and run 12 conditions at a time (memory; the episodes do not depend on it).",
+    "steps": 25000,
+    "anneal_steps": 3000,
+    "anneal_lr_scale": 0.1,
+    "warmup": 500,
+    "final_chunk": 12
+  },
+  "eval": {
+    "_doc": "as configs/v3/alone_train.json: periodic evaluation every 500 steps on three splits (learning curves only), final evaluation of every split at L = 2 .. 12 with 200 episodes per (rule, L, delay, split): the episodes of the main network's re-evaluation with fresh test objects (scripts/v3_m3_reeval.py --resample-sets train test) and of PFC alone's final evaluation.",
+    "lengths": [
+      2,
+      3,
+      4,
+      6,
+      8,
+      12
+    ],
+    "splits": {
+      "train": {
+        "region": "train",
+        "items": "train",
+        "k": "train"
+      },
+      "test_region": {
+        "region": "test",
+        "items": "train",
+        "k": "train"
+      },
+      "test_items": {
+        "region": "train",
+        "items": "test",
+        "k": "train"
+      },
+      "test_both": {
+        "region": "test",
+        "items": "test",
+        "k": "train"
+      },
+      "k_extrap": {
+        "region": "train",
+        "items": "train",
+        "k": "extrap"
+      }
+    },
+    "periodic_splits": [
+      "train",
+      "test_region",
+      "test_items"
+    ],
+    "every": 500,
+    "n": 64,
+    "final_n": 200,
+    "batch_max": 128
+  },
+  "eval_long": {
+    "_doc": "the second final evaluation: 'eval' with these changes, the evaluated lengths of configs/v3/alone_long.json (L up to 24), so its episodes are those of PFC alone's longer group and of the main network's evaluation on longer routes (scripts/v3_m3_reeval.py --lengths 2 3 4 6 8 12 16 20 24).",
+    "lengths": [
+      2,
+      3,
+      4,
+      6,
+      8,
+      12,
+      16,
+      20,
+      24
+    ]
+  },
+  "run": {
+    "_doc": "as configs/v3/m3_train.json: checkpoints/latest.pt every checkpoint_every steps, a kept step<N>.pt every keep_every steps (so step025000.pt is the state before the annealing).",
+    "checkpoint_every": 250,
+    "log_every": 50,
+    "keep_every": 1000
+  },
+  "variants": {
+    "_doc": "the networks. Trainable parameters matched to the main network's PFC (130054: GRU 128 with R_p, R_r, the command, cue and answer heads) for '_small' and to PFC alone's GRU 512 (1085446) for '_large' (user 2026-11-18: match on trainable parameters). Every network reads the 147 inputs and answers with PFC's tied head (U: hidden -> 128, logits against the episode's embedding). Transformer: pre-LN, causal, d_model / n_layers / n_heads / d_ff; pos 'sinusoidal' or 'rope'. DNC: LSTM controller of n_hidden units, n_reads read heads, memory slots of 'word' numbers (= the 128 of an embedding), n_slots in training and in the first final evaluation, n_slots_long on the longer routes (CA1's 16 and 32 cells). lr: chosen by the learning-rate pilot (Hoffman2 run 20261118-144240_v3-base-pilot, commit 505dc5b: lr 1e-4 / 3e-4 / 1e-3, seed 0, 3000 steps without annealing): every network, as PFC alone at that step, was still on the plateau (strict accuracy 0.18 - 0.23 at trained L, differences within noise), so the rule was the lowest mean training loss over steps 2500 - 3000, a learning rate within 0.01 of the best counting as a tie and ties going to the lower one.",
+    "tf_abs_small": {
+      "arch": "transformer",
+      "lr": 0.0003,
+      "pos": "sinusoidal",
+      "d_model": 64,
+      "n_layers": 2,
+      "n_heads": 4,
+      "d_ff": 304
+    },
+    "tf_abs_large": {
+      "arch": "transformer",
+      "lr": 0.0001,
+      "pos": "sinusoidal",
+      "d_model": 128,
+      "n_layers": 5,
+      "n_heads": 4,
+      "d_ff": 560
+    },
+    "tf_rope_small": {
+      "arch": "transformer",
+      "lr": 0.0003,
+      "pos": "rope",
+      "d_model": 64,
+      "n_layers": 2,
+      "n_heads": 4,
+      "d_ff": 304
+    },
+    "tf_rope_large": {
+      "arch": "transformer",
+      "lr": 0.0001,
+      "pos": "rope",
+      "d_model": 128,
+      "n_layers": 5,
+      "n_heads": 4,
+      "d_ff": 560
+    },
+    "dnc_small": {
+      "arch": "dnc",
+      "lr": 0.001,
+      "n_hidden": 57,
+      "n_reads": 1,
+      "word": 128,
+      "n_slots": 16,
+      "n_slots_long": 32
+    },
+    "dnc_large": {
+      "arch": "dnc",
+      "lr": 0.001,
+      "n_hidden": 294,
+      "n_reads": 2,
+      "word": 128,
+      "n_slots": 16,
+      "n_slots_long": 32
+    }
+  },
+  "seeds": [
+    0,
+    1,
+    2
+  ]
+}
