@@ -1,0 +1,43 @@
+{
+  "_doc": "v3-M4 preparation, part 1 (handoff 2026-11-15_v3-m4-prep.md; hpcpfc_lab/model/v3_m4_exit1.py, scripts/v3_m4_exit1.py): exit 1, r = P_r h, with P_r fitted by ridge regression on CA3's h to a fixed format that repeats along x with the 32 cells between the training and the test region. No PFC; readers (MLPs) name the displacement between two places from r at both, as in v3-M2 (configs/v3/m2_exit1.json), whose learned P_r are not run again: their rows are read from 'm4.reference_runs'. Measured only; which r the model uses is the user's decision. Plan agreed with the user 2026-11-15.",
+  "preset": "v3.3",
+  "model": {},
+  "exit1": {
+    "_doc": "Exit1M2Params (hpcpfc_lab/model/v3_m2_exit1.py); everything not named here is v3-M2's value. No learned P_r here (p_seeds empty). xy_formats: r = cos, sin of 2 pi x / lambda for the periods of 'x', then of 2 pi y / lambda for the periods of 'y', then zeros up to d_r = 16 (agent's choice: d_r stays 16 so that the PFC of v3-M3 reads it as it is; the alternative is to fill the components with shorter periods). y is the same in the three formats (agent's choice): periods 64, 32, 16; 64 is longer than the square is wide (60), so no two y have the same code, and dy goes to 7 sites; the alternative, a linear y, could not tell displacements one cell apart in v3-M2 (ceiling 0.76 on 'cells'). x32: period 32 only. x32_16: periods 32 and 16. x64_32_16 (a control): x coded as y, so r does not repeat and tells the two regions apart; it differs from x32_16 by the period 64 only.",
+    "code": "v3.3",
+    "p_seeds": [],
+    "reuse_run": null,
+    "readers_per": 3,
+    "targets": ["cells", "sites", "shifts"],
+    "formats": ["x32", "x32_16", "x64_32_16"],
+    "xy_formats": {
+      "x32": {"x": [32], "y": [64, 32, 16]},
+      "x32_16": {"x": [32, 16], "y": [64, 32, 16]},
+      "x64_32_16": {"x": [64, 32, 16], "y": [64, 32, 16]}
+    },
+    "cells_regions": {"train": [0, 30], "test": [30, 60]},
+    "site_regions": {"train": [0, 4], "test": [4, 8]},
+    "site_gap": 8,
+    "site_origin": 2,
+    "n_sites": 8,
+    "disp_max": 8,
+    "hidden": [256, 256],
+    "steps": 12000,
+    "batch": 512,
+    "lr": 0.001,
+    "n_eval": 20000,
+    "ridge": 1e-6,
+    "pass_acc": 0.95
+  },
+  "m4": {
+    "_doc": "shift: cells between corresponding places of the two regions along x (site_gap times the 4 site columns of a region). reference_runs: runs of scripts/v3_m2_exit1.py under $HPC_PFC_RUNS/lab whose rows (learned P_r seeds 0 .. 9, 'linear', 'periodic') go into the same table, first run first; the first has 'cells' and 'sites', the second the control 'shifts'. expect: what the agent expected, written before the first run (2026-11-15).",
+    "shift": 32,
+    "reference_runs": ["20261114-191029_v3_m2_exit1", "20261114-192035_v3_m2_exit1_shifts"],
+    "expect": [
+      "fit R^2 about 1.000 for the three formats (v3-M2 fitted periods 12 .. 24 with 1.000; longer periods are smoother)",
+      "x32, x32_16: r at (x + 32, y) and at (x, y) differ by less than 1% of the RMS of r (the place-cell centres are 2 cells apart, so the code itself repeats under a shift of 32 except at the edges); x64_32_16: of order 1",
+      "sites: the readers of x32 and x32_16 trained in the training region are at about 1.000 in the test region; the control x64_32_16 does not carry over (near v3-M2's periodic format, 0.40 - 0.52)",
+      "cells, shifts: x32_16 at 0.95 or more in the test region, lower on the pairs with a place at x = 30 or 31; x32 has one period along x (neighbouring cells 11 degrees apart) and may miss displacements one cell apart even in the training region"
+    ]
+  }
+}

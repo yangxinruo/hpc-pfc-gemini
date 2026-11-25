@@ -1,0 +1,42 @@
+{
+  "_doc": "v3-M1 of docs/PLAN.md (v3.x 探索线): the route tasks of task spec v2.0 (winding routes over sparse landmark sites; rules A1, A2, A3, A5, B0, B2) with their scripted controllers through the complete step(), HPC alone and PFC alone; checks without training (hpcpfc_lab/tasks/v3_m1_check.py). The model is a preset of hpcpfc_lab.model.config.PRESETS plus the changes in 'model' (none: v3.3 as it is).",
+  "preset": "v3.3",
+  "model": {},
+  "route": {
+    "_doc": "task spec v2.0 sections 2, 3, 6; see RouteParams in hpcpfc_lab/tasks/route.py. Sites at 2 + 8 i (i < 8) on both axes; regions are site columns [lo, hi): the left half trains, the right half tests. lengths: L (the spec trains on L <= 8, 12 is the length test). delays: D for every rule but B0, whose delay is being carried over b0_segments sites. item_sets: objects of the training set get fresh embeddings every episode (resample_sets), the test set is the fixed rows 80-99 of E. query_slack: the query lasts the controller's worst-case steps + 8. k_scale: the token carries k / 12. b2_far_frac: half of a B2 batch has an answer that is not X's neighbour on the route (none for L = 2). read_radius: a landmark is read at least 2 cells away on every side (v3-M0), used only for the worst-case step count.",
+    "site_gap": 8,
+    "site_origin": 2,
+    "n_sites": 8,
+    "regions": {"train": [0, 4], "test": [4, 8]},
+    "lengths": [2, 3, 4, 6, 8, 12],
+    "delays": [0, 5, 20],
+    "b0_segments": [1, 2, 3],
+    "item_sets": {"train": [0, 100], "test": [80, 100]},
+    "resample_sets": ["train"],
+    "query_slack": 8,
+    "k_scale": 12,
+    "b2_far_frac": 0.5,
+    "read_radius": 2,
+    "max_redraw": 1000
+  },
+  "controller": {
+    "_doc": "the scripted controller (ControllerParams in hpcpfc_lab/tasks/route_oracle.py): READ is BLANK where a_0 > blank_threshold (model spec v3.1 section 6); a heading shorter than heading_min ends the route; lost_after blank steps in a row while following a route make it jump back to the landmark it left (task spec v2.0 section 4).",
+    "blank_threshold": 0.5,
+    "heading_min": 0.5,
+    "lost_after": 6
+  },
+  "v3_m1": {
+    "_doc": "see V3M1Params in hpcpfc_lab/tasks/v3_m1_check.py. 64 episodes per (rule, L, delay, region, item set) = one batch, so 64 x 3 delays x 2 regions x 2 item sets = 768 per (rule, L). The controls (HPC alone, PFC alone) run every L and both regions on control_delays (B0: control_segments) and control_items. recovery: delay 0, training region and items, recovery_extra query steps added. pass_acc: the expected ceiling is every episode right (no noise in the model, jumps land exactly).",
+    "n_per_condition": 64,
+    "control_delays": [0, 20],
+    "control_segments": [1, 3],
+    "control_items": ["train"],
+    "recovery_lengths": [4, 8, 12],
+    "n_recovery": 128,
+    "recovery_extra": 30,
+    "n_route_stats": 2000,
+    "example_L": 6,
+    "pass_acc": 1.0
+  },
+  "seeds": [0, 1, 2]
+}

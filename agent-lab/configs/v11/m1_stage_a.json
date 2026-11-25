@@ -1,0 +1,41 @@
+{
+  "_doc": "M1 of docs/PLAN.md: stage A (task spec v1.0, 3.1) without training: oracle ceiling, HPC alone and recovery from perturbations (hpcpfc_lab/tasks/m1_check.py). model: as m0_torus2d.json (spec v1.1 defaults with the lab 2D scaffold).",
+  "model": {
+    "periods": [3, 4, 5],
+    "dim": 2,
+    "n_h": 400,
+    "conn_prob": 0.6,
+    "theta": 0.5,
+    "mask": "vhash",
+    "n_s": 128,
+    "n_items": 100,
+    "beta_clean": 20.0,
+    "write_rule": "rls",
+    "rls_delta": 0.01,
+    "write_grad": false,
+    "d_r": 16,
+    "beta_wta": 30.0,
+    "wta_scale": "module_mean_winner",
+    "dtype": "float64",
+    "lesion": "none"
+  },
+  "seq": {
+    "_doc": "task spec 3.1 and 5: loads L and D, training / test regions of the torus (x-range) and objects; see SeqParams in hpcpfc_lab/tasks/seq.py",
+    "lengths": [2, 3, 4, 6, 8, 12, 16, 24],
+    "delays": [0, 5, 20],
+    "regions": {"train": [0, 30], "test": [30, 60]},
+    "item_sets": {"train": [0, 80], "test": [80, 100]},
+    "query_slack": 4
+  },
+  "m1": {
+    "_doc": "episodes per (rule, L, D, region, item set) = one batch, so 128 x 3 delays x 2 regions x 2 item sets = 1536 per (rule, L); recovery: D = 0, training region and objects; see M1Params in hpcpfc_lab/tasks/m1_check.py",
+    "n_per_condition": 128,
+    "recovery_lengths": [4, 12, 24],
+    "n_recovery": 256,
+    "recovery_extra_per_L": 2,
+    "recovery_extra": 8,
+    "pass_acc": 0.95,
+    "scan_threshold": null
+  },
+  "seeds": [0, 1, 2]
+}

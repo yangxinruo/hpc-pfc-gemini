@@ -1,0 +1,67 @@
+{
+  "_doc": "v3-M4 preparation, part 2 (handoff 2026-11-15_v3-m4-prep.md): B1, B3, B4 on the route environment without training PFC (hpcpfc_lab/tasks/route_space.py, route_space_oracle.py, v3_m4_ceiling.py; scripts/v3_m4_ceiling.py). The model is a preset of hpcpfc_lab.model.config.PRESETS plus the changes in 'model'; the route settings are v3-M3's (configs/v3/m3_train.json). Definitions confirmed by the user 2026-11-16.",
+  "preset": "v3.3",
+  "model": {
+    "_doc": "n_a: CA1 cells, as v3-M3's training (an episode uses L + 2 <= 14).",
+    "n_a": 16
+  },
+  "route": {
+    "_doc": "RouteParams, as configs/v3/m3_train.json.",
+    "site_gap": 8,
+    "site_origin": 2,
+    "n_sites": 8,
+    "regions": {"train": [0, 4], "test": [4, 8]},
+    "lengths": [2, 3, 4, 6, 8, 12],
+    "delays": [0, 5, 20],
+    "b0_segments": [1, 2, 3],
+    "item_sets": {"train": [0, 100], "test": [80, 100]},
+    "resample_sets": ["train"],
+    "query_slack": 8,
+    "k_scale": 12,
+    "b2_far_frac": 0.5,
+    "read_radius": 2,
+    "max_redraw": 1000
+  },
+  "space": {
+    "_doc": "SpaceParams. me_segments: B1's and B3's delay, the sites the animal is carried over from END before it stops (0: it stays on END); the stop site may be empty (user 2026-11-16). B4's delay is route.delays. The questions are not filtered for the shortcuts that need no r (user 2026-11-16); they are flagged and reported apart.",
+    "me_segments": [0, 1, 2, 3],
+    "max_redraw": 1000
+  },
+  "controller": {
+    "_doc": "ControllerParams of the scripted controller (only blank_threshold is used by B1, B3, B4).",
+    "blank_threshold": 0.5
+  },
+  "ceiling": {
+    "_doc": "CeilingParams. The readers are trained on n_train episodes per (rule, L, delay) of the training region with L in train_lengths, and tested on n_eval fresh episodes per (rule, L, delay, region) with L in eval_lengths (L = 12 is reported apart). sources: the P_r whose r the readers get, relative to $HPC_PFC_RUNS: the learned ones the three v3-M3 checkpoints were trained with (seed 0, 1, 2), and the fitted formats of part 1 (x32, x32_16, and the control x64_32_16 whose r does not repeat); each scaled to RMS 1 of r as PFC reads it. readers_per, hidden, steps, batch, lr: v3-M2's reader settings.",
+    "train_lengths": [2, 3, 4, 6, 8],
+    "eval_lengths": [2, 3, 4, 6, 8, 12],
+    "n_train": 2048,
+    "n_eval": 512,
+    "batch_max": 512,
+    "items": "train",
+    "sources": {
+      "learned_s0": "lab/20261113-232951_v3_m0_exit1/exit1_v3.3_seed0.pt",
+      "learned_s1": "lab/20261113-232951_v3_m0_exit1/exit1_v3.3_seed1.pt",
+      "learned_s2": "lab/20261113-232951_v3_m0_exit1/exit1_v3.3_seed2.pt",
+      "x32": "lab/20261115-214705_v3_m4_exit1/exit1_x32.pt",
+      "x32_16": "lab/20261115-214705_v3_m4_exit1/exit1_x32_16.pt",
+      "x64_32_16": "lab/20261115-214705_v3_m4_exit1/exit1_x64_32_16.pt"
+    },
+    "rms": 1.0,
+    "readers_per": 2,
+    "hidden": [256, 256],
+    "steps": 12000,
+    "batch": 512,
+    "lr": 0.001,
+    "pass_acc": 0.95,
+    "h_tol": 1e-9,
+    "expect": [
+      "written before the first run (2026-11-16)",
+      "collect: the scripted controller is right on every episode of every (rule, L, delay, region), in 2 (B1) or 3 (B3, B4) steps, and the pointer is exactly on 'me', X (, Y) when PFC reads r there (h within 1e-9 of the lattice point's)",
+      "x32, x32_16: every reader at about 1.000 in the training region and in the test region, both read styles (the two regions give the reader the same r; on part 1's 'sites' these formats were at 1.000)",
+      "learned P_r (seeds 0 - 2): about 1.000 in the training region; in the test region B1 near part 1's 'sites' numbers for these seeds (0.52 - 0.68) or somewhat above (the task's pairs are closer together than all pairs of sites); B3 and B4 above B1 (2 and 4 answer classes; chance 0.5, 0.25); via_disp at least as good as direct in the test region (v1.2's finding), not sure here",
+      "control x64_32_16: does not carry over (as on 'sites', 0.52 - 0.56 for B1)",
+      "baselines without r: B3 'the later one on the route is nearer' about 0.75 - 0.8 pooled over the delays; B4 by the stored heading about 0.6 - 0.7; B1's most frequent answer below 0.1"
+    ]
+  }
+}

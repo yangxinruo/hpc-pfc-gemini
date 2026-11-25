@@ -1,0 +1,52 @@
+{
+  "_doc": "Pretrain exit 1's P_r on displacement (user 2026-11-07, after the M3 diagnosis: no strong anatomical MEC -> mPFC projection, so P_r is pretrained from CA3's h instead of reading MEC). model.exit1_decode's learned_P probe (P_r d_r x N_h with an MLP) names the displacement between two torus positions, pairs in the training region, 16000 steps as the M3 exit-1 check; the HPC of model seed 2 (the M2e-cue run M3 starts from). Then checks without PFC: a fresh MLP on the frozen r, and the learnability of the code at me / X / Y from as many room episodes as the M3 diagnosis used (source r, pretrained r, MEC phases). See scripts/v11_exit1_pretrain.py.",
+  "model": {
+    "periods": [3, 4, 5], "dim": 2, "n_h": 400, "conn_prob": 0.6, "theta": 0.5, "mask": "vhash", "n_s": 128,
+    "n_items": 100, "beta_clean": 20.0, "write_rule": "rls", "rls_delta": 0.01, "write_grad": false, "d_r": 16,
+    "beta_wta": 30.0, "wta_scale": "module_mean_winner", "dtype": "float64", "lesion": "none", "n_z": 128,
+    "d_read": 32, "noise_sigma": 0.05, "activity_cost": 0.0001, "tie_item_heads": true, "head_beta": 1.0,
+    "n_scale": 128.0, "blank_tau": 0.05
+  },
+  "model_seed": 2,
+  "source_checkpoint": "lab/20261106-011005_v11_m2e_cue_train_s2/checkpoints/final.pt",
+  "rooms": {
+    "sides": [5, 7, 9], "n_objects": [2, 4, 8, 16, 24], "walks": [0, 5, 20],
+    "regions": {"train": [0, 30], "test": [30, 60]},
+    "item_sets": {"train": [0, 80], "test": [80, 100], "all": [0, 100]}, "query_slack": 4, "disp_max": 8
+  },
+  "decode": {
+    "inputs": ["learned_P"],
+    "d_r": [16],
+    "targets": ["displacement"],
+    "regions": {"train": [0, 30], "test": [30, 60]},
+    "disp_max": 8,
+    "hidden": [256, 256],
+    "steps": 16000,
+    "batch": 512,
+    "lr": 0.001,
+    "n_eval": 20000
+  },
+  "diag": {
+    "split": {"region": "train", "items": "all", "embeddings": "episode"},
+    "sides": [5, 7, 9],
+    "n_objects": [2, 4, 8, 16],
+    "walks": [0, 5, 20],
+    "per_condition": 128,
+    "train_frac": 0.75,
+    "hidden": [256],
+    "probe_steps": 3000,
+    "probe_lr": 0.01,
+    "probe_wd": 0.0001,
+    "exit1_targets": ["displacement", "near", "near_disp", "direction", "direction_disp"],
+    "decode": {
+      "regions": {"train": [0, 30], "test": [30, 60]},
+      "disp_max": 8,
+      "hidden": [256, 256],
+      "steps": 16000,
+      "batch": 512,
+      "lr": 0.001,
+      "n_eval": 20000
+    }
+  },
+  "seed": 0
+}

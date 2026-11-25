@@ -22,6 +22,7 @@ RUNS_ENV = "HPC_PFC_RUNS"
 RUNS_DEFAULT = "~/Dev/runs/hpc_pfc"
 EXTERNAL_ENV = "HPC_PFC_EXTERNAL"
 EXTERNAL_DEFAULT = "~/Dev/external"
+COMMIT_ENV = "HPC_PFC_COMMIT"      # the commit of a code snapshot without .git (e.g. Hoffman2's code/ area)
 AREA = "lab"
 
 
@@ -52,9 +53,17 @@ def repo_root():
 
 
 def git_state(repo=None):
-    """Commit, branch and dirtiness. Untracked files count as dirty (new code lives there)."""
-    repo = Path(repo) if repo is not None else repo_root()
-    lines = _git(["status", "--porcelain", "--untracked-files=normal"], repo).splitlines()
+    """Commit, branch and dirtiness. Untracked files count as dirty (new code lives there).
+    Outside a git checkout (a code snapshot made by `git archive`, e.g. on the cluster) the commit is
+    $HPC_PFC_COMMIT, the branch "(snapshot)" and the code clean; without that variable it fails."""
+    try:
+        repo = Path(repo) if repo is not None else repo_root()
+        lines = _git(["status", "--porcelain", "--untracked-files=normal"], repo).splitlines()
+    except (RuntimeError, FileNotFoundError):
+        commit = os.environ.get(COMMIT_ENV)
+        if not commit:
+            raise
+        return {"commit": commit, "branch": "(snapshot)", "dirty": False, "modified": [], "untracked": []}
     modified = [l for l in lines if not l.startswith("??")]
     untracked = [l[3:] for l in lines if l.startswith("??")]
     return {
@@ -81,7 +90,6 @@ def write_run_meta(run_dir, config, seed, shared_task_version=None, extra=None, 
     the run does not use a shared task.
     """
     run_dir = Path(run_dir)
-    repo = Path(repo) if repo is not None else repo_root()
     state = git_state(repo)
     meta = {
         "commit": state["commit"],
@@ -99,6 +107,6 @@ def write_run_meta(run_dir, config, seed, shared_task_version=None, extra=None, 
     }
     if state["dirty"]:
         # Untracked files are listed in run_meta but are not part of the patch.
-        (run_dir / "uncommitted.patch").write_text(_git(["diff", "HEAD"], repo))
+        (run_dir / "uncommitted.patch").write_text(_git(["diff", "HEAD"], Path(repo) if repo is not None else repo_root()))
     (run_dir / "run_meta.json").write_text(json.dumps(meta, indent=2, default=str))
     return meta

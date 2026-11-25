@@ -1,0 +1,38 @@
+{
+  "_doc": "M1 exit-1 decoding check (docs/PLAN.md open choice 1, model spec 3.6 and 10.1): can a probe read relative position from two readouts and carry it from the training region x in [0, 30) to the test region [30, 60)? Inputs: r = P h learned / random (d_r 4-32), h itself, MEC phases (cos, sin), idealized place cells (control: 20 x 20 lattice, spacing 3, sigma 1.5). See hpcpfc_lab/model/exit1_decode.py.",
+  "model": {
+    "periods": [3, 4, 5],
+    "dim": 2,
+    "n_h": 400,
+    "conn_prob": 0.6,
+    "theta": 0.5,
+    "mask": "vhash",
+    "n_s": 128,
+    "n_items": 100,
+    "beta_clean": 20.0,
+    "write_rule": "rls",
+    "rls_delta": 0.01,
+    "write_grad": false,
+    "d_r": 16,
+    "beta_wta": 30.0,
+    "wta_scale": "module_mean_winner",
+    "dtype": "float64",
+    "lesion": "none"
+  },
+  "decode": {
+    "inputs": ["learned_P", "random_P", "h", "mec_phase", "place"],
+    "d_r": [4, 8, 16, 32],
+    "targets": ["order", "displacement"],
+    "regions": {"train": [0, 30], "test": [30, 60]},
+    "order_max_dx": 25,
+    "disp_max": 8,
+    "hidden": [256, 256],
+    "steps": 4000,
+    "batch": 512,
+    "lr": 0.001,
+    "n_eval": 20000,
+    "place_spacing": 3,
+    "place_sigma": 1.5
+  },
+  "seeds": [0, 1, 2]
+}

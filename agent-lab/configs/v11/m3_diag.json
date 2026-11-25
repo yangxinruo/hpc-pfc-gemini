@@ -1,0 +1,31 @@
+{
+  "_doc": "Why PFC does not learn B1, B3, B4 in M3 training (seed 0 stopped by its fail check at step 10000): no training. exit1: model.exit1_decode's MLP probe on r = P_r h with the checkpoint's P_r fixed (as the M3 exit-1 check, 16000 steps, regions train [0, 30), test [30, 60)). Episodes: PFC's own run on the training split, every (n, K <= 16, D_walk) of training; probes from the readouts PFC read at me, X, Y and from z at the last query step. See hpcpfc_lab/tasks/m3_diag.py.",
+  "source_run": "lab/20261107-000119_v11_m3_train_s0",
+  "seed": 0,
+  "diag": {
+    "checkpoints": ["step000000.pt", "final.pt"],
+    "rules": ["B1", "B2", "B3", "B4"],
+    "split": {"region": "train", "items": "all", "embeddings": "episode"},
+    "sides": [5, 7, 9],
+    "n_objects": [2, 4, 8, 16],
+    "walks": [0, 5, 20],
+    "per_condition": 128,
+    "batch_max": 128,
+    "train_frac": 0.75,
+    "hidden": [256],
+    "probe_steps": 3000,
+    "probe_lr": 0.01,
+    "probe_wd": 0.0001,
+    "ridge_alpha": 1.0,
+    "exit1_targets": ["displacement", "near", "near_disp", "direction", "direction_disp"],
+    "decode": {
+      "regions": {"train": [0, 30], "test": [30, 60]},
+      "disp_max": 8,
+      "hidden": [256, 256],
+      "steps": 16000,
+      "batch": 512,
+      "lr": 0.001,
+      "n_eval": 20000
+    }
+  }
+}

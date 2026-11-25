@@ -1,0 +1,18 @@
+{
+  "_doc": "v3-M4 preparation, part 1 (handoff 2026-11-15_v3-m4-prep.md; scripts/v3_m4_swap_r.py): the trained PFC of a finished v3-M3 run evaluated with exit 1's P_r replaced by a fitted fixed format, no training. The evaluation is the one of configs/v3/m3_ablate.json (the run's final evaluation, same random stream, so every condition and the ablation runs get the same episodes); the model, the tasks and the checkpoint are the run's.",
+  "resample_sets": ["train", "test"],
+  "_doc_resample_sets": "route.resample_sets of the evaluation: test objects drawn afresh per episode (user 2026-11-15), as in configs/v3/m3_ablate.json.",
+  "splits": ["train", "test_region"],
+  "_doc_splits": "the evaluated splits, in the run's order, as in configs/v3/m3_ablate.json.",
+  "final_n": null,
+  "_doc_final_n": "episodes per (rule, L, delay, split); null: the run's eval.final_n (200, i.e. 600 per (rule, L, split)).",
+  "formats_run": "20261115-214705_v3_m4_exit1",
+  "_doc_formats_run": "a run of scripts/v3_m4_exit1.py under $HPC_PFC_RUNS/lab; its exit1_<format>.pt are the P_r swapped in. h does not depend on the model's seed (the place-cell CA3's fields are fixed and the grid's phase offsets cancel), so one fitted P_r serves every seed.",
+  "formats": ["x32", "x32_16", "x64_32_16"],
+  "rms": 1.0,
+  "_doc_rms": "each fitted P_r is multiplied by one constant so that the RMS of r over all lattice points and all d_r = 16 components is this number, the definition the run's own P_r was scaled with (configs/v3/m3_train.json, exit1.rms). The formats leave 4 to 8 components at 0, so their non-zero components are larger than the run's own (agent's choice; the alternative is to match the RMS of the non-zero components).",
+  "expect": [
+    "written before the first run (2026-11-15), the planning session's expectation, not measured before: with x32 and x32_16 the two regions have about the same number of wrong episodes (the test region's r is the training region's), and the total is not much above the run's own (235 / 318 of 54000 over the three seeds); the nearest measured case is r replaced by another episode's (235 / 287)",
+    "PFC's weights on r were trained with another r, so the new r is an input PFC has never seen; that the six tasks do not use r (r = 0: 217 / 223) does not guarantee that an unfamiliar r is ignored"
+  ]
+}

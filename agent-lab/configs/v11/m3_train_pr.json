@@ -1,0 +1,348 @@
+{
+  "_doc": "M3 training with exit 1's P_r pretrained on displacement and frozen (user 2026-11-07, after the diagnosis lab/20261107-145207_v11_m3_diag: with the source P_r, B1, B3, B4 stayed at chance and PFC kept no earlier readout; no strong direct MEC -> mPFC projection, so P_r is pretrained from h, objective two-point displacement, frozen in training). Everything else as m3_train.json. exit1.match_rms: the pretrained weight is rescaled so that the RMS of r over all torus positions equals the source checkpoint's (PFC's input scale unchanged).",
+  "model": {
+    "_doc": "as m2e_cue_train.json plus blank_tau (user 2026-11-06: give BLANK; agent's form: x_rec = 0, the simplest; alternatives: a BLANK marker row of E, or nu as a PFC input)",
+    "periods": [
+      3,
+      4,
+      5
+    ],
+    "dim": 2,
+    "n_h": 400,
+    "conn_prob": 0.6,
+    "theta": 0.5,
+    "mask": "vhash",
+    "n_s": 128,
+    "n_items": 100,
+    "beta_clean": 20.0,
+    "write_rule": "rls",
+    "rls_delta": 0.01,
+    "write_grad": false,
+    "d_r": 16,
+    "beta_wta": 30.0,
+    "wta_scale": "module_mean_winner",
+    "dtype": "float64",
+    "lesion": "none",
+    "n_z": 128,
+    "d_read": 32,
+    "noise_sigma": 0.05,
+    "activity_cost": 0.0001,
+    "tie_item_heads": true,
+    "head_beta": 1.0,
+    "n_scale": 128.0,
+    "blank_tau": 0.05
+  },
+  "seq": {
+    "_doc": "as m1_stage_a.json; k_scale: the token carries k / 24; item set 'all': every object (training with resample_items)",
+    "lengths": [
+      2,
+      3,
+      4,
+      6,
+      8,
+      12,
+      16,
+      24
+    ],
+    "delays": [
+      0,
+      5,
+      20
+    ],
+    "regions": {
+      "train": [
+        0,
+        30
+      ],
+      "test": [
+        30,
+        60
+      ]
+    },
+    "item_sets": {
+      "train": [
+        0,
+        80
+      ],
+      "test": [
+        80,
+        100
+      ],
+      "all": [
+        0,
+        100
+      ]
+    },
+    "query_slack": 4,
+    "k_scale": 24
+  },
+  "rooms": {
+    "_doc": "RoomParams (tasks/room.py) as m3_stage_b.json; item set 'all' for training with resample_items, 'test' (80-99, fixed E) for object generalization",
+    "sides": [
+      5,
+      7,
+      9
+    ],
+    "n_objects": [
+      2,
+      4,
+      8,
+      16,
+      24
+    ],
+    "walks": [
+      0,
+      5,
+      20
+    ],
+    "regions": {
+      "train": [
+        0,
+        30
+      ],
+      "test": [
+        30,
+        60
+      ]
+    },
+    "item_sets": {
+      "train": [
+        0,
+        80
+      ],
+      "test": [
+        80,
+        100
+      ],
+      "all": [
+        0,
+        100
+      ]
+    },
+    "query_slack": 4,
+    "disp_max": 8
+  },
+  "train": {
+    "_doc": "stage A (TrainParams) as m2e_cue_train.json, smaller: 32 episodes of A1, A2, A3, A5 plus 16 A4 per step (agent's choice: stage A is kept, not learned anew)",
+    "rules": [
+      "A1",
+      "A2",
+      "A3",
+      "A4",
+      "A5"
+    ],
+    "delays": [
+      0,
+      5,
+      20
+    ],
+    "region": "train",
+    "items": "all",
+    "batch": 32,
+    "lr": 0.001,
+    "grad_clip": 1.0,
+    "lambda_aux": 1.0,
+    "k_max": 8,
+    "mask_unseen_items": false,
+    "resample_items": true,
+    "rl_rules": [
+      "A4"
+    ],
+    "rl_batch": 16,
+    "rl_weight": 1.0,
+    "rl_entropy_cmd": 0.01,
+    "rl_entropy_cue": 0.0,
+    "rl_baseline_decay": 0.9,
+    "rl_baseline_init": 0.5,
+    "lr_warmup": 500,
+    "rl_cue_label": 1.0
+  },
+  "rooms_train": {
+    "_doc": "RoomTrainParams (tasks/m3_train.py): 64 room episodes per step, (rule, n, K, D_walk) uniform; K = 24 only in evaluation, D_walk = 0 included (user 2026-11-06)",
+    "rules": [
+      "B0",
+      "B1",
+      "B2",
+      "B3",
+      "B4"
+    ],
+    "sides": [
+      5,
+      7,
+      9
+    ],
+    "n_objects": [
+      2,
+      4,
+      8,
+      16
+    ],
+    "walks": [
+      0,
+      5,
+      20
+    ],
+    "batch": 64,
+    "region": "train",
+    "items": "all"
+  },
+  "curriculum": {
+    "_doc": "stop rule (tasks/m3_train.py check_stop; agent's choice as M2c-M2e-cue): every stage-A (rule, L) of levels[0] and every room (rule, n, K) of training >= criterion on the training split at patience evaluations in a row, then consolidate_steps more; fail_check: at step 10000 a room rule averaging below 0.7 over its (n, K) stops the run for discussion",
+    "levels": [
+      [
+        2,
+        3,
+        4,
+        6,
+        8,
+        12,
+        16
+      ]
+    ],
+    "criterion": 0.9,
+    "patience": 3,
+    "consolidate_steps": 3000,
+    "max_steps": 40000,
+    "require_pass_at_stop": true,
+    "fail_check": [
+      {
+        "rule": "B0",
+        "step": 10000,
+        "below": 0.7
+      },
+      {
+        "rule": "B1",
+        "step": 10000,
+        "below": 0.7
+      },
+      {
+        "rule": "B2",
+        "step": 10000,
+        "below": 0.7
+      },
+      {
+        "rule": "B3",
+        "step": 10000,
+        "below": 0.7
+      },
+      {
+        "rule": "B4",
+        "step": 10000,
+        "below": 0.7
+      }
+    ]
+  },
+  "eval": {
+    "_doc": "stage A (EvalParams, tasks/m2_train.py) as M2e-cue; periodic_splits: the splits of the periodic evaluation (the final one runs every split)",
+    "lengths": [
+      2,
+      3,
+      4,
+      6,
+      8,
+      12,
+      16,
+      24
+    ],
+    "splits": {
+      "train": {
+        "region": "train",
+        "items": "all",
+        "k": "train",
+        "embeddings": "episode"
+      },
+      "test_region": {
+        "region": "test",
+        "items": "all",
+        "k": "train",
+        "embeddings": "episode"
+      },
+      "test_items": {
+        "region": "train",
+        "items": "test",
+        "k": "train",
+        "embeddings": "fixed"
+      },
+      "test_both": {
+        "region": "test",
+        "items": "test",
+        "k": "train",
+        "embeddings": "fixed"
+      },
+      "k_extrap": {
+        "region": "train",
+        "items": "all",
+        "k": "extrap",
+        "embeddings": "episode"
+      }
+    },
+    "curriculum_split": "train",
+    "every": 500,
+    "n": 32,
+    "final_n": 200,
+    "batch_max": 128,
+    "periodic_splits": [
+      "train"
+    ]
+  },
+  "rooms_eval": {
+    "_doc": "RoomEvalParams (tasks/m3_train.py): K = 24 beyond training; test objects only where the set has K objects (K <= 16)",
+    "n_objects": [
+      2,
+      4,
+      8,
+      16,
+      24
+    ],
+    "splits": {
+      "train": {
+        "region": "train",
+        "items": "all",
+        "embeddings": "episode"
+      },
+      "test_region": {
+        "region": "test",
+        "items": "all",
+        "embeddings": "episode"
+      },
+      "test_items": {
+        "region": "train",
+        "items": "test",
+        "embeddings": "fixed"
+      },
+      "test_both": {
+        "region": "test",
+        "items": "test",
+        "embeddings": "fixed"
+      }
+    },
+    "periodic_splits": [
+      "train"
+    ],
+    "n": 32,
+    "final_n": 200
+  },
+  "run": {
+    "_doc": "RunParams: latest.pt every checkpoint_every steps (resume), step<N>.pt every keep_every steps (diagnostics)",
+    "checkpoint_every": 250,
+    "keep_every": 1000,
+    "log_every": 50
+  },
+  "init": {
+    "_doc": "the start (user 2026-11-06): seed 2's M2e-cue final.pt (step 13000; A4 >= 0.997 on every split), path relative to $HPC_PFC_RUNS; the HPC is built with model_seed; every training seed starts from it",
+    "model_seed": 2,
+    "run": "lab/20261106-011005_v11_m2e_cue_train_s2",
+    "checkpoint": "final.pt"
+  },
+  "seeds": [
+    0,
+    1,
+    2
+  ],
+  "exit1": {
+    "_doc": "scripts/v11_exit1_pretrain.py, configs/v11/exit1_pretrain.json (model seed 2, probe seed 0, 16000 steps: displacement train 1.000, test 0.992)",
+    "pretrained": "lab/20261107-153250_v11_exit1_pretrain/exit1.pt",
+    "freeze": true,
+    "match_rms": true
+  }
+}

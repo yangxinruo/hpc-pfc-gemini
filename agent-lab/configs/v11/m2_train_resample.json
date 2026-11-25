@@ -1,0 +1,184 @@
+{
+  "_doc": "M2b, variant resample_items (user 2026-11-04, after the M2b runs with mask_unseen_items: the trained PFC did not name test objects): as m2_train.json, but every training episode draws fresh object embeddings (the markers BEGIN, END, FLOOR stay), objects come from all 100 indices, and mask_unseen_items is off. Evaluation: train / test_region / k_extrap use fresh embeddings (the training distribution); test_items and test_both use the fixed E's rows 80-99, vectors training never shows. See tasks/mixed.py resample_items.",
+  "model": {
+    "periods": [
+      3,
+      4,
+      5
+    ],
+    "dim": 2,
+    "n_h": 400,
+    "conn_prob": 0.6,
+    "theta": 0.5,
+    "mask": "vhash",
+    "n_s": 128,
+    "n_items": 100,
+    "beta_clean": 20.0,
+    "write_rule": "rls",
+    "rls_delta": 0.01,
+    "write_grad": false,
+    "d_r": 16,
+    "beta_wta": 30.0,
+    "wta_scale": "module_mean_winner",
+    "dtype": "float64",
+    "lesion": "none",
+    "n_z": 128,
+    "d_read": 32,
+    "noise_sigma": 0.05,
+    "activity_cost": 0.0001,
+    "tie_item_heads": true,
+    "head_beta": 1.0,
+    "n_scale": 128.0
+  },
+  "seq": {
+    "_doc": "as m1_stage_a.json; k_scale: the token carries k / 24; item set 'all': every object (training with resample_items)",
+    "lengths": [
+      2,
+      3,
+      4,
+      6,
+      8,
+      12,
+      16,
+      24
+    ],
+    "delays": [
+      0,
+      5,
+      20
+    ],
+    "regions": {
+      "train": [
+        0,
+        30
+      ],
+      "test": [
+        30,
+        60
+      ]
+    },
+    "item_sets": {
+      "train": [
+        0,
+        80
+      ],
+      "test": [
+        80,
+        100
+      ],
+      "all": [
+        0,
+        100
+      ]
+    },
+    "query_slack": 4,
+    "k_scale": 24
+  },
+  "train": {
+    "_doc": "TrainParams (tasks/train.py); lengths is set by the curriculum level. k_max: A3's k <= 8 in training (task spec 5). resample_items: every episode draws fresh object embeddings (user 2026-11-04); objects from all 100 indices (an index carries no identity across episodes), so no mask",
+    "rules": [
+      "A1",
+      "A3"
+    ],
+    "delays": [
+      0,
+      5,
+      20
+    ],
+    "region": "train",
+    "items": "all",
+    "batch": 64,
+    "lr": 0.001,
+    "grad_clip": 1.0,
+    "lambda_aux": 1.0,
+    "k_max": 8,
+    "mask_unseen_items": false,
+    "resample_items": true
+  },
+  "curriculum": {
+    "_doc": "CurriculumParams (tasks/curriculum.py): level 0 trains L in {2, 3, 4}, each later level adds one length; widen after `patience` evaluations in a row with every (rule, L) of the level >= criterion on the training split; stop consolidate_steps after the last level passes, or at max_steps",
+    "levels": [
+      [
+        2,
+        3,
+        4
+      ],
+      [
+        6
+      ],
+      [
+        8
+      ],
+      [
+        12
+      ],
+      [
+        16
+      ]
+    ],
+    "criterion": 0.9,
+    "patience": 3,
+    "consolidate_steps": 3000,
+    "max_steps": 40000
+  },
+  "eval": {
+    "_doc": "EvalParams (tasks/m2_train.py): every `every` steps, n episodes per (rule, L, split) spread over D; final: final_n per (rule, L, D, split). k: 'train' = k <= k_max, 'extrap' = k in (k_max, L] (A3, L > k_max); embeddings: 'episode' = fresh object embeddings per episode, 'fixed' = the model's E (rows 80-99 for the test objects)",
+    "lengths": [
+      2,
+      3,
+      4,
+      6,
+      8,
+      12,
+      16,
+      24
+    ],
+    "splits": {
+      "train": {
+        "region": "train",
+        "items": "all",
+        "k": "train",
+        "embeddings": "episode"
+      },
+      "test_region": {
+        "region": "test",
+        "items": "all",
+        "k": "train",
+        "embeddings": "episode"
+      },
+      "test_items": {
+        "region": "train",
+        "items": "test",
+        "k": "train",
+        "embeddings": "fixed"
+      },
+      "test_both": {
+        "region": "test",
+        "items": "test",
+        "k": "train",
+        "embeddings": "fixed"
+      },
+      "k_extrap": {
+        "region": "train",
+        "items": "all",
+        "k": "extrap",
+        "embeddings": "episode"
+      }
+    },
+    "curriculum_split": "train",
+    "every": 250,
+    "n": 64,
+    "final_n": 200,
+    "batch_max": 128
+  },
+  "run": {
+    "_doc": "RunParams: checkpoints/latest.pt every checkpoint_every steps; a log line every log_every steps",
+    "checkpoint_every": 500,
+    "log_every": 50
+  },
+  "seeds": [
+    0,
+    1,
+    2
+  ]
+}

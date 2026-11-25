@@ -1,0 +1,218 @@
+{
+  "_doc": "M2e (model spec 8, task spec 5; user 2026-11-05): add A4 (whether X or Y came first, answer only) to the PFC trained on A1, A2, A3, A5 in M2c. M2d found no backward beta at which the answer's gradient through HPC points to better commands or cues, so A4's commands and cues are trained by REINFORCE (reward = the answer is right, a per-L moving-average baseline); on A4's rows the executed choices carry no straight-through gradient (user 2026-11-05: cut on A4 only, the other rules as in M2c), so A4's answer cross-entropy trains the answer head, the GRU and the readers. A1, A2, A3, A5 stay in the mix with the auxiliary loss. Each seed starts from its M2c run's final.pt (parameters; a fresh Adam with a 500-step learning-rate warmup); resample_items stays on. Otherwise as m2c_train.json.",
+  "model": {
+    "periods": [
+      3,
+      4,
+      5
+    ],
+    "dim": 2,
+    "n_h": 400,
+    "conn_prob": 0.6,
+    "theta": 0.5,
+    "mask": "vhash",
+    "n_s": 128,
+    "n_items": 100,
+    "beta_clean": 20.0,
+    "write_rule": "rls",
+    "rls_delta": 0.01,
+    "write_grad": false,
+    "d_r": 16,
+    "beta_wta": 30.0,
+    "wta_scale": "module_mean_winner",
+    "dtype": "float64",
+    "lesion": "none",
+    "n_z": 128,
+    "d_read": 32,
+    "noise_sigma": 0.05,
+    "activity_cost": 0.0001,
+    "tie_item_heads": true,
+    "head_beta": 1.0,
+    "n_scale": 128.0
+  },
+  "seq": {
+    "_doc": "as m1_stage_a.json; k_scale: the token carries k / 24; item set 'all': every object (training with resample_items)",
+    "lengths": [
+      2,
+      3,
+      4,
+      6,
+      8,
+      12,
+      16,
+      24
+    ],
+    "delays": [
+      0,
+      5,
+      20
+    ],
+    "regions": {
+      "train": [
+        0,
+        30
+      ],
+      "test": [
+        30,
+        60
+      ]
+    },
+    "item_sets": {
+      "train": [
+        0,
+        80
+      ],
+      "test": [
+        80,
+        100
+      ],
+      "all": [
+        0,
+        100
+      ]
+    },
+    "query_slack": 4,
+    "k_scale": 24
+  },
+  "train": {
+    "_doc": "TrainParams (tasks/train.py); lengths is set by the curriculum (one level: every L <= 16). Each batch: `batch` episodes of A1, A2, A3, A5 with (rule, L, D) drawn uniformly (about 16 per rule, as in M2c) plus rl_batch A4 episodes with (L, D) drawn uniformly. rl_*: REINFORCE for A4 (tasks/reinforce.py; agent's training details 2026-11-05): weight of L_rl, entropy bonus on the command distribution only (the cue's is 0), baseline per L with decay 0.9 starting at chance 0.5. lr_warmup: the learning rate rises linearly to lr over the first 500 steps (agent 2026-11-05: starting from M2c's Adam state, the old rules' commands lost their sharpness within 70 steps and the auxiliary command loss's gradient through HPC spiked to 1e7; a fresh Adam reached 145, with the warmup 5)",
+    "rules": [
+      "A1",
+      "A2",
+      "A3",
+      "A4",
+      "A5"
+    ],
+    "delays": [
+      0,
+      5,
+      20
+    ],
+    "region": "train",
+    "items": "all",
+    "batch": 64,
+    "lr": 0.001,
+    "grad_clip": 1.0,
+    "lambda_aux": 1.0,
+    "k_max": 8,
+    "mask_unseen_items": false,
+    "resample_items": true,
+    "rl_rules": [
+      "A4"
+    ],
+    "rl_batch": 32,
+    "rl_weight": 1.0,
+    "rl_entropy_cmd": 0.01,
+    "rl_entropy_cue": 0.0,
+    "rl_baseline_decay": 0.9,
+    "rl_baseline_init": 0.5,
+    "lr_warmup": 500
+  },
+  "curriculum": {
+    "_doc": "CurriculumParams (tasks/curriculum.py): a single level with every L <= 16 for every rule (user 2026-11-05). 'Stable': every (rule, L) >= criterion on the training split at `patience` evaluations in a row, then consolidate_steps more steps; require_pass_at_stop: the stop also waits for an evaluation that passes (agent 2026-11-05: M2b saw whole-model collapses with loss spikes); max_steps caps it. Every rule including A4 has to pass (user 2026-11-05: criterion 0.9 as for the other rules). fail_check (user 2026-11-05): at step 10000, if A4's training-split accuracy averaged over L is below 0.7, or averaged over L 8, 12, 16 is below 0.7 (added at step 3000 of the first runs: L 2-4 pass from PFC's own memory), stop and discuss the fallback (the comparison oracle supervising A4, then removed)",
+    "levels": [
+      [
+        2,
+        3,
+        4,
+        6,
+        8,
+        12,
+        16
+      ]
+    ],
+    "criterion": 0.9,
+    "patience": 3,
+    "consolidate_steps": 3000,
+    "max_steps": 40000,
+    "require_pass_at_stop": true,
+    "fail_check": [
+      {
+        "rule": "A4",
+        "step": 10000,
+        "below": 0.7
+      },
+      {
+        "rule": "A4",
+        "step": 10000,
+        "below": 0.7,
+        "lengths": [
+          8,
+          12,
+          16
+        ]
+      }
+    ]
+  },
+  "eval": {
+    "_doc": "EvalParams (tasks/m2_train.py): every `every` steps, n episodes per (rule, L, split) spread over D; final: final_n per (rule, L, D, split). k: 'train' = k <= k_max, 'extrap' = k in (k_max, L] (A3, L > k_max); embeddings: 'episode' = fresh object embeddings per episode, 'fixed' = the model's E (rows 80-99 for the test objects). A4 rows also record what PFC does (tasks/reinforce.py trajectory_stats)",
+    "lengths": [
+      2,
+      3,
+      4,
+      6,
+      8,
+      12,
+      16,
+      24
+    ],
+    "splits": {
+      "train": {
+        "region": "train",
+        "items": "all",
+        "k": "train",
+        "embeddings": "episode"
+      },
+      "test_region": {
+        "region": "test",
+        "items": "all",
+        "k": "train",
+        "embeddings": "episode"
+      },
+      "test_items": {
+        "region": "train",
+        "items": "test",
+        "k": "train",
+        "embeddings": "fixed"
+      },
+      "test_both": {
+        "region": "test",
+        "items": "test",
+        "k": "train",
+        "embeddings": "fixed"
+      },
+      "k_extrap": {
+        "region": "train",
+        "items": "all",
+        "k": "extrap",
+        "embeddings": "episode"
+      }
+    },
+    "curriculum_split": "train",
+    "every": 250,
+    "n": 64,
+    "final_n": 200,
+    "batch_max": 128
+  },
+  "run": {
+    "_doc": "RunParams: checkpoints/latest.pt every checkpoint_every steps (resume); step<N>.pt every keep_every steps, kept for diagnostics (aligned with the evaluations); a log line every log_every steps",
+    "checkpoint_every": 500,
+    "keep_every": 250,
+    "log_every": 50
+  },
+  "init": {
+    "_doc": "each seed starts from its M2c run (user 2026-11-05); paths relative to $HPC_PFC_RUNS; parameters only, a fresh optimizer with the warmup in train.lr_warmup (M2c's Adam state was tried first and made the gradient explode, see train._doc), the step count starts at 0",
+    "checkpoint": "final.pt",
+    "optimizer": false,
+    "runs": {
+      "0": "lab/20261105-032725_v11_m2c_train_s0",
+      "1": "lab/20261105-032727_v11_m2c_train_s1",
+      "2": "lab/20261105-032729_v11_m2c_train_s2"
+    }
+  },
+  "seeds": [
+    0,
+    1,
+    2
+  ]
+}

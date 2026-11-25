@@ -1,0 +1,189 @@
+{
+  "_doc": "M2c (task spec 5, model spec 8-9; user 2026-11-05): add A2 (the item after X) and A5 (backward replay) to the PFC trained on A1 and A3 in M2b; A1 and A3 stay in the mix. Each seed starts from its own M2b resample_items run's final.pt (parameters only, a fresh optimizer) and keeps the variant resample_items. Every L <= 16 from the start for every rule (no widening: M2b showed that A1's END-stopping gave way to a timer while long L were untrained). A3's k extrapolation is recorded as a finding and still tested on k_extrap. Otherwise as m2_train_resample.json.",
+  "model": {
+    "periods": [
+      3,
+      4,
+      5
+    ],
+    "dim": 2,
+    "n_h": 400,
+    "conn_prob": 0.6,
+    "theta": 0.5,
+    "mask": "vhash",
+    "n_s": 128,
+    "n_items": 100,
+    "beta_clean": 20.0,
+    "write_rule": "rls",
+    "rls_delta": 0.01,
+    "write_grad": false,
+    "d_r": 16,
+    "beta_wta": 30.0,
+    "wta_scale": "module_mean_winner",
+    "dtype": "float64",
+    "lesion": "none",
+    "n_z": 128,
+    "d_read": 32,
+    "noise_sigma": 0.05,
+    "activity_cost": 0.0001,
+    "tie_item_heads": true,
+    "head_beta": 1.0,
+    "n_scale": 128.0
+  },
+  "seq": {
+    "_doc": "as m1_stage_a.json; k_scale: the token carries k / 24; item set 'all': every object (training with resample_items)",
+    "lengths": [
+      2,
+      3,
+      4,
+      6,
+      8,
+      12,
+      16,
+      24
+    ],
+    "delays": [
+      0,
+      5,
+      20
+    ],
+    "regions": {
+      "train": [
+        0,
+        30
+      ],
+      "test": [
+        30,
+        60
+      ]
+    },
+    "item_sets": {
+      "train": [
+        0,
+        80
+      ],
+      "test": [
+        80,
+        100
+      ],
+      "all": [
+        0,
+        100
+      ]
+    },
+    "query_slack": 4,
+    "k_scale": 24
+  },
+  "train": {
+    "_doc": "TrainParams (tasks/train.py); lengths is set by the curriculum (one level: every L <= 16). Each episode's (rule, L, D) is drawn uniformly, so every rule is about a quarter of a batch. k_max: A3's k <= 8 in training (task spec 5). resample_items: as in M2b (user 2026-11-04)",
+    "rules": [
+      "A1",
+      "A2",
+      "A3",
+      "A5"
+    ],
+    "delays": [
+      0,
+      5,
+      20
+    ],
+    "region": "train",
+    "items": "all",
+    "batch": 64,
+    "lr": 0.001,
+    "grad_clip": 1.0,
+    "lambda_aux": 1.0,
+    "k_max": 8,
+    "mask_unseen_items": false,
+    "resample_items": true
+  },
+  "curriculum": {
+    "_doc": "CurriculumParams (tasks/curriculum.py): a single level with every L <= 16 for every rule (user 2026-11-05). 'Stable': every (rule, L) >= criterion on the training split at `patience` evaluations in a row, then consolidate_steps more steps; require_pass_at_stop: the stop also waits for an evaluation that passes (agent 2026-11-05: M2b saw whole-model collapses with loss spikes); max_steps caps it",
+    "levels": [
+      [
+        2,
+        3,
+        4,
+        6,
+        8,
+        12,
+        16
+      ]
+    ],
+    "criterion": 0.9,
+    "patience": 3,
+    "consolidate_steps": 3000,
+    "max_steps": 40000,
+    "require_pass_at_stop": true
+  },
+  "eval": {
+    "_doc": "EvalParams (tasks/m2_train.py): every `every` steps, n episodes per (rule, L, split) spread over D; final: final_n per (rule, L, D, split). k: 'train' = k <= k_max, 'extrap' = k in (k_max, L] (A3, L > k_max); embeddings: 'episode' = fresh object embeddings per episode, 'fixed' = the model's E (rows 80-99 for the test objects)",
+    "lengths": [
+      2,
+      3,
+      4,
+      6,
+      8,
+      12,
+      16,
+      24
+    ],
+    "splits": {
+      "train": {
+        "region": "train",
+        "items": "all",
+        "k": "train",
+        "embeddings": "episode"
+      },
+      "test_region": {
+        "region": "test",
+        "items": "all",
+        "k": "train",
+        "embeddings": "episode"
+      },
+      "test_items": {
+        "region": "train",
+        "items": "test",
+        "k": "train",
+        "embeddings": "fixed"
+      },
+      "test_both": {
+        "region": "test",
+        "items": "test",
+        "k": "train",
+        "embeddings": "fixed"
+      },
+      "k_extrap": {
+        "region": "train",
+        "items": "all",
+        "k": "extrap",
+        "embeddings": "episode"
+      }
+    },
+    "curriculum_split": "train",
+    "every": 250,
+    "n": 64,
+    "final_n": 200,
+    "batch_max": 128
+  },
+  "run": {
+    "_doc": "RunParams: checkpoints/latest.pt every checkpoint_every steps (resume); step<N>.pt every keep_every steps, kept for diagnostics (aligned with the evaluations); a log line every log_every steps",
+    "checkpoint_every": 500,
+    "keep_every": 250,
+    "log_every": 50
+  },
+  "init": {
+    "_doc": "each seed starts from its M2b resample_items run (user 2026-11-05); paths relative to $HPC_PFC_RUNS; parameters only, the optimizer starts fresh, the step count starts at 0",
+    "checkpoint": "final.pt",
+    "runs": {
+      "0": "lab/20261104-203356_v11_m2b_resample_s0",
+      "1": "lab/20261104-203358_v11_m2b_resample_s1",
+      "2": "lab/20261104-203400_v11_m2b_resample_s2"
+    }
+  },
+  "seeds": [
+    0,
+    1,
+    2
+  ]
+}

@@ -1,0 +1,28 @@
+{
+  "_doc": "v3-M2 of docs/PLAN.md (v3.x 探索线), part 2: exit 1, r = P_r h (hpcpfc_lab/model/v3_m2_exit1.py; model spec v3.3 section 7). No PFC: readers (MLPs) name the displacement between two places from r at both. The model is a preset of hpcpfc_lab.model.config.PRESETS plus the changes in 'model' (none: v3.3 as it is); its seed is the P_r seed, as in v3-M0's check 15 (the lattice CA3 does not depend on it).",
+  "preset": "v3.3",
+  "model": {},
+  "exit1": {
+    "_doc": "see Exit1M2Params. p_seeds: the learned P_r, pretrained on two-point displacements over the whole square and frozen (user 2026-11-13); those saved by v3-M0 in reuse_run (a run directory under $HPC_PFC_RUNS/lab: seeds 0-4) are loaded, the others are pretrained here by the same procedure. readers_per: readers per (P_r, target) trained in the training region only; one more 'ceiling' reader is trained on the whole square. targets: 'cells' is v3-M0's question (two cells at most disp_max apart, x inside the region); 'sites' is the route tasks' geometry (two landmark sites of the region's site columns, displacement in sites). formats: fixed formats of r fitted by ridge regression, measured only, not adopted (user 2026-11-14): 'linear' = r is (x, y); 'periodic' = cos / sin of x and y at periodic_periods (all shorter than the training region is wide). hidden, steps, batch, lr, n_eval: v3-M0's values. pass_acc: a P_r carries over on a target when every reader's test accuracy is at least this.",
+    "code": "v3.3",
+    "p_seeds": [0, 1, 2, 3, 4, 5, 6, 7, 8, 9],
+    "reuse_run": "20261113-232951_v3_m0_exit1",
+    "readers_per": 3,
+    "targets": ["cells", "sites"],
+    "formats": ["linear", "periodic"],
+    "cells_regions": {"train": [0, 30], "test": [30, 60]},
+    "site_regions": {"train": [0, 4], "test": [4, 8]},
+    "site_gap": 8,
+    "site_origin": 2,
+    "n_sites": 8,
+    "disp_max": 8,
+    "hidden": [256, 256],
+    "steps": 12000,
+    "batch": 512,
+    "lr": 0.001,
+    "n_eval": 20000,
+    "periodic_periods": [12.0, 16.0, 20.0, 24.0],
+    "ridge": 1e-6,
+    "pass_acc": 0.95
+  }
+}
