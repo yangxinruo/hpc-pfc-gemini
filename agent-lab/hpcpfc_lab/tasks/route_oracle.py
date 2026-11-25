@@ -138,8 +138,9 @@ class RouteOracle:
     Call each once per step, label first."""
 
     def __init__(self, batch: RouteBatch, model, prm: ControllerParams = ControllerParams()):
-        if model.cfg.memory != "slots" or model.cfg.heading != "landmark":
-            raise ValueError("the route controller needs memory 'slots' with heading 'landmark' (model spec v3.3)")
+        if not model.cfg.has_ca1_layer or model.cfg.heading != "landmark":
+            raise ValueError("the route controller needs memory 'slots' or 'fields' with heading 'landmark' (model "
+                             "specs v3.3, v3.4)")
         self.batch, self.model, self.prm = batch, model, prm
         sp = special_tokens(batch.n_items)
         self.BEGIN, self.END, self.NONE = sp["BEGIN"], sp["END"], sp["FLOOR"]

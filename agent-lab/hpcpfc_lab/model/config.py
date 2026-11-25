@@ -11,6 +11,10 @@ switches of those specs are all fields here, but only their default values are i
 specified value is rejected with "not implemented yet". The field defaults that v1.2 and v2.0 use (mec, memory,
 ca3_code, phasor_periods) are unchanged, so ModelConfig() is still v1.2 and ModelConfig(mec="phasor") still v2.0; the
 defaults of v3.1, v3.2 and v3.3 are the named PRESETS (preset_config).
+
+v3.4-M0 (model spec v3.4 sections 4 and 9) adds the CA1 fields layer (memory = "fields", model.ca1_fields) with its
+field_* fields and jump_decode, and the preset "v3.4". The context pathway (spec section 5) and the GRU's write gate
+(section 6) are fields here with their "off" values only (SWITCHES); "v3.3" is unchanged.
 """
 
 from __future__ import annotations
@@ -28,11 +32,14 @@ WRITE_RULES = ("rls", "hebb")
 WTA_SCALES = ("module_mean_winner", "none")
 LESIONS = ("none", "pfc_alone")
 DTYPES = {"float64": torch.float64, "float32": torch.float32}
-MEMORY_KINDS = ("linear", "slots")
+MEMORY_KINDS = ("linear", "slots", "fields")
+CA1_LAYERS = ("slots", "fields")     # the memories made of CA1 cells: PFC reads blank and the headings from them
+FIELD_READOUTS = ("logistic", "divisive", "raw")
 CA3_CODES = ("random", "lattice")
 HEADING_KINDS = ("off", "landmark")
 
 # Switches of the v3.x specs: field -> (implemented values, values the specs name but nothing implements yet).
+# The last five are v3.4's (spec section 9): the jump's way back to MEC, the context pathway, the GRU's write gate.
 SWITCHES = {
     "slot_mismatch": (("soft",), ("conj",)),
     "slot_gain_source": (("command",), ("pfc",)),
@@ -49,10 +56,16 @@ SWITCHES = {
     "page_source": (("task",), ("pfc",)),
     "clock": (("off",), ("phasor", "ramp")),
     "clock_rewrite": (("stamp",), ("append",)),
+    "jump_decode": (("centres", "stored"), ("ridge",)),
+    "context": (("off",), ("paths", "gain")),
+    "context_code": (("onehot",), ("vector",)),
+    "context_query": (("current",), ("all",)),
+    "pfc_write": ((False,), (True,)),
 }
 
 # Named defaults of each model version as changes to ModelConfig() (v3.2 spec section 1: v3.1 is a switch value of
-# v3.2; v3.3 spec section 1: v3.2 is a set of switch values of v3.3; v3.3 spec 4.5: the dense switch).
+# v3.2; v3.3 spec section 1: v3.2 is a set of switch values of v3.3; v3.3 spec 4.5: the dense switch; v3.4 spec
+# section 1: v3.3 is the switch values memory = "slots", context = "off", pfc_write = False of v3.4).
 PRESETS = {
     "v1.2": {},
     "v2.0": {"mec": "phasor"},
@@ -64,6 +77,8 @@ PRESETS = {
              "phasor_periods": (16.0, 22.6, 32.0, 45.2, 64.0)},
     "v3.3-dense": {"mec": "phasor", "memory": "slots", "ca3_code": "lattice",
                    "phasor_periods": (16.0, 22.6, 32.0, 45.2, 64.0), "slot_beta_h": 122.0, "slot_tau_h": 0.967},
+    "v3.4": {"mec": "phasor", "memory": "fields", "ca3_code": "lattice",
+             "phasor_periods": (16.0, 22.6, 32.0, 45.2, 64.0)},
 }
 
 
@@ -145,11 +160,29 @@ class ModelConfig:
     blank_to_pfc:     PFC reads the null weight a_0 of the query by position
     heading:          "landmark" (v3.3 spec section 5): a CA1 cell also stores the entry heading (written when a
                       percept write allocates it) and the departure heading (the real move of the next step), read by
-                      the same query by position, 4 more numbers for PFC | "off". Only with memory = "slots"
+                      the same query by position, 4 more numbers for PFC | "off". Only with memory "slots" or "fields"
     the other switches (slot_mismatch .. clock_rewrite, slot_gain_t, page_periods, page_gain): see SWITCHES and model
                       spec v3.1 section 8; only the defaults are implemented
 
-    Place-cell CA3 (ca3_code = "lattice", v3.2 spec section 3; needs mec = "phasor" and memory = "slots"):
+    CA1 fields layer (memory = "fields", v3.4; model.ca1_fields, model spec v3.4 section 4). One CA1 cell per CA3 cell
+    (ModelConfig.ca1_cells = ca3_cells); it needs mec = "phasor" and ca3_code = "lattice". It reads slot_beta_h,
+    slot_tau_h, slot_beta_x, slot_tau_x, slot_tau_write (same meaning and values as v3.3), blank_to_pfc and heading;
+    n_a, slot_key_nnz, slot_jump_gain_h and the slot_* switches are not used:
+    field_readout:    how the raw readout of strength s = |W h / |h|| is passed on, b = f(s): "logistic" (default),
+                      sigmoid(slot_beta_h (s - slot_tau_h)) | "divisive", min(1, (1 + c) s / (s + c)) with
+                      c = field_div_const (s / (s + c) with field_div_norm False) | "raw", min(s, 1). The two
+                      alternatives are controls of check E; their formulas are the agent's (the spec names them only)
+    field_div_const, field_div_norm:  c and the scaling to b = 1 at s = 1 of "divisive"
+    field_skip_eps:   a write whose error |x - W h / |h|| is at most this is skipped (the content is already there)
+    jump_decode:      how a recalled CA1 pattern gets back to MEC: "centres" (default), fixed weights, each cell
+                      projects the grid code at its field centre | "stored", the grid state is stored on CA1 -> MEC
+                      synapses when a memory is created (v3.3's V_g; exact) | "ridge" is not implemented
+    context, context_paths, context_code, context_query, field_conj_gain:  the context pathway (spec section 5),
+                      v3.4-M1; only "off" (and a gain of 0) is implemented
+    pfc_write:        True: the GRU has a write-gate head (spec section 6), v3.4-M2; not implemented. PFC's write
+                      itself (step 2b) acts whenever a controller gives a write gate, as in v3.3
+
+    Place-cell CA3 (ca3_code = "lattice", v3.2 spec section 3; needs mec = "phasor" and memory "slots" or "fields"):
     ca3_code:         "random" (v2.0, v3.1, default): dense Gaussian W_hg, quantile threshold | "lattice": cell i has a
                       field centre p_i, W_hg[i] = g(p_i) / n_waves and a constant threshold; n_h and phasor_active are
                       not used (the number of cells follows from the centre lattice: ModelConfig.ca3_cells)
@@ -223,6 +256,17 @@ class ModelConfig:
     ca3_offset: float = 0.25
     ca3_margin: float = 4.0
     ca3_theta: float = 0.72
+    field_readout: str = "logistic"
+    field_div_const: float = 0.5
+    field_div_norm: bool = True
+    field_skip_eps: float = 1e-6
+    jump_decode: str = "centres"
+    context: str = "off"
+    context_paths: int = 1
+    context_code: str = "onehot"
+    context_query: str = "current"
+    field_conj_gain: float = 0.0
+    pfc_write: bool = False
 
     def __post_init__(self):
         object.__setattr__(self, "periods", tuple(int(p) for p in self.periods))
@@ -241,16 +285,27 @@ class ModelConfig:
             if value in implemented:
                 continue
             if value in specified:
-                raise ValueError(f"{name} = {value!r} is specified (model spec v3.1 - v3.3) but not implemented yet; "
+                raise ValueError(f"{name} = {value!r} is specified (model spec v3.1 - v3.4) but not implemented yet; "
                                  f"implemented: {implemented}")
             raise ValueError(f"unknown {name} {value!r}; expected one of {implemented + specified}")
         if self.slot_gain_t != 0:
             raise ValueError("slot_gain_t needs the clock, which is not implemented yet")
-        if self.memory == "slots" and self.mec != "phasor":
-            raise ValueError("memory 'slots' needs mec 'phasor' (the jump target is normalized pair by pair)")
-        if self.ca3_code == "lattice" and (self.mec != "phasor" or self.memory != "slots"):
-            raise ValueError("ca3_code 'lattice' needs mec 'phasor' and memory 'slots' (it has no W_gh for the "
-                             "linear memory's jump)")
+        if self.memory in CA1_LAYERS and self.mec != "phasor":
+            raise ValueError(f"memory {self.memory!r} needs mec 'phasor' (the jump target is normalized pair by pair)")
+        if self.ca3_code == "lattice" and (self.mec != "phasor" or self.memory not in CA1_LAYERS):
+            raise ValueError("ca3_code 'lattice' needs mec 'phasor' and memory 'slots' or 'fields' (it has no W_gh "
+                             "for the linear memory's jump)")
+        if self.memory == "fields" and self.ca3_code != "lattice":
+            raise ValueError("memory 'fields' needs ca3_code 'lattice' (one CA1 cell per place cell of CA3; the jump "
+                             "goes back to MEC through the cells' field centres)")
+        if self.field_readout not in FIELD_READOUTS:
+            raise ValueError(f"unknown field_readout {self.field_readout!r}; expected one of {FIELD_READOUTS}")
+        if self.field_div_const <= 0 or self.field_skip_eps < 0:
+            raise ValueError("need field_div_const > 0 and field_skip_eps >= 0")
+        if self.field_conj_gain != 0:
+            raise ValueError("field_conj_gain is specified (model spec v3.4 section 5.4) but not implemented yet")
+        if self.context_paths < 1:
+            raise ValueError("need context_paths >= 1")
         if self.n_a < 1 or self.slot_key_nnz < 0:
             raise ValueError("need n_a >= 1 and slot_key_nnz >= 0")
         if min(self.slot_beta_h, self.slot_beta_x) <= 0 or self.slot_jump_gain_h < 0:
@@ -296,15 +351,28 @@ class ModelConfig:
         return len(lattice_axis(self.ca3_spacing, self.ca3_offset, self.ca3_margin, self.phasor_side)) ** 2
 
     @property
+    def has_ca1_layer(self) -> bool:
+        """The memory is a layer of CA1 cells ("slots" or "fields"): PFC reads the blank signal and the headings."""
+        return self.memory in CA1_LAYERS
+
+    @property
+    def ca1_cells(self) -> int:
+        """N_a: n_a for the slot layer; for the fields layer one cell per CA3 cell (ca3_cells). 0 without CA1 cells."""
+        if self.memory == "fields":
+            return self.ca3_cells
+        return self.n_a if self.memory == "slots" else 0
+
+    @property
     def tau_write(self) -> float:
-        """Position threshold of a slot write: slot_tau_write, or slot_tau_h when it is None."""
+        """Position threshold of a slot write, and the strength below which a fields write creates a memory:
+        slot_tau_write, or slot_tau_h when it is None."""
         return self.slot_tau_h if self.slot_tau_write is None else self.slot_tau_write
 
     @property
     def n_hpc_scalars(self) -> int:
-        """Numbers PFC reads from CA1 besides x_rec and r: the mismatch n; with memory "slots" also the null weight
-        a_0 (blank_to_pfc) and the two headings (heading "landmark", 4 numbers)."""
-        if self.memory != "slots":
+        """Numbers PFC reads from CA1 besides x_rec and r: the mismatch n; with a layer of CA1 cells (memory "slots"
+        or "fields") also the blank signal a_0 (blank_to_pfc) and the two headings (heading "landmark", 4 numbers)."""
+        if not self.has_ca1_layer:
             return 1
         return 1 + int(self.blank_to_pfc) + (4 if self.heading == "landmark" else 0)
 
@@ -313,7 +381,7 @@ class ModelConfig:
 
 
 def preset_config(name: str, **changes) -> ModelConfig:
-    """The defaults of a model version (PRESETS: "v1.2", "v2.0", "v3.1", "v3.2", "v3.3", "v3.3-dense"), with
+    """The defaults of a model version (PRESETS: "v1.2", "v2.0", "v3.1", "v3.2", "v3.3", "v3.3-dense", "v3.4"), with
     further changes on top."""
     if name not in PRESETS:
         raise ValueError(f"unknown preset {name!r}; expected one of {tuple(PRESETS)}")

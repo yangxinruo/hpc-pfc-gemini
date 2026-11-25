@@ -1,0 +1,36 @@
+{
+  "_doc": "v3.4-M0 of model spec v3.4 (section 10), checks C and D: the scripted controllers of the nine route tasks through the complete step(), and what PFC reads step by step, fields layer against slot layer (hpcpfc_lab/tasks/v34_m0_check.py). The six route tasks run on v3-M1's conditions and random stream (configs/v3/m1.json: the same 82 944 episodes per seed), B1, B3, B4 on v3-M4's ceiling conditions and stream (configs/v3/m4_space.json: 180 224 episodes per seed).",
+  "arms": [
+    {"name": "v3.3", "preset": "v3.3", "model": {"n_a": 16}, "judged": false, "note": "control: the slot layer with 16 cells, as the training configs (an episode uses L + 2 <= 14; 16 cells read the same as 512 to rounding, scripts/v3_m3_check.py check 'pipeline')"},
+    {"name": "v3.4", "preset": "v3.4", "judged": true, "note": "the default: field_readout logistic, jump_decode centres"},
+    {"name": "v3.4 stored", "preset": "v3.4", "model": {"jump_decode": "stored"}, "judged": true, "note": "jump_decode stored: exact jumps"}
+  ],
+  "route": {
+    "_doc": "task spec v2.0, as configs/v3/m1.json",
+    "site_gap": 8, "site_origin": 2, "n_sites": 8,
+    "regions": {"train": [0, 4], "test": [4, 8]},
+    "lengths": [2, 3, 4, 6, 8, 12], "delays": [0, 5, 20], "b0_segments": [1, 2, 3],
+    "item_sets": {"train": [0, 100], "test": [80, 100]}, "resample_sets": ["train"],
+    "query_slack": 8, "k_scale": 12, "b2_far_frac": 0.5, "read_radius": 2, "max_redraw": 1000
+  },
+  "space": {"_doc": "B1, B3, B4, as configs/v3/m4_space.json", "me_segments": [0, 1, 2, 3], "max_redraw": 1000},
+  "controller": {"_doc": "v3-M1's controller (rejoin 'strict')", "blank_threshold": 0.5, "heading_min": 0.5, "lost_after": 6},
+  "v34_tasks": {
+    "_doc": "V34TaskParams. controller_arms: the scripted controller runs on these (check D). readout_arms: these are given the commands the control executed and compared with it step by step (check C). space_*: the sizes of v3-M4's ceiling.",
+    "n_per_condition": 64,
+    "control": "v3.3",
+    "controller_arms": ["v3.3", "v3.4"],
+    "readout_arms": ["v3.4 stored", "v3.4"],
+    "space_arms": ["v3.3", "v3.4", "v3.4 stored"],
+    "n_bins": 6, "blank_threshold": 0.5, "tol_heading": 0.01,
+    "space_train_lengths": [2, 3, 4, 6, 8], "space_eval_lengths": [2, 3, 4, 6, 8, 12],
+    "space_n_train": 2048, "space_n_eval": 512, "space_batch_max": 512, "h_tol": 1e-09
+  },
+  "expect": [
+    "written 2026-11-22 before the full runs, from spec v3.4 sections 4.2 and 10; a smoke run on seed 0 with 2 lengths and 16 episodes per condition had been seen",
+    "D: the scripted controller is right on every episode of every condition on the fields layer with its defaults: 82 944 of 82 944 on the six route tasks, 180 224 of 180 224 on B1, B3, B4, per seed; it never needs more steps than the task gives, never leaves its track or loses a walk; the study leaves the route's items and headings on the landmarks. B1, B3, B4: the pointer decodes to 'me', X (, Y) when PFC reads r; h there equals the lattice point's to 1e-9 on v3.3 and on 'v3.4 stored', and is about 1e-2 off on v3.4 (the jump lands 0.067 cells from the landmark: expected, by construction, not a failure)",
+    "C, 'v3.4 stored' against v3.3 (same commands, same pointer positions to rounding), by distance from the nearest landmark (spec 4.2's table): 0, 1, 2 cells: the blank signal is the same to 3 decimals (mean difference <= 0.001, largest about 0.003); 3 cells (the edge of the field): mean difference 0.06, largest 0.25, and 'blank < 0.5' differs on about 24% of the states; 4 cells (half way): mean 0.07, largest 0.22; the item decoded from x_rec is never different where both read one",
+    "C, 'v3.4' (default) against v3.3: as above with a little more spread at the edge (after the first jump the pointer is 0.067 cells off), and r differs after a jump by a few percent"
+  ],
+  "seeds": [0, 1, 2]
+}

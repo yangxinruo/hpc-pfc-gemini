@@ -49,8 +49,8 @@ class SpaceOracle:
     Call each once per step, label first."""
 
     def __init__(self, batch: SpaceBatch, model, prm: ControllerParams = ControllerParams()):
-        if model.cfg.memory != "slots":
-            raise ValueError("the route controllers need memory 'slots' (model spec v3.3)")
+        if not model.cfg.has_ca1_layer:
+            raise ValueError("the route controllers need memory 'slots' or 'fields' (model specs v3.3, v3.4)")
         self.batch, self.model, self.prm = batch, model, prm
         self.E = batch.E_tensor(model.cfg.torch_dtype, model.cortex.E.device)
         B, n = batch.B, batch.n_show

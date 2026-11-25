@@ -1,0 +1,37 @@
+{
+  "_doc": "v3.4-M0 of model spec v3.4 (section 10): the checks without training on the model alone (hpcpfc_lab/model/v34_m0_check.py; check A: tests/test_v34_slots_unchanged.py). An arm is a preset of hpcpfc_lab.model.config.PRESETS plus changes. The v3.3 preset (CA1 slot layer) runs beside the v3.4 preset (CA1 fields layer) as the control; 'v3.4 stored' is the switch value that stores the grid state on CA1 -> MEC synapses (exact jumps), to tell 'the readouts changed' from 'the landing point moved'.",
+  "arms": [
+    {"name": "v3.4", "preset": "v3.4", "judged": true, "note": "the default: field_readout logistic, jump_decode centres"},
+    {"name": "v3.4 stored", "preset": "v3.4", "model": {"jump_decode": "stored"}, "judged": true, "note": "jump_decode stored"},
+    {"name": "v3.3", "preset": "v3.3", "judged": false, "note": "control: the slot layer, 512 cells"}
+  ],
+  "v3_m0": {
+    "_doc": "the layout (landmark sites 8 cells apart, 8 x 8 of them) and the sizes of the gradient check and the Turing machines, as configs/v3/m0.json (V3M0Params)",
+    "site_gap": 8, "site_origin": 2, "n_sites": 8, "sparse_empty": 8,
+    "tm_bits": 8, "tm_lengths": [4, 8, 12, 16], "tm_strings": 200,
+    "grad_batch": 2, "grad_logit_scale": 3.0, "grad_fd_eps": 1e-06, "grad_answer_beta": 10.0, "grad_walk_sites": 6
+  },
+  "v34_m0": {
+    "_doc": "V34M0Params. tol_*: the pass lines suggested in spec section 10.",
+    "write_len": 20, "write_first": 5, "write_random": 400, "write_marks": [20, 100, 400],
+    "jump_counts": [8, 16, 32, 64], "jump_walk": 6,
+    "heading_routes": 8, "heading_len": 12,
+    "noise_jitter": [0.1, 0.25, 0.5], "noise_phase": [0.05, 0.1, 0.2], "noise_trials": 20,
+    "dense_gaps": [8, 6, 4, 3, 2], "dense_side": 5,
+    "slope_pairs": 6,
+    "tol_jump_dist": 0.1, "tol_jump_key": 0.999, "tol_heading": 0.01, "tol_noise": 0.95, "tol_fd": 1e-06,
+    "tol_slope_cos": 0.5, "tol_slope_ratio": [0.1, 10.0]
+  },
+  "expect": [
+    "written 2026-11-22 before the full runs, from the numbers of spec v3.4 sections 4 and 10 (numpy scratch scripts, one draw of objects, not through step()); smoke runs on seed 0 during development had been seen for B, F, G, H, I, J, K",
+    "A: every recorded array of the v3.3 preset (387 arrays, 3 seeds) is bit-identical to the reference written at f9d6ef2",
+    "B (v3.4): the first write is read back on all 20 landmarks (cosine 1 to 1e-9); the same content again leaves the memory object untouched, 20 of 20; one rewrite reads the new content at once (cosine 1.000 with the new item, about +-0.1 with the old one: the correlation of two random patterns); the other places' synapses do not change by a bit and their readouts not at all; after 20 / 100 / 400 random rewrites every landmark reads its latest content. v3.3: the same, except that the other places' readouts change at about 1e-7 (its softmax leaks a little weight to the rewritten cell)",
+    "F (v3.4): every jump lands 0.067 cells from its landmark, the same offset (+0.048, +0.047) on every site, whether 8 or 64 items are stored; the cosine of CA1's activity there with the landmark's is 0.9997; the right item is read; a cue that was never stored leaves the pointer on its lattice point. v3.4 stored and v3.3: the landing is exact (below 1e-9)",
+    "G: the headings read on every landmark equal the route's to about 3e-4 (b = 0.9997 on a landmark), also after a jump; rewriting contents and passing again leave the heading synapses bit-identical",
+    "H: hits and blanks 1.00 in every condition up to a position jitter of 0.5 cells and a phase noise of 0.2 rad (v3.3 measured 1.00; the fields layer weighs a memory by the same position score)",
+    "I (report only): v3.4 reads its own item with cosine 1.00 at 8 cells, about 0.90 at 4, about 0.71 at 3, and fails at 2 (scratch check 11-14); v3.3 stays right down to 3 or 4 cells. How the jumps hold up below 8 cells was not measured before",
+    "J: finite differences equal autograd to 1e-6 relative; the gradient reaches every command; between two landmarks the change of x_rec predicted by the gradient has the direction of the real one-cell change and 0.1 - 10 times its size (0 on the landmark itself, the top of the field)",
+    "K: the 8-bit counter does 255 of 255 increments right and halts by overflow; palindromes of length 4, 8, 12, 16 all right, the pointer never lost"
+  ],
+  "seeds": [0, 1, 2]
+}

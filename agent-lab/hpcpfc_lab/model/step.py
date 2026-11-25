@@ -36,6 +36,19 @@ takes the place of W_sh, W_hs, nu and clean, in the same order within a step (_s
     write  percept write at the arrival cell (no-op on a match, overwrite on a mismatch, allocate on a blank);
            a newly allocated cell gets the entry heading
     r      = P h
+
+v3.4 (ModelConfig.memory = "fields"; model spec v3.4 sections 4 and 7): the CA1 fields layer (model.ca1_fields) in the
+slot layer's place, the same order within a step (_step_fields). CA1's activity is h; with k = h / |h|:
+
+    2b     PFC's write, as above: W <- W + (x_cue - W k) k^T at the place it has just read (no heading)
+    2c     the real move of this step is the departure heading of the memory created by last step's percept write
+    g      = move(g, cmd_moves) + cmd_jump normalize((1 - a^x_0) normalize(W_gh a^x) + a^x_0 g)
+             a^x: query by content, a softmax over the cells that hold something; W_gh fixed (jump_decode "centres")
+    x_hat  = W k;  s = |x_hat|;  b = f(s)                       f: logistic by default (field_readout)
+    x_rec  = b x_hat / s;  blank = 1 - b;  n = 1 - b cos(x_hat, x);  v_in, v_out = (b / s) V_in k, (b / s) V_out k
+    write  percept write W <- W + (x_perc - W k) k^T (nothing changes on a match); where it creates a memory
+           (s <= tau_write before it) the entry heading is written too
+    r      = P h                                               exit 1 reads CA1's activity, which is h here
 """
 
 from __future__ import annotations
@@ -50,6 +63,7 @@ from torch import nn
 from hpcpfc_lab.model import fastweights as fwm
 from hpcpfc_lab.model.build import FixedWeights, PhasorFixed
 from hpcpfc_lab.model.ca1 import compare
+from hpcpfc_lab.model.ca1_fields import FieldMemory, FieldParams
 from hpcpfc_lab.model.ca1_slots import SlotMemory, SlotParams
 from hpcpfc_lab.model.ca3 import CA3
 from hpcpfc_lab.model.config import ModelConfig
@@ -90,6 +104,9 @@ class HPCModel(nn.Module):
         with torch.no_grad():
             self.exit1.weight.copy_(torch.randn(cfg.d_r, n_h, generator=gen, dtype=dtype) / np.sqrt(n_h))
         self.slot_prm = SlotParams.from_config(cfg) if cfg.memory == "slots" else None
+        self.field_prm = FieldParams.from_config(cfg) if cfg.memory == "fields" else None
+        if cfg.memory == "fields":   # CA1 -> MEC, fixed: cell i projects the grid code at its field centre
+            self.register_buffer("ca1_W_gh", self.mec.encode(fixed.centres).T.clone(), persistent=False)
         self.ca3_centres = getattr(fixed, "centres", None)   # (N_h, 2) field centres of the lattice code (numpy)
 
     @property
@@ -113,15 +130,29 @@ class HPCModel(nn.Module):
         return SlotMemory.empty(batch, c.n_a, self.n_h, self.n_s, self.mec.n_g, self.slot_prm, key_nnz=c.slot_key_nnz,
                                 heading=c.heading == "landmark", dtype=c.torch_dtype, device=self.cortex.E.device)
 
+    def empty_fields(self, batch: int) -> FieldMemory:
+        """A cleared CA1 fields memory (memory = "fields")."""
+        c = self.cfg
+        return FieldMemory.empty(batch, self.n_h, self.n_s, self.field_prm, heading=c.heading == "landmark",
+                                 n_g=self.mec.n_g if c.jump_decode == "stored" else 0, dtype=c.torch_dtype,
+                                 device=self.cortex.E.device)
+
     def init_state(self, start_pos) -> State:
         """Start of an episode at positions start_pos (B, 2): MEC there, fast weights cleared.
 
         memory "slots": the readouts are those of the empty memory: x_rec = 0, blank = 1 and n = 1 (nothing is stored
-        here), headings 0, no newly allocated cell."""
+        here), headings 0, no newly allocated cell. memory "fields": the same, read from the empty memory by the
+        step's own formula (blank = 1 - f(0), which is 1 - 3e-4 for the logistic readout)."""
         g = self.mec.encode(np.asarray(start_pos).reshape(-1, 2))
         h = self.ca3.address(g)
         B = g.shape[0]
         zeros = torch.zeros(B, self.n_s, dtype=g.dtype, device=g.device)
+        if self.cfg.memory == "fields":
+            mem = self.empty_fields(B)
+            rd = mem.read(h, zeros)
+            return State(g=g, h=h, x_perc=zeros, x_rec=rd.x_rec, r=self.exit1(h), n=rd.n, W_sh=None, W_hs=None,
+                         mem=mem, blank=rd.blank, v_in=rd.v_in, v_out=rd.v_out,
+                         new_cell=torch.full((B,), -1, dtype=torch.long, device=g.device))
         if self.cfg.memory == "slots":
             one = torch.ones(B, dtype=g.dtype, device=g.device)
             v0 = torch.zeros(B, 2, dtype=g.dtype, device=g.device) if self.cfg.heading == "landmark" else None
@@ -155,12 +186,14 @@ class State:
     W_sh: FastWeight | None  # memory "linear" (None with the slot memory)
     W_hs: FastWeight | None
     z: torch.Tensor | None = None   # PFC hidden state (None for the stub)
-    # memory "slots" (v3.x); all None with the linear memory
-    mem: SlotMemory | None = None          # the CA1 cells' fast synapses
-    blank: torch.Tensor | None = None      # (B,) null weight a_0 of the query by position
+    # memory "slots" and "fields" (v3.x); all None with the linear memory
+    mem: SlotMemory | FieldMemory | None = None   # the CA1 cells' fast synapses
+    blank: torch.Tensor | None = None      # (B,) null weight a_0 of the query by position (fields: 1 - b)
     v_in: torch.Tensor | None = None       # (B, 2) entry heading read at this place (heading "landmark")
     v_out: torch.Tensor | None = None      # (B, 2) departure heading
-    new_cell: torch.Tensor | None = None   # (B,) long: the cell this step's percept write allocated, -1 if none
+    new_cell: torch.Tensor | None = None   # (B,) long: the cell this step's percept write allocated, -1 if none.
+    #                                        fields: >= 0 where that write created a memory (the most active cell
+    #                                        there; the memory itself is on all the cells active at this h)
 
     def expand(self, batch: int) -> State:
         """A batch-1 state as `batch` identical episodes (views, no copy), e.g. one study phase
@@ -189,7 +222,7 @@ class StepInput:
     sample: torch.Tensor | None = None  # (B,) bool, subset of hard: command and cue drawn from their softmax
     drift: torch.Tensor | None = None   # (B, 2) extra displacement in cells added to this step's move, real or
     #                                     commanded (path-integration noise given by a check; a jump is not displaced).
-    #                                     Phasor MEC with memory "slots" only; the model itself has no noise
+    #                                     Phasor MEC with memory "slots" or "fields" only; the model has no noise
 
     @classmethod
     def make(cls, t: int, batch: int, obs=-1, move=-1, write=False, token=None, query=False) -> StepInput:
@@ -225,16 +258,20 @@ class StepOut:
     pfc: PFCOut | None = None   # PFC's raw output (logits before the straight-through argmax), for the losses
     nu: torch.Tensor | None = None   # (B,) address novelty of h before the step's write (only with cfg.blank_tau)
     a: torch.Tensor | None = None        # (B, N_a + 1) slot memory: activity of the query by position (before the write)
-    a_jump: torch.Tensor | None = None   # (B, N_a + 1) slot memory: activity of the query by content (the jump);
-    #                                      None if every element moved for real
+    a_jump: torch.Tensor | None = None   # (B, N_a + 1) slot / fields memory: activity of the query by content (the
+    #                                      jump); None if every element moved for real
+    s: torch.Tensor | None = None        # (B,) fields memory: strength |W h / |h|| of the read by position (before
+    #                                      the write); its `a` is None (CA1's activity is State.h)
 
 
 def step(model: HPCModel, pfc, st: State, inp: StepInput, relaxed: bool = False) -> tuple[State, StepOut]:
     """One time step. relaxed=True replaces every argmax by its softmax (finite-difference checks only)."""
     if model.cfg.memory == "slots":
         return _step_slots(model, pfc, st, inp, relaxed)
+    if model.cfg.memory == "fields":
+        return _step_fields(model, pfc, st, inp, relaxed)
     if inp.drift is not None:
-        raise ValueError("StepInput.drift is only implemented for memory 'slots'")
+        raise ValueError("StepInput.drift is only implemented for memory 'slots' and 'fields'")
     cfg, mec, ca3, cortex = model.cfg, model.mec, model.ca3, model.cortex
     pfc_alone = (cfg.lesion == "pfc_alone" and inp.query is not None and bool(inp.query.any()))
 
@@ -372,3 +409,89 @@ def _step_slots(model: HPCModel, pfc, st: State, inp: StepInput, relaxed: bool =
                 v_in=v_in, v_out=v_out, new_cell=new_cell)
     return new, StepOut(cmd=cmd, cue=cue, x_cue=x_cue, s_hat=None, e=None, y=out.y, u=None, pfc=out, a=a,
                         a_jump=a_jump)
+
+
+def _step_fields(model: HPCModel, pfc, st: State, inp: StepInput, relaxed: bool = False) -> tuple[State, StepOut]:
+    """One time step with the CA1 fields memory (memory = "fields"; model spec v3.4 section 7). The same order and
+    the same inputs of PFC as _step_slots; CA1's activity is h."""
+    cfg, mec, ca3, cortex = model.cfg, model.mec, model.ca3, model.cortex
+    heading = cfg.heading == "landmark"
+    stored = cfg.jump_decode == "stored"
+    pfc_alone = (cfg.lesion == "pfc_alone" and inp.query is not None and bool(inp.query.any()))
+
+    # 1. PFC reads last step's readouts (x_perc, x_rec, r, n, blank, headings) and issues commands
+    out = pfc(without_hpc(st, inp.query) if pfc_alone else st, inp)
+    cmd = choose(out.cmd_logits, inp.hard, inp.sample, relaxed)
+    cue = choose(out.cue_logits, inp.hard, inp.sample, relaxed)
+
+    # 2. S, superficial layer
+    seen = inp.obs >= 0
+    x_perc = cortex.perc(inp.obs, inp.E)
+    x_cue = cortex.cue(cue, inp.E)
+    has_move = inp.move >= 0
+    mem = st.mem
+
+    # 2b. PFC's write at the place it has just read (st.h), before the move: the content x_cue, no heading. The gate
+    #     is a hard choice; it has no effect on a step with an observation, nor on the lesioned steps of pfc_alone.
+    #     (Only scripted controllers give a gate; the GRU's write head is cfg.pfc_write, v3.4-M2.)
+    if out.w_logits is not None:
+        gate = (out.w_logits.argmax(dim=-1) == 1) & ~seen
+        if pfc_alone:
+            gate = gate & ~inp.query
+        if bool(gate.any()):
+            hw, gw, xw = (st.h, st.g, x_cue) if cfg.write_grad else (st.h.detach(), st.g.detach(), x_cue.detach())
+            mem, _ = mem.write(hw, xw, gate, g=gw if stored else None)
+
+    # 2c. departure heading: the real move of this step goes to the memory created by last step's percept write, on
+    #     the cells active there (st.h). A real "stay" is not a departure, and it is too late one step after.
+    if heading:
+        v_move = mec.velocities[inp.move.clamp(min=0)]
+        leaving = (st.new_cell >= 0) & has_move & inp.write & (v_move != 0).any(dim=-1)
+        if bool(leaving.any()):
+            mem = mem.write_out(st.h if cfg.write_grad else st.h.detach(), v_move, leaving)
+
+    # 3. MEC: a real move overrides PFC's command
+    a_jump = None
+    if bool(has_move.all()):
+        g = mec.shift(st.g, inp.move)
+        if inp.drift is not None:
+            g = mec.displace(g, inp.drift)
+    else:
+        g_move = mec.move(st.g, cmd[:, :N_MOVES])
+        if inp.drift is not None:
+            g_move = mec.displace(g_move, inp.drift)
+        a_jump = mem.recall(x_cue)
+        # back to MEC through the fixed W_gh (or the stored grid codes); nothing found: the pointer stays
+        target = mec.jump(mem.read_g(a_jump, model.ca1_W_gh))
+        g_jump = mec.jump((1.0 - a_jump[:, :1]) * target + a_jump[:, :1] * st.g)
+        g = g_move + cmd[:, JUMP:JUMP + 1] * g_jump
+        if bool(has_move.any()):
+            g_real = mec.shift(st.g, inp.move.clamp(min=0))
+            if inp.drift is not None:
+                g_real = mec.displace(g_real, inp.drift)
+            g = torch.where(has_move.unsqueeze(-1), g_real, g)
+        if pfc_alone:   # PFC's commands have no effect on MEC
+            g = torch.where((inp.query & ~has_move).unsqueeze(-1), st.g, g)
+
+    # 4. CA3 address; CA1 is its copy
+    h = ca3.address(g)
+
+    # 5. CA1, read by position: exit 2, blank, mismatch and the headings from the one raw readout W h / |h|
+    x = torch.where(seen.unsqueeze(-1), x_perc, x_cue)        # what EC3 carries: the comparison target
+    rd = mem.read(h, x)
+
+    # 6. percept write at the arrival place; where it creates a memory the entry heading is written too
+    new_cell = torch.full_like(inp.obs, -1)
+    wmask = seen & inp.write
+    if bool(wmask.any()):
+        hw, gw, sw = (h, g, x_perc) if cfg.write_grad else (h.detach(), g.detach(), x_perc.detach())
+        entry = mec.velocities[inp.move.clamp(min=0)] * has_move.unsqueeze(-1).to(g.dtype) if heading else None
+        mem, created = mem.write(hw, sw, wmask, v_in=entry, g=gw if stored else None)
+        new_cell = torch.where(created, hw.argmax(dim=-1), new_cell)
+
+    # 7. exit 1, read by PFC at t + 1: CA1's activity, which is h
+    r = model.exit1(h)
+    new = State(g=g, h=h, x_perc=x_perc, x_rec=rd.x_rec, r=r, n=rd.n, W_sh=None, W_hs=None, z=out.z, mem=mem,
+                blank=rd.blank, v_in=rd.v_in, v_out=rd.v_out, new_cell=new_cell)
+    return new, StepOut(cmd=cmd, cue=cue, x_cue=x_cue, s_hat=None, e=None, y=out.y, u=None, pfc=out, a_jump=a_jump,
+                        s=rd.s)

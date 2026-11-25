@@ -6,6 +6,7 @@ and the exit-1 decoding probe; the stage-A tasks and oracles are in hpcpfc_lab.t
 v2-M0 (the v2.0 line, docs/PLAN.md "v2.0 探索线") adds the phasor MEC behind the same step() (ModelConfig.mec).
 v3-M0 (the v3.x line, docs/PLAN.md "v3.x 探索线") adds the CA1 slot layer (ModelConfig.memory), the place-cell CA3
 (ca3_code) and the headings stored on landmark cells (heading); the versions' defaults are config.PRESETS.
+v3.4-M0 (model spec v3.4 section 4) adds the CA1 fields layer (ModelConfig.memory = "fields") behind the same step().
 
 Modules:
     config       ModelConfig and JSON loading
@@ -15,6 +16,7 @@ Modules:
     ca3          address h = relu(W_hg g - theta) and the scaffold input to MEC, W_gh h
     ca1          comparison: s_hat = W_sh h, e = x - s_hat, n = ||e||^2 / N_s
     ca1_slots    v3.x: the CA1 slot layer, a key-value memory with one cell per binding (and its two headings)
+    ca1_fields   v3.4: the CA1 fields layer, one cell per CA3 cell, a memory bound to the cells active at a place
     cortex       sensory layer S: superficial (x_perc, x_cue), deep (x_rec = clean(s_hat))
     fastweights  batched one-shot writes (online RLS, Hebbian), out of place, cleared per episode
     st           straight-through one-hot for commands and cues

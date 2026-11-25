@@ -13,6 +13,10 @@ Conventions:
 With the CA1 slot layer (memory = "slots", v3.x) CA1 is its N_a cells (in place of s_hat and e), the plastic synapses
 are the cells' K_h (N_a x N_h possible synapses; a stored key has at most slot_key_nnz non-zeros), K_x = V_x, V_g and
 the two headings, and there is no RLS state.
+
+With the CA1 fields layer (memory = "fields", v3.4) CA1 has one cell per CA3 cell; the plastic synapses are the cells'
+K_x = V_x and the two headings (and V_g with jump_decode "stored"); the fixed CA1 -> MEC weights W_gh are counted
+under "fixed".
 """
 
 from __future__ import annotations
@@ -31,6 +35,16 @@ def model_counts(model, pfc=None) -> dict:
         if cfg.heading == "landmark":
             plastic.update({"V_in": n_a * 2, "V_out": n_a * 2})
         rls = {}
+    elif cfg.memory == "fields":
+        n_a = cfg.ca1_cells
+        neurons = {"S_perc": n_s, "S_cue": n_s, "S_rec": n_s, "MEC": n_g, "CA3": n_h, "CA1_cells": n_a,
+                   "PFC": int(getattr(pfc, "n_neurons", 0))}
+        plastic = {"K_x=V_x": n_a * n_s}
+        if cfg.heading == "landmark":
+            plastic.update({"V_in": n_a * 2, "V_out": n_a * 2})
+        if cfg.jump_decode == "stored":
+            plastic["V_g"] = n_a * n_g
+        rls = {}
     else:
         neurons = {"S_perc": n_s, "S_cue": n_s, "S_rec": n_s, "MEC": n_g, "CA3": n_h,
                    "CA1_s_hat": n_s, "CA1_e": n_s, "PFC": int(getattr(pfc, "n_neurons", 0))}
@@ -39,8 +53,8 @@ def model_counts(model, pfc=None) -> dict:
     params = {name: p.numel() for name, p in model.named_parameters()}
     if hasattr(pfc, "named_parameters"):
         params.update({f"pfc.{name}": p.numel() for name, p in pfc.named_parameters()})
-    fixed = {"W_hg_nonzero": int((model.ca3.W_hg != 0).sum()),
-             "W_gh": 0 if model.ca3.W_gh is None else model.ca3.W_gh.numel(),
+    w_gh = model.ca1_W_gh if cfg.memory == "fields" and cfg.jump_decode == "centres" else model.ca3.W_gh
+    fixed = {"W_hg_nonzero": int((model.ca3.W_hg != 0).sum()), "W_gh": 0 if w_gh is None else w_gh.numel(),
              "E": n_v * n_s, "shift_permutations": N_MOVES}
     return {"neurons": {**neurons, "total": sum(neurons.values())},
             "plastic_synapses": {**plastic, "total": sum(plastic.values())},
