@@ -31,7 +31,7 @@
   - `lab/v3-compose`：1083 passed。唯一的冲突在 `scripts/hoffman2/README.md`：baselines 和 compose 各在文件末尾加了一节。解决方式是两节都保留，baselines 在前；核对过前 202 行和 baselines 版本完全一样，后面那节和 compose 新加的完全一样。`tasks/route.py` 是 git 自动合并的。
   - `lab/v3.4-m0`：1109 passed（`tasks/route_oracle.py` 自动合并）。
   - 最后在合并结果上跑 `pytest -m slow`：17 passed。
-- 注意：根目录的 `requirements.txt`（Hoffman2 用，注释写着要和 `requirements.lock` 保持一致）里没有 scikit-learn。这是 y128 branch 原本就有的遗漏，这次没改；如果要在集群上跑分析代码，需要补上。
+- 注意：根目录的 `requirements.txt`（Hoffman2 用，注释写着要和 `requirements.lock` 保持一致）里没有 scikit-learn。这是 y128 branch 原本就有的遗漏，合并时没改；后来在 branch `lab/req-sklearn` 上补上了（见文末补记）。
 - 主目录的 `agent-lab/.venv` 要按新的 `requirements.lock` 再装一次（新增 scikit-learn、joblib、threadpoolctl）。
 
 ## 结果
@@ -50,6 +50,15 @@
 ## 建议的下一步
 
 - 5 个 v3 方向已经合进 main，但用户说还没完全 review 完；review 时发现的问题在 main 上改，或者开新 branch 改。
-- 在根目录 `requirements.txt` 里补上 scikit-learn（需要在集群上跑分析代码时）。
 - 任务结束就归档对话；用户可以考虑打开 app 的自动归档（Settings → Claude Code）。
 - `docs/PLAN.md` 里如果还写着 "`lab/v3-base` 未合并"，等用户同意后再改。
+
+## 补记（同一天稍后）
+
+- push：用户同意后把 main push 到 GitHub（origin/main `9a583fa` → `39a78f5`）。随后按用户要求删掉了 GitHub 上已合进 main 的 9 个 branch：5 个 v3 方向（`lab/v3-m4-y128` `9ad0cba`、`lab/v3-stage-c` `0b8c982`、`lab/v3-baselines` `ff1c78f`、`lab/v3-compose` `0bdcd50`、`lab/v3.4-m0` `fb7a5b8`），以及 4 个 10 月 2 日的旧 branch（`lab/agent-lab-setup` `9e51e94`、`lab/vhash-baseline` `fe8db24`、`lab/vhash-grid-place-tuning` `6cbc5c7`、`lab/vhash-path-integration` `02642bf`）。需要时用 `git branch <名字> <commit>` 原样重建。GitHub 上现在只剩 main 和 6 个 V1.2 实验 branch，外加 `archive/*` tag。本地的 `lab/v3.4-m0` 保留。
+- 依赖（branch `lab/req-sklearn`）：
+  - 根目录 `requirements.txt` 补上 `scikit-learn==1.9.1`、`joblib==1.6.0`、`threadpoolctl==3.8.0`，版本同 `requirements.lock`。
+  - 检查时发现 `requirements.lock` 本身也不完整：`joblib` 1.6.0 需要 `cloudpickle>=3.0`，`scikit-learn` 1.9.1 需要 `narwhals>=2.0.1`，但 lock 里都没有，所以 pip 会装当时最新的版本。两个文件都补上了 `cloudpickle==3.1.3`、`narwhals==2.29.0`（即现在 pip 解析出的版本；合并测试那次装的版本没留下记录，按时间推断应该相同）。
+  - 检查：
+    - 用 `--no-deps` 只按 lock 装一个新 venv，`pip check` 显示没有缺少的依赖；默认测试 1109 passed。
+    - 对 Linux x86_64（Python 3.12 和 3.13，manylinux wheel）做 `pip install --dry-run`，除 torch 外的全部 pin 都能解析，没有额外拉进未固定的包。torch 的版本没有改动。
