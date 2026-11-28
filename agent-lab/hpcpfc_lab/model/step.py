@@ -64,6 +64,7 @@ from hpcpfc_lab.model import fastweights as fwm
 from hpcpfc_lab.model.build import FixedWeights, PhasorFixed
 from hpcpfc_lab.model.ca1 import compare
 from hpcpfc_lab.model.ca1_fields import FieldMemory, FieldParams
+from hpcpfc_lab.model.ca1_rls import RLSFieldMemory, RLSFieldParams
 from hpcpfc_lab.model.ca1_slots import SlotMemory, SlotParams
 from hpcpfc_lab.model.ca3 import CA3
 from hpcpfc_lab.model.config import ModelConfig
@@ -86,6 +87,8 @@ class HPCModel(nn.Module):
         if E.shape[1] != cfg.n_s:
             raise ValueError(f"E has {E.shape[1]} columns, expected n_s = {cfg.n_s}")
         self.cfg = cfg
+        self.seed = int(seed)
+        self._gain_cache: dict[int, torch.Tensor] = {}
         n_h = cfg.ca3_cells
         if cfg.mec == "phasor":
             if fixed.W_hg.shape != (n_h, 6 * len(fixed.periods)):
@@ -105,8 +108,13 @@ class HPCModel(nn.Module):
             self.exit1.weight.copy_(torch.randn(cfg.d_r, n_h, generator=gen, dtype=dtype) / np.sqrt(n_h))
         self.slot_prm = SlotParams.from_config(cfg) if cfg.memory == "slots" else None
         self.field_prm = FieldParams.from_config(cfg) if cfg.memory == "fields" else None
-        if cfg.memory == "fields":   # CA1 -> MEC, fixed: cell i projects the grid code at its field centre
-            self.register_buffer("ca1_W_gh", self.mec.encode(fixed.centres).T.clone(), persistent=False)
+        self.rls_field_prm = RLSFieldParams.from_config(cfg) if (
+            cfg.memory == "fields" and cfg.field_write == "rls") else None
+        if cfg.memory == "fields":   # CA1 -> MEC, fixed: cell (i, r) projects the grid code at its field centre p_i
+            w_gh = self.mec.encode(fixed.centres).T.clone()
+            if cfg.ca1_copies > 1:
+                w_gh = w_gh.repeat_interleave(cfg.ca1_copies, dim=1)
+            self.register_buffer("ca1_W_gh", w_gh, persistent=False)
         self.ca3_centres = getattr(fixed, "centres", None)   # (N_h, 2) field centres of the lattice code (numpy)
 
     @property
@@ -130,14 +138,68 @@ class HPCModel(nn.Module):
         return SlotMemory.empty(batch, c.n_a, self.n_h, self.n_s, self.mec.n_g, self.slot_prm, key_nnz=c.slot_key_nnz,
                                 heading=c.heading == "landmark", dtype=c.torch_dtype, device=self.cortex.E.device)
 
-    def empty_fields(self, batch: int) -> FieldMemory:
-        """A cleared CA1 fields memory (memory = "fields")."""
-        c = self.cfg
-        return FieldMemory.empty(batch, self.n_h, self.n_s, self.field_prm, heading=c.heading == "landmark",
-                                 n_g=self.mec.n_g if c.jump_decode == "stored" else 0, dtype=c.torch_dtype,
-                                 device=self.cortex.E.device)
+    def _get_env_gain(self, env_id: int) -> torch.Tensor:
+        """Fixed log-normal CA1 gain vector (N_a,) for environment `env_id` (model spec v3.5 section 2.5)."""
+        dev, dt = self.cortex.E.device, self.cfg.torch_dtype
+        g = self._gain_cache.get(env_id)
+        if g is None:
+            m = float(self.cfg.context_gain_sd)
+            z = np.random.default_rng([self.seed, 1, int(env_id)]).standard_normal((self.n_h, self.cfg.ca1_copies))
+            gamma = np.exp(m * z.reshape(-1) - 0.5 * m * m)
+            g = torch.as_tensor(gamma, dtype=dt, device=dev)
+            self._gain_cache[env_id] = g
+        elif g.device != dev or g.dtype != dt:
+            g = g.to(device=dev, dtype=dt)
+            self._gain_cache[env_id] = g
+        return g
 
-    def init_state(self, start_pos) -> State:
+    def env_gain(self, env: torch.Tensor | None, batch: int) -> torch.Tensor:
+        """Batch of CA1 gain vectors (B, N_a) for environment ids `env` (None: env 0 everywhere)."""
+        if self.cfg.context != "gain":
+            return torch.ones(batch, self.cfg.ca1_cells, dtype=self.cfg.torch_dtype, device=self.cortex.E.device)
+        if env is None:
+            return self._get_env_gain(0).unsqueeze(0).expand(batch, -1)
+        vals = [int(e) for e in env.reshape(-1).tolist()]
+        if len(vals) == 1 or all(v == vals[0] for v in vals):
+            return self._get_env_gain(vals[0]).unsqueeze(0).expand(batch, -1)
+        return torch.stack([self._get_env_gain(v) for v in vals], dim=0)
+
+    def ca1_activity(self, h: torch.Tensor, env: torch.Tensor | None = None,
+                     gain_mult: torch.Tensor | None = None) -> torch.Tensor:
+        """CA1 activity a (B, N_a) from CA3 activity h (B, N_h): R copies times fixed env gains (and optional noise)."""
+        a = h if self.cfg.ca1_copies == 1 else h.repeat_interleave(self.cfg.ca1_copies, dim=-1)
+        if self.cfg.context == "gain":
+            a = a * self.env_gain(env, h.shape[0])
+        if gain_mult is not None:
+            a = a * gain_mult.to(device=a.device, dtype=a.dtype)
+        return a
+
+    def _apply_cleanup(self, rd, x: torch.Tensor, E_ep: torch.Tensor | None,
+                       cleanup_mask: torch.Tensor | None) -> tuple[torch.Tensor, torch.Tensor]:
+        """Apply optional vocabulary cleanup to a FieldRead; blank stays from raw s, mismatch uses cleaned x_dir."""
+        if self.cfg.item_cleanup == "off":
+            return rd.x_rec, rd.n
+        eps = self.field_prm.eps
+        x_dir = self.cortex.cleanup(rd.x_hat, mode=self.cfg.item_cleanup, beta=self.cfg.cleanup_beta,
+                                    E_ep=E_ep, vocab_mask=cleanup_mask, eps=eps)
+        x_rec = rd.b.unsqueeze(-1) * x_dir
+        cos_x = (x_dir * x).sum(dim=-1) / (
+            torch.sqrt((x_dir * x_dir).sum(dim=-1) + eps * eps) * torch.sqrt((x * x).sum(dim=-1) + eps * eps) + eps
+        )
+        return x_rec, 1.0 - rd.b * cos_x
+
+    def empty_fields(self, batch: int) -> FieldMemory | RLSFieldMemory:
+        """A cleared CA1 fields memory (memory = "fields", delta or rls)."""
+        c = self.cfg
+        n_g = self.mec.n_g if c.jump_decode in ("stored", "stored_rls") else 0
+        if c.field_write == "rls":
+            return RLSFieldMemory.empty(batch, c.ca1_cells, self.n_s, self.rls_field_prm,
+                                        heading=c.heading == "landmark", n_g=n_g, dtype=c.torch_dtype,
+                                        device=self.cortex.E.device)
+        return FieldMemory.empty(batch, c.ca1_cells, self.n_s, self.field_prm, heading=c.heading == "landmark",
+                                 n_g=n_g, dtype=c.torch_dtype, device=self.cortex.E.device)
+
+    def init_state(self, start_pos, env: torch.Tensor | None = None) -> State:
         """Start of an episode at positions start_pos (B, 2): MEC there, fast weights cleared.
 
         memory "slots": the readouts are those of the empty memory: x_rec = 0, blank = 1 and n = 1 (nothing is stored
@@ -149,10 +211,14 @@ class HPCModel(nn.Module):
         zeros = torch.zeros(B, self.n_s, dtype=g.dtype, device=g.device)
         if self.cfg.memory == "fields":
             mem = self.empty_fields(B)
-            rd = mem.read(h, zeros)
-            return State(g=g, h=h, x_perc=zeros, x_rec=rd.x_rec, r=self.exit1(h), n=rd.n, W_sh=None, W_hs=None,
+            a = self.ca1_activity(h, env)
+            rd = mem.read(a, zeros)
+            x_rec, n = self._apply_cleanup(rd, zeros, None, None)
+            keep_a = self.cfg.ca1_copies > 1 or self.cfg.context == "gain" or self.cfg.field_write == "rls"
+            return State(g=g, h=h, x_perc=zeros, x_rec=x_rec, r=self.exit1(h), n=n, W_sh=None, W_hs=None,
                          mem=mem, blank=rd.blank, v_in=rd.v_in, v_out=rd.v_out,
-                         new_cell=torch.full((B,), -1, dtype=torch.long, device=g.device))
+                         new_cell=torch.full((B,), -1, dtype=torch.long, device=g.device),
+                         ca1_a=a if keep_a else None)
         if self.cfg.memory == "slots":
             one = torch.ones(B, dtype=g.dtype, device=g.device)
             v0 = torch.zeros(B, 2, dtype=g.dtype, device=g.device) if self.cfg.heading == "landmark" else None
@@ -187,13 +253,12 @@ class State:
     W_hs: FastWeight | None
     z: torch.Tensor | None = None   # PFC hidden state (None for the stub)
     # memory "slots" and "fields" (v3.x); all None with the linear memory
-    mem: SlotMemory | FieldMemory | None = None   # the CA1 cells' fast synapses
+    mem: SlotMemory | FieldMemory | RLSFieldMemory | None = None   # the CA1 cells' fast synapses
     blank: torch.Tensor | None = None      # (B,) null weight a_0 of the query by position (fields: 1 - b)
     v_in: torch.Tensor | None = None       # (B, 2) entry heading read at this place (heading "landmark")
     v_out: torch.Tensor | None = None      # (B, 2) departure heading
-    new_cell: torch.Tensor | None = None   # (B,) long: the cell this step's percept write allocated, -1 if none.
-    #                                        fields: >= 0 where that write created a memory (the most active cell
-    #                                        there; the memory itself is on all the cells active at this h)
+    new_cell: torch.Tensor | None = None   # (B,) long: the cell/key index this step's percept write created, -1 if none
+    ca1_a: torch.Tensor | None = None      # (B, N_a) CA1 activity (v3.5 fields with copies / gain / RLS; None = st.h)
 
     def expand(self, batch: int) -> State:
         """A batch-1 state as `batch` identical episodes (views, no copy), e.g. one study phase
@@ -202,7 +267,8 @@ class State:
         if self.mem is not None:
             return State(g=ex(self.g), h=ex(self.h), x_perc=ex(self.x_perc), x_rec=ex(self.x_rec), r=ex(self.r),
                          n=ex(self.n), W_sh=None, W_hs=None, z=ex(self.z), mem=self.mem.expand(batch),
-                         blank=ex(self.blank), v_in=ex(self.v_in), v_out=ex(self.v_out), new_cell=ex(self.new_cell))
+                         blank=ex(self.blank), v_in=ex(self.v_in), v_out=ex(self.v_out), new_cell=ex(self.new_cell),
+                         ca1_a=ex(self.ca1_a))
         return State(g=ex(self.g), h=ex(self.h), x_perc=ex(self.x_perc), x_rec=ex(self.x_rec), r=ex(self.r),
                      n=ex(self.n), W_sh=self.W_sh.expand(batch), W_hs=self.W_hs.expand(batch), z=ex(self.z))
 
@@ -223,14 +289,18 @@ class StepInput:
     drift: torch.Tensor | None = None   # (B, 2) extra displacement in cells added to this step's move, real or
     #                                     commanded (path-integration noise given by a check; a jump is not displaced).
     #                                     Phasor MEC with memory "slots" or "fields" only; the model has no noise
+    env: torch.Tensor | None = None     # (B,) long environment id for CA1 gain remapping (v3.5); None = env 0
+    cleanup_mask: torch.Tensor | None = None  # optional (V + 3,) or (B, V + 3) bool mask restricting item cleanup
+    gain_mult: torch.Tensor | None = None     # optional (B, N_a) multiplicative perturbation on CA1 activity (check G)
 
     @classmethod
-    def make(cls, t: int, batch: int, obs=-1, move=-1, write=False, token=None, query=False) -> StepInput:
+    def make(cls, t: int, batch: int, obs=-1, move=-1, write=False, token=None, query=False, env=None) -> StepInput:
         """Scalars are broadcast to the batch."""
         def vec(v, dtype):
             return torch.as_tensor(v, dtype=dtype).expand(batch).clone()
+        env_t = None if env is None else vec(env, torch.long)
         return cls(t, vec(obs, torch.long), vec(move, torch.long), vec(write, torch.bool), token,
-                   vec(query, torch.bool))
+                   vec(query, torch.bool), env=env_t)
 
 
 def without_hpc(st: State, where: torch.Tensor) -> State:
@@ -412,12 +482,13 @@ def _step_slots(model: HPCModel, pfc, st: State, inp: StepInput, relaxed: bool =
 
 
 def _step_fields(model: HPCModel, pfc, st: State, inp: StepInput, relaxed: bool = False) -> tuple[State, StepOut]:
-    """One time step with the CA1 fields memory (memory = "fields"; model spec v3.4 section 7). The same order and
-    the same inputs of PFC as _step_slots; CA1's activity is h."""
+    """One time step with the CA1 fields memory (memory = "fields"; v3.4 delta or v3.5 RLS + gains + cleanup)."""
     cfg, mec, ca3, cortex = model.cfg, model.mec, model.ca3, model.cortex
     heading = cfg.heading == "landmark"
-    stored = cfg.jump_decode == "stored"
+    rls = cfg.field_write == "rls"
+    stored = cfg.jump_decode in ("stored", "stored_rls")
     pfc_alone = (cfg.lesion == "pfc_alone" and inp.query is not None and bool(inp.query.any()))
+    prev_a = st.ca1_a if st.ca1_a is not None else st.h
 
     # 1. PFC reads last step's readouts (x_perc, x_rec, r, n, blank, headings) and issues commands
     out = pfc(without_hpc(st, inp.query) if pfc_alone else st, inp)
@@ -431,24 +502,27 @@ def _step_fields(model: HPCModel, pfc, st: State, inp: StepInput, relaxed: bool 
     has_move = inp.move >= 0
     mem = st.mem
 
-    # 2b. PFC's write at the place it has just read (st.h), before the move: the content x_cue, no heading. The gate
-    #     is a hard choice; it has no effect on a step with an observation, nor on the lesioned steps of pfc_alone.
-    #     (Only scripted controllers give a gate; the GRU's write head is cfg.pfc_write, v3.4-M2.)
+    # 2b. PFC's write at the key it has just read (prev_a), before the move: the content x_cue, no heading.
     if out.w_logits is not None:
         gate = (out.w_logits.argmax(dim=-1) == 1) & ~seen
         if pfc_alone:
             gate = gate & ~inp.query
         if bool(gate.any()):
-            hw, gw, xw = (st.h, st.g, x_cue) if cfg.write_grad else (st.h.detach(), st.g.detach(), x_cue.detach())
-            mem, _ = mem.write(hw, xw, gate, g=gw if stored else None)
+            aw, gw, xw = (prev_a, st.g, x_cue) if cfg.write_grad else (prev_a.detach(), st.g.detach(), x_cue.detach())
+            if rls:
+                mem, _, _ = mem.write(aw, xw, gate, g=gw if stored else None)
+            else:
+                mem, _ = mem.write(aw, xw, gate, g=gw if stored else None)
 
-    # 2c. departure heading: the real move of this step goes to the memory created by last step's percept write, on
-    #     the cells active there (st.h). A real "stay" is not a departure, and it is too late one step after.
+    # 2c. departure heading: the real move of this step goes to the memory created by last step's percept write.
     if heading:
         v_move = mec.velocities[inp.move.clamp(min=0)]
         leaving = (st.new_cell >= 0) & has_move & inp.write & (v_move != 0).any(dim=-1)
         if bool(leaving.any()):
-            mem = mem.write_out(st.h if cfg.write_grad else st.h.detach(), v_move, leaving)
+            if rls:
+                mem = mem.set_out_target(st.new_cell, v_move, leaving)
+            else:
+                mem = mem.write_out(prev_a if cfg.write_grad else prev_a.detach(), v_move, leaving)
 
     # 3. MEC: a real move overrides PFC's command
     a_jump = None
@@ -460,11 +534,22 @@ def _step_fields(model: HPCModel, pfc, st: State, inp: StepInput, relaxed: bool 
         g_move = mec.move(st.g, cmd[:, :N_MOVES])
         if inp.drift is not None:
             g_move = mec.displace(g_move, inp.drift)
-        a_jump = mem.recall(x_cue)
-        # back to MEC through the fixed W_gh (or the stored grid codes); nothing found: the pointer stays
-        target = mec.jump(mem.read_g(a_jump, model.ca1_W_gh))
-        g_jump = mec.jump((1.0 - a_jump[:, :1]) * target + a_jump[:, :1] * st.g)
-        g = g_move + cmd[:, JUMP:JUMP + 1] * g_jump
+        if relaxed or cmd.requires_grad or bool((cmd[:, JUMP] != 0).any()):
+            a_jump = mem.recall(x_cue, mode=cfg.content_query) if rls else mem.recall(x_cue)
+            # back to MEC through the fixed W_gh (optionally gain-corrected) or the stored grid codes
+            gain = model.env_gain(inp.env, st.g.shape[0]) if (
+                cfg.jump_decode == "gain_corrected" and cfg.context == "gain") else None
+            if rls:
+                u_jump = mem.read_g(a_jump, model.ca1_W_gh, gain=gain)
+            elif gain is not None:
+                u_jump = (a_jump[:, 1:] / gain) @ model.ca1_W_gh.T
+            else:
+                u_jump = mem.read_g(a_jump, model.ca1_W_gh)
+            target = mec.jump(u_jump)
+            g_jump = mec.jump((1.0 - a_jump[:, :1]) * target + a_jump[:, :1] * st.g)
+            g = g_move + cmd[:, JUMP:JUMP + 1] * g_jump
+        else:
+            g = g_move
         if bool(has_move.any()):
             g_real = mec.shift(st.g, inp.move.clamp(min=0))
             if inp.drift is not None:
@@ -473,25 +558,32 @@ def _step_fields(model: HPCModel, pfc, st: State, inp: StepInput, relaxed: bool 
         if pfc_alone:   # PFC's commands have no effect on MEC
             g = torch.where((inp.query & ~has_move).unsqueeze(-1), st.g, g)
 
-    # 4. CA3 address; CA1 is its copy
+    # 4. CA3 address; CA1 = R copies of CA3 times fixed environment gains
     h = ca3.address(g)
+    a = model.ca1_activity(h, inp.env, inp.gain_mult)
 
-    # 5. CA1, read by position: exit 2, blank, mismatch and the headings from the one raw readout W h / |h|
+    # 5. CA1, read by position: blank from raw strength s, optional vocabulary cleanup, mismatch after cleanup
     x = torch.where(seen.unsqueeze(-1), x_perc, x_cue)        # what EC3 carries: the comparison target
-    rd = mem.read(h, x)
+    rd = mem.read(a, x)
+    x_rec, n = model._apply_cleanup(rd, x, inp.E, inp.cleanup_mask)
+    nu = rd.nu if rls else None
 
     # 6. percept write at the arrival place; where it creates a memory the entry heading is written too
     new_cell = torch.full_like(inp.obs, -1)
     wmask = seen & inp.write
     if bool(wmask.any()):
-        hw, gw, sw = (h, g, x_perc) if cfg.write_grad else (h.detach(), g.detach(), x_perc.detach())
+        aw, gw, sw = (a, g, x_perc) if cfg.write_grad else (a.detach(), g.detach(), x_perc.detach())
         entry = mec.velocities[inp.move.clamp(min=0)] * has_move.unsqueeze(-1).to(g.dtype) if heading else None
-        mem, created = mem.write(hw, sw, wmask, v_in=entry, g=gw if stored else None)
-        new_cell = torch.where(created, hw.argmax(dim=-1), new_cell)
+        if rls:
+            mem, _, new_cell = mem.write(aw, sw, wmask, v_in=entry, g=gw if stored else None)
+        else:
+            mem, created = mem.write(aw, sw, wmask, v_in=entry, g=gw if stored else None)
+            new_cell = torch.where(created, aw.argmax(dim=-1), new_cell)
 
-    # 7. exit 1, read by PFC at t + 1: CA1's activity, which is h
+    # 7. exit 1, read by PFC at t + 1: always CA3's h (no environment gains)
     r = model.exit1(h)
-    new = State(g=g, h=h, x_perc=x_perc, x_rec=rd.x_rec, r=r, n=rd.n, W_sh=None, W_hs=None, z=out.z, mem=mem,
-                blank=rd.blank, v_in=rd.v_in, v_out=rd.v_out, new_cell=new_cell)
-    return new, StepOut(cmd=cmd, cue=cue, x_cue=x_cue, s_hat=None, e=None, y=out.y, u=None, pfc=out, a_jump=a_jump,
-                        s=rd.s)
+    keep_a = cfg.ca1_copies > 1 or cfg.context == "gain" or rls
+    new = State(g=g, h=h, x_perc=x_perc, x_rec=x_rec, r=r, n=n, W_sh=None, W_hs=None, z=out.z, mem=mem,
+                blank=rd.blank, v_in=rd.v_in, v_out=rd.v_out, new_cell=new_cell, ca1_a=a if keep_a else None)
+    return new, StepOut(cmd=cmd, cue=cue, x_cue=x_cue, s_hat=None, e=None, y=out.y, u=None, pfc=out, nu=nu,
+                        a_jump=a_jump, s=rd.s)

@@ -42,7 +42,7 @@ def model_counts(model, pfc=None) -> dict:
         plastic = {"K_x=V_x": n_a * n_s}
         if cfg.heading == "landmark":
             plastic.update({"V_in": n_a * 2, "V_out": n_a * 2})
-        if cfg.jump_decode == "stored":
+        if cfg.jump_decode in ("stored", "stored_rls"):
             plastic["V_g"] = n_a * n_g
         rls = {}
     else:
@@ -53,7 +53,7 @@ def model_counts(model, pfc=None) -> dict:
     params = {name: p.numel() for name, p in model.named_parameters()}
     if hasattr(pfc, "named_parameters"):
         params.update({f"pfc.{name}": p.numel() for name, p in pfc.named_parameters()})
-    w_gh = model.ca1_W_gh if cfg.memory == "fields" and cfg.jump_decode == "centres" else model.ca3.W_gh
+    w_gh = model.ca1_W_gh if cfg.memory == "fields" and cfg.jump_decode in ("centres", "gain_corrected") else model.ca3.W_gh
     fixed = {"W_hg_nonzero": int((model.ca3.W_hg != 0).sum()), "W_gh": 0 if w_gh is None else w_gh.numel(),
              "E": n_v * n_s, "shift_permutations": N_MOVES}
     return {"neurons": {**neurons, "total": sum(neurons.values())},

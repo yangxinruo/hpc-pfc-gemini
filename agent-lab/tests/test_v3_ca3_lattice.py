@@ -30,7 +30,7 @@ def test_presets_and_unchanged_defaults():
     assert v33.tau_write == 0.5 and v33.replace(slot_tau_write=0.7).tau_write == 0.7
     assert (base.n_hpc_scalars, v32.n_hpc_scalars, v33.n_hpc_scalars) == (1, 2, 6)
     assert v33.replace(blank_to_pfc=False).n_hpc_scalars == 5
-    assert set(PRESETS) == {"v1.2", "v2.0", "v3.1", "v3.2", "v3.3", "v3.3-dense", "v3.4"}
+    assert set(PRESETS) == {"v1.2", "v2.0", "v3.1", "v3.2", "v3.3", "v3.3-dense", "v3.4", "v3.5"}
     with pytest.raises(ValueError, match="unknown preset"):
         preset_config("v9")
 

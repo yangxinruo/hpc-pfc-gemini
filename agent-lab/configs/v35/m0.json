@@ -1,0 +1,19 @@
+{
+  "_doc": "v3.5-M0 core no-training feasibility checks (model spec v3.5 section 8.1: A, B, D, F, G, C + cleanup ablation, K).",
+  "v35_m0": {
+    "seeds": [0, 1, 2],
+    "m_e_sweep": [0.3, 0.5, 0.7, 1.0],
+    "jump_m_e": [0.5, 0.7, 1.0],
+    "jump_R": [1, 8, 32],
+    "jump_M": 24,
+    "write_len": 20,
+    "write_random": 400,
+    "context_L": 12,
+    "context_rewrites_B": 400,
+    "noise_trials": 10,
+    "noise_jitter": [0.1, 0.25, 0.5],
+    "tm_bits": 8,
+    "tm_lengths": [4, 8, 12, 16],
+    "tm_strings": 200
+  }
+}

@@ -68,9 +68,12 @@ class ScriptPFC:
 def place(model: HPCModel, st: State, pos) -> State:
     """st with MEC put on positions pos (B, 2) (the animal is carried there; not a departure from a new landmark)."""
     g = model.mec.encode(np.asarray(pos).reshape(-1, 2))
-    changes = {"g": g, "h": model.ca3.address(g)}
+    h = model.ca3.address(g)
+    changes = {"g": g, "h": h}
     if st.new_cell is not None:
         changes["new_cell"] = torch.full_like(st.new_cell, -1)
+    if st.ca1_a is not None:
+        changes["ca1_a"] = model.ca1_activity(h)
     return dataclasses.replace(st, **changes)
 
 

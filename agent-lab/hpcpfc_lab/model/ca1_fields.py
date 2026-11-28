@@ -107,6 +107,7 @@ class FieldRead:
     n: torch.Tensor | None              # (B,) mismatch against the target x
     v_in: torch.Tensor | None           # (B, 2)
     v_out: torch.Tensor | None          # (B, 2)
+    nu: torch.Tensor | None = None      # (B,) pre-write key novelty (RLS only)
 
 
 def _norm(v: torch.Tensor, eps: float) -> torch.Tensor:

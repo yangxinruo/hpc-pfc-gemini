@@ -1,0 +1,103 @@
+{
+  "_doc": "v3.5-M0 check E: existing v3-M3 and v3-M4 checkpoints evaluated without retraining on v3.5 (context off vs single-env gain with m_e = 0.5 and 0.7, centres vs stored_rls). Reuses scripts/v34_m0_carry.py.",
+  "base": "slots",
+  "arms": [
+    {
+      "name": "slots",
+      "model": {},
+      "note": "original v3.3 slot layer baseline"
+    },
+    {
+      "name": "v3.4 fields",
+      "model": {
+        "memory": "fields"
+      },
+      "note": "v3.4 CA1 fields baseline (delta, context off, cleanup off)"
+    },
+    {
+      "name": "v3.5 ctx_off",
+      "model": {
+        "memory": "fields",
+        "field_write": "rls",
+        "ca1_copies": 8,
+        "context": "off",
+        "item_cleanup": "off"
+      },
+      "note": "step 1: RLS + R=8 with context off & cleanup off (should match v3.4 fields)"
+    },
+    {
+      "name": "v3.5 m0.7 stored_rls",
+      "model": {
+        "memory": "fields",
+        "field_write": "rls",
+        "ca1_copies": 8,
+        "context": "gain",
+        "context_gain_sd": 0.7,
+        "item_cleanup": "soft",
+        "jump_decode": "stored_rls"
+      },
+      "note": "step 2a: v3.5 single-env gain m_e=0.7 with exact jump landing (isolates readout distortion)"
+    },
+    {
+      "name": "v3.5 m0.7 centres",
+      "model": {
+        "memory": "fields",
+        "field_write": "rls",
+        "content_query": "reverse_rls",
+        "ca1_copies": 8,
+        "context": "gain",
+        "context_gain_sd": 0.7,
+        "item_cleanup": "soft",
+        "jump_decode": "centres"
+      },
+      "note": "step 2b: v3.5 default (m_e=0.7, reverse_rls + fixed W_gh centres)"
+    },
+    {
+      "name": "v3.5 m0.5 centres",
+      "model": {
+        "memory": "fields",
+        "field_write": "rls",
+        "content_query": "reverse_rls",
+        "ca1_copies": 8,
+        "context": "gain",
+        "context_gain_sd": 0.5,
+        "item_cleanup": "soft",
+        "jump_decode": "centres"
+      },
+      "note": "step 2c: v3.5 with m_e=0.5, reverse_rls + fixed W_gh centres"
+    }
+  ],
+  "groups": {
+    "m3": {
+      "kind": "route",
+      "resample_sets": ["train", "test"],
+      "runs": [
+        "lab/20261115-121130_v3_m3_anneal_s0",
+        "lab/20261115-124524_v3_m3_anneal_s1",
+        "lab/20261115-131915_v3_m3_anneal_s2"
+      ],
+      "stored_eval": [
+        "lab/20261115-162402_v3_m3_reeval_s0",
+        "lab/20261115-162705_v3_m3_reeval_s1",
+        "lab/20261115-163002_v3_m3_reeval_s2"
+      ]
+    },
+    "m4": {
+      "kind": "space",
+      "runs": [
+        "lab/20261116-022141_v3_m4_x32_all_s0",
+        "lab/20261116-073949_v3_m4_x32_all_s1",
+        "lab/20261116-134747_v3_m4_x32_all_s2"
+      ],
+      "stored_eval": [
+        "lab/20261116-022141_v3_m4_x32_all_s0",
+        "lab/20261116-073949_v3_m4_x32_all_s1",
+        "lab/20261116-134747_v3_m4_x32_all_s2"
+      ]
+    }
+  },
+  "expect": [
+    "v3.5 ctx_off should match v3.4 fields closely",
+    "v3.5 m0.7 stored_rls vs centres separates readout/cleanup change from gain-induced jump landing offset"
+  ]
+}

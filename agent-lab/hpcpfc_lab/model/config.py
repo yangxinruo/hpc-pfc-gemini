@@ -35,11 +35,13 @@ DTYPES = {"float64": torch.float64, "float32": torch.float32}
 MEMORY_KINDS = ("linear", "slots", "fields")
 CA1_LAYERS = ("slots", "fields")     # the memories made of CA1 cells: PFC reads blank and the headings from them
 FIELD_READOUTS = ("logistic", "divisive", "raw")
+FIELD_WRITES = ("delta", "rls")
+ITEM_CLEANUPS = ("off", "soft", "argmax")
 CA3_CODES = ("random", "lattice")
 HEADING_KINDS = ("off", "landmark")
 
 # Switches of the v3.x specs: field -> (implemented values, values the specs name but nothing implements yet).
-# The last five are v3.4's (spec section 9): the jump's way back to MEC, the context pathway, the GRU's write gate.
+# The last entries are v3.4 / v3.5's: jump back to MEC, context pathway, content query, GRU write gate.
 SWITCHES = {
     "slot_mismatch": (("soft",), ("conj",)),
     "slot_gain_source": (("command",), ("pfc",)),
@@ -49,23 +51,25 @@ SWITCHES = {
     "slot_stale": (("keep",), ("clear", "recency")),
     "slot_jump_miss": (("stay",), ("zero",)),
     "slot_clean": ((False,), (True,)),
-    "exit1_source": (("relay",), ("slots", "none")),
+    "exit1_source": (("relay", "ca3"), ("ca1", "slots", "none")),
     "exit1_norm": ((False,), (True,)),
     "write_permit": (("task",), ("pfc",)),
     "page": (("off",), ("axis", "realign", "key")),
     "page_source": (("task",), ("pfc",)),
     "clock": (("off",), ("phasor", "ramp")),
     "clock_rewrite": (("stamp",), ("append",)),
-    "jump_decode": (("centres", "stored"), ("ridge",)),
-    "context": (("off",), ("paths", "gain")),
+    "jump_decode": (("centres", "stored", "stored_rls", "gain_corrected"), ("ridge",)),
+    "context": (("off", "gain"), ("paths",)),
     "context_code": (("onehot",), ("vector",)),
     "context_query": (("current",), ("all",)),
+    "content_query": (("w_columns", "reverse_rls"), ()),
     "pfc_write": ((False,), (True,)),
 }
 
 # Named defaults of each model version as changes to ModelConfig() (v3.2 spec section 1: v3.1 is a switch value of
 # v3.2; v3.3 spec section 1: v3.2 is a set of switch values of v3.3; v3.3 spec 4.5: the dense switch; v3.4 spec
-# section 1: v3.3 is the switch values memory = "slots", context = "off", pfc_write = False of v3.4).
+# section 1: v3.3 is the switch values memory = "slots", context = "off", pfc_write = False of v3.4; v3.5 spec 4.2:
+# v3.5 = v3.4 + context "gain", ca1_copies 8, context_gain_sd 0.7, field_write "rls", item_cleanup "soft", exit1 "ca3").
 PRESETS = {
     "v1.2": {},
     "v2.0": {"mec": "phasor"},
@@ -79,6 +83,10 @@ PRESETS = {
                    "phasor_periods": (16.0, 22.6, 32.0, 45.2, 64.0), "slot_beta_h": 122.0, "slot_tau_h": 0.967},
     "v3.4": {"mec": "phasor", "memory": "fields", "ca3_code": "lattice",
              "phasor_periods": (16.0, 22.6, 32.0, 45.2, 64.0)},
+    "v3.5": {"mec": "phasor", "memory": "fields", "ca3_code": "lattice",
+             "phasor_periods": (16.0, 22.6, 32.0, 45.2, 64.0), "context": "gain", "ca1_copies": 8,
+             "context_gain_sd": 0.5, "field_write": "rls", "content_query": "reverse_rls",
+             "item_cleanup": "soft", "exit1_source": "ca3"},
 }
 
 
@@ -260,6 +268,15 @@ class ModelConfig:
     field_div_const: float = 0.5
     field_div_norm: bool = True
     field_skip_eps: float = 1e-6
+    field_write: str = "delta"
+    rls_novelty_tau: float = 0.2
+    rls_ridge: float = 1e-10
+    ca1_copies: int = 1
+    context_gain_sd: float = 0.5
+    item_cleanup: str = "off"
+    cleanup_beta: float = 50.0
+    content_query: str = "w_columns"
+    blank_strict: bool = False
     jump_decode: str = "centres"
     context: str = "off"
     context_paths: int = 1
@@ -300,6 +317,20 @@ class ModelConfig:
                              "goes back to MEC through the cells' field centres)")
         if self.field_readout not in FIELD_READOUTS:
             raise ValueError(f"unknown field_readout {self.field_readout!r}; expected one of {FIELD_READOUTS}")
+        if self.field_write not in FIELD_WRITES:
+            raise ValueError(f"unknown field_write {self.field_write!r}; expected one of {FIELD_WRITES}")
+        if self.item_cleanup not in ITEM_CLEANUPS:
+            raise ValueError(f"unknown item_cleanup {self.item_cleanup!r}; expected one of {ITEM_CLEANUPS}")
+        if self.ca1_copies < 1:
+            raise ValueError("need ca1_copies >= 1")
+        if self.context_gain_sd < 0 or self.rls_ridge < 0 or self.cleanup_beta <= 0:
+            raise ValueError("need context_gain_sd >= 0, rls_ridge >= 0 and cleanup_beta > 0")
+        if not 0.0 <= self.rls_novelty_tau <= 1.0:
+            raise ValueError(f"need 0 <= rls_novelty_tau <= 1, got {self.rls_novelty_tau}")
+        if self.jump_decode == "stored_rls" and self.field_write != "rls":
+            raise ValueError("jump_decode 'stored_rls' needs field_write 'rls'")
+        if self.content_query == "reverse_rls" and self.field_write != "rls":
+            raise ValueError("content_query 'reverse_rls' needs field_write 'rls'")
         if self.field_div_const <= 0 or self.field_skip_eps < 0:
             raise ValueError("need field_div_const > 0 and field_skip_eps >= 0")
         if self.field_conj_gain != 0:
@@ -357,9 +388,9 @@ class ModelConfig:
 
     @property
     def ca1_cells(self) -> int:
-        """N_a: n_a for the slot layer; for the fields layer one cell per CA3 cell (ca3_cells). 0 without CA1 cells."""
+        """N_a: n_a for the slot layer; for the fields layer ca1_copies per CA3 cell. 0 without CA1 cells."""
         if self.memory == "fields":
-            return self.ca3_cells
+            return self.ca3_cells * self.ca1_copies
         return self.n_a if self.memory == "slots" else 0
 
     @property

@@ -66,6 +66,40 @@ class Cortex(nn.Module):
         w = torch.softmax(beta * self.overlaps(x, E_ep), dim=-1)
         return w @ self.E if E_ep is None else torch.einsum("bv,bvn->bn", w, E_ep)
 
+    def cleanup(self, x_hat: torch.Tensor, mode: str = "soft", beta: float = 50.0,
+                E_ep: torch.Tensor | None = None, vocab_mask: torch.Tensor | None = None,
+                eps: float = 1e-12) -> torch.Tensor:
+        """Unit direction of x_hat after optional vocabulary cleanup (model spec v3.5 section 2.7).
+
+        mode: "off" (x_hat / (|x_hat| + eps)), "soft" (unit(E^T softmax(beta cos(E_j, x_hat)))),
+              or "argmax" (unit(E[argmax_j cos(E_j, x_hat)])).
+        vocab_mask: optional (V + 3,) or (B, V + 3) bool mask restricting cleanup to a subset of rows of E.
+        """
+        s = torch.sqrt((x_hat * x_hat).sum(dim=-1, keepdim=True) + eps * eps)
+        if mode == "off":
+            return x_hat / (s + eps)
+        E_mat = self.E if E_ep is None else E_ep
+        E_norm = torch.sqrt((E_mat * E_mat).sum(dim=-1) + eps * eps)
+        if E_ep is None:
+            E_norm = E_norm.unsqueeze(0)
+        cos_sim = self.overlaps(x_hat, E_ep) / (E_norm * s + eps)
+        if vocab_mask is not None:
+            m = vocab_mask.bool()
+            if m.dim() == 1:
+                m = m.unsqueeze(0).expand_as(cos_sim)
+            has_any = m.any(dim=-1, keepdim=True)
+            eff = torch.where(has_any, m, torch.ones_like(m))
+            cos_sim = torch.where(eff, cos_sim, torch.full_like(cos_sim, float("-inf")))
+        if mode == "soft":
+            q = torch.softmax(beta * cos_sim, dim=-1)
+            raw = q @ self.E if E_ep is None else torch.einsum("bv,bvn->bn", q, E_ep)
+        elif mode == "argmax":
+            idx = cos_sim.argmax(dim=-1)
+            raw = self.E[idx] if E_ep is None else E_ep[torch.arange(len(idx), device=idx.device), idx]
+        else:
+            raise ValueError(f"unknown cleanup mode {mode!r}; expected 'off', 'soft', or 'argmax'")
+        return raw / torch.sqrt((raw * raw).sum(dim=-1, keepdim=True) + eps * eps)
+
     def nearest(self, x: torch.Tensor, E_ep: torch.Tensor | None = None) -> torch.Tensor:
         """Row of E with the largest overlap with each x (evaluation: the item a pattern decodes to)."""
         return torch.argmax(self.overlaps(x, E_ep), dim=-1)
