@@ -59,7 +59,7 @@ SWITCHES = {
     "clock": (("off",), ("phasor", "ramp")),
     "clock_rewrite": (("stamp",), ("append",)),
     "jump_decode": (("centres", "stored", "stored_rls", "gain_corrected"), ("ridge",)),
-    "context": (("off", "gain"), ("paths",)),
+    "context": (("off", "gain", "paths"), ()),
     "context_code": (("onehot",), ("vector",)),
     "context_query": (("current",), ("all",)),
     "content_query": (("w_columns", "reverse_rls"), ()),
@@ -85,8 +85,8 @@ PRESETS = {
              "phasor_periods": (16.0, 22.6, 32.0, 45.2, 64.0)},
     "v3.5": {"mec": "phasor", "memory": "fields", "ca3_code": "lattice",
              "phasor_periods": (16.0, 22.6, 32.0, 45.2, 64.0), "context": "gain", "ca1_copies": 8,
-             "context_gain_sd": 0.5, "field_write": "rls", "content_query": "reverse_rls",
-             "item_cleanup": "soft", "exit1_source": "ca3"},
+             "context_gain_sd": 0.5, "field_write": "rls", "rls_novelty_tau": 0.15,
+             "content_query": "reverse_rls", "item_cleanup": "soft", "exit1_source": "ca3"},
 }
 
 
@@ -269,7 +269,7 @@ class ModelConfig:
     field_div_norm: bool = True
     field_skip_eps: float = 1e-6
     field_write: str = "delta"
-    rls_novelty_tau: float = 0.2
+    rls_novelty_tau: float = 0.15
     rls_ridge: float = 1e-10
     ca1_copies: int = 1
     context_gain_sd: float = 0.5
@@ -277,6 +277,8 @@ class ModelConfig:
     cleanup_beta: float = 50.0
     content_query: str = "w_columns"
     blank_strict: bool = False
+    blank_strict_beta: float = 50.0
+    blank_strict_tau: float = 0.95
     jump_decode: str = "centres"
     context: str = "off"
     context_paths: int = 1
@@ -323,8 +325,8 @@ class ModelConfig:
             raise ValueError(f"unknown item_cleanup {self.item_cleanup!r}; expected one of {ITEM_CLEANUPS}")
         if self.ca1_copies < 1:
             raise ValueError("need ca1_copies >= 1")
-        if self.context_gain_sd < 0 or self.rls_ridge < 0 or self.cleanup_beta <= 0:
-            raise ValueError("need context_gain_sd >= 0, rls_ridge >= 0 and cleanup_beta > 0")
+        if self.context_gain_sd < 0 or self.rls_ridge < 0 or self.cleanup_beta <= 0 or self.blank_strict_beta <= 0:
+            raise ValueError("need context_gain_sd >= 0, rls_ridge >= 0, cleanup_beta > 0 and blank_strict_beta > 0")
         if not 0.0 <= self.rls_novelty_tau <= 1.0:
             raise ValueError(f"need 0 <= rls_novelty_tau <= 1, got {self.rls_novelty_tau}")
         if self.jump_decode == "stored_rls" and self.field_write != "rls":
@@ -402,10 +404,11 @@ class ModelConfig:
     @property
     def n_hpc_scalars(self) -> int:
         """Numbers PFC reads from CA1 besides x_rec and r: the mismatch n; with a layer of CA1 cells (memory "slots"
-        or "fields") also the blank signal a_0 (blank_to_pfc) and the two headings (heading "landmark", 4 numbers)."""
+        or "fields") also the blank signal a_0 (blank_to_pfc), the headings (heading "landmark", 4 numbers), and
+        optionally the strict blank signal a_0^strict (blank_strict)."""
         if not self.has_ca1_layer:
             return 1
-        return 1 + int(self.blank_to_pfc) + (4 if self.heading == "landmark" else 0)
+        return 1 + int(self.blank_to_pfc) + int(self.blank_strict) + (4 if self.heading == "landmark" else 0)
 
     def replace(self, **changes) -> ModelConfig:
         return dataclasses.replace(self, **changes)

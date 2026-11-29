@@ -37,7 +37,8 @@ def decode_cells(model, g: torch.Tensor) -> np.ndarray:
 def run(model, pfc, batch: RouteBatch) -> RouteRecord:
     dt = model.cfg.torch_dtype
     dev = model.cortex.E.device
-    st = model.init_state(batch.start)
+    env0 = None if getattr(batch, "env", None) is None else torch.as_tensor(batch.env[0], dtype=torch.long, device=dev)
+    st = model.init_state(batch.start, env=env0)
     T, B = batch.T, batch.B
     n_cls = n_answers(batch.n_items)
     rec = RouteRecord(pos=np.zeros((T, B, 2), dtype=np.int64), cmd=np.full((T, B), -1), cue=np.full((T, B), -1),

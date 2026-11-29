@@ -1,0 +1,92 @@
+{
+  "_doc": "Stage II-2a Step 1 control: train from scratch on two-environment 'any' scope A2/B0/B2 under PRESETS['v3.5'] (m_e=0.5, tau_nu=0.15, blank_strict=False).",
+  "preset": "v3.5",
+  "model": {
+    "blank_strict": false
+  },
+  "route": {
+    "site_gap": 8,
+    "site_origin": 2,
+    "n_sites": 8,
+    "regions": {"train": [0, 4], "test": [4, 8]},
+    "lengths": [2, 3, 4, 6, 8, 12],
+    "delays": [0, 5, 20],
+    "b0_segments": [1, 2, 3],
+    "item_sets": {"train": [0, 100], "test": [80, 100]},
+    "resample_sets": ["train"],
+    "query_slack": 8,
+    "k_scale": 12,
+    "b2_far_frac": 0.5,
+    "read_radius": 2,
+    "max_redraw": 1000
+  },
+  "context": {
+    "env_sets": {"train": [0, 16], "test": [16, 32]},
+    "overlap": "random",
+    "b2_diff_scope_frac": 0.5,
+    "max_redraw": 100
+  },
+  "controller": {
+    "blank_threshold": 0.5,
+    "heading_min": 0.5,
+    "lost_after": 6,
+    "rejoin": "direct"
+  },
+  "init": {},
+  "exit1": {
+    "pretrained": "lab/20261113-232951_v3_m0_exit1/exit1_v3.3_seed{seed}.pt",
+    "rms": 1.0,
+    "freeze": true
+  },
+  "train": {
+    "rules": ["A2", "B0", "B2"],
+    "scopes": ["any"],
+    "lengths": [2, 3, 4, 6, 8],
+    "region": "train",
+    "items": "train",
+    "env_set": "train",
+    "batch": 32,
+    "lr": 0.001,
+    "grad_clip": 1.0,
+    "lambda_aux": 1.0,
+    "lr_warmup": 200,
+    "hpc_grad": "answer_open",
+    "force_start": 1.0,
+    "force_steps": 1500
+  },
+  "curriculum": {
+    "levels": [[2, 3, 4, 6, 8]],
+    "criterion": 0.95,
+    "patience": 2,
+    "consolidate_steps": 300,
+    "max_steps": 3000,
+    "require_pass_at_stop": true
+  },
+  "eval": {
+    "lengths": [2, 4, 8, 12],
+    "splits": {
+      "train": {"region": "train", "items": "train", "env_set": "train"},
+      "test_env": {"region": "train", "items": "train", "env_set": "test"},
+      "test_region": {"region": "test", "items": "train", "env_set": "train"},
+      "test_items": {"region": "train", "items": "test", "env_set": "train"},
+      "test_env_region": {"region": "test", "items": "train", "env_set": "test"}
+    },
+    "periodic_splits": ["train", "test_env"],
+    "curriculum_split": "train",
+    "every": 250,
+    "n": 32,
+    "final_n": 64,
+    "batch_max": 64
+  },
+  "run": {
+    "checkpoint_every": 250,
+    "log_every": 50,
+    "keep_every": 500
+  },
+  "learned": {
+    "criterion": 0.95,
+    "lengths": [2, 4, 8],
+    "splits": ["train", "test_env"]
+  },
+  "seeds": [0]
+}

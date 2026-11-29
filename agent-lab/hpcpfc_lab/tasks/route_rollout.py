@@ -133,8 +133,11 @@ class RouteGroupOracles:
             g = orc.batch
             if t < g.t_query or t >= g.T:
                 continue
-            got = orc.label(t, SimpleNamespace(x_perc=st.x_perc[sl], x_rec=st.x_rec[sl], blank=st.blank[sl],
-                                               v_in=st.v_in[sl], v_out=st.v_out[sl]))
+            got = orc.label(t, SimpleNamespace(
+                x_perc=st.x_perc[sl], x_rec=st.x_rec[sl], blank=st.blank[sl],
+                blank_strict=None if st.blank_strict is None else st.blank_strict[sl],
+                v_in=st.v_in[sl], v_out=st.v_out[sl],
+            ))
             lab.cmd[sl], lab.cue[sl], lab.cue_used[sl], lab.answer[sl] = got.cmd, got.cue, got.cue_used, got.answer
             if got.answer2 is not None:         # B1's second head; -1 everywhere else
                 lab.answer2[sl] = got.answer2
@@ -212,7 +215,8 @@ class SplitGradPFC:
         pfc, cfg = self.pfc, self.pfc.cfg
         det = lambda a: None if a is None else a.detach()
         st_cut = dataclasses.replace(st, x_perc=det(st.x_perc), x_rec=det(st.x_rec), r=det(st.r), n=det(st.n),
-                                     blank=det(st.blank), v_in=det(st.v_in), v_out=det(st.v_out))
+                                     blank=det(st.blank), blank_strict=det(st.blank_strict),
+                                     v_in=det(st.v_in), v_out=det(st.v_out))
         x, x_cut = pfc.read(st, inp), pfc.read(st_cut, inp)
         zeros = x.new_zeros(x.shape[0], cfg.n_z)
         z_prev = st.z if st.z is not None else zeros
@@ -313,7 +317,8 @@ def rollout(model, pfc, mb: RouteMixedBatch, labels: bool = True, cp: Controller
 
     dt = model.cfg.torch_dtype
     dev = model.cortex.E.device
-    st = model.init_state(mb.start)
+    env0 = None if mb.env is None else torch.as_tensor(mb.env[0], dtype=torch.long, device=dev)
+    st = model.init_state(mb.start, env=env0)
     hard_rows = torch.ones(mb.B, dtype=torch.bool, device=dev) if hard else None
     go = RouteGroupOracles(mb, model, cp) if labels else None
     if force is not None and bool(np.any(force)):

@@ -132,6 +132,10 @@ class GRUPFC(nn.Module):
                 parts.append(st.blank.unsqueeze(-1))
             if self.cfg.heading == "landmark":
                 parts += [st.v_in, st.v_out]
+            if self.cfg.blank_strict:
+                if st.blank_strict is None:
+                    raise ValueError("blank_strict is enabled in ModelConfig, but State.blank_strict is None")
+                parts.append(st.blank_strict.unsqueeze(-1))
             return torch.cat(parts, dim=-1)
         return torch.cat([tok, self.R_p(st.x_perc), self.R_r(st.x_rec), st.r,
                           self.cfg.n_scale * st.n.unsqueeze(-1)], dim=-1)

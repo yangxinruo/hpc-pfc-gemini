@@ -302,3 +302,190 @@ class FieldMemory:
         if W_gh is None:
             raise ValueError("jump_decode 'centres' needs the fixed weights W_gh")
         return a[:, 1:] @ W_gh.T
+
+
+def _env_ids(env: torch.Tensor | None, batch: int) -> list[int]:
+    if env is None:
+        return [0] * batch
+    return [int(e) for e in env.reshape(-1).tolist()]
+
+
+@dataclass(frozen=True)
+class PathsFieldMemory:
+    """Orthogonal per-environment CA1 pathway control (context = "paths", model spec v3.5 section 2.5).
+
+    Each discrete environment id encountered by an episode lazily gets its own isolated FieldMemory / RLSFieldMemory
+    pathway slot, so arbitrary discrete environment ids (e.g. 0..15 train, 16..31 test) are supported without
+    pre-allocating unused pathways. Pathways do not interfere and do not carry over across environments.
+    """
+
+    empty_mem: FieldMemory
+    mems: tuple
+    env_slots: tuple[dict[int, int], ...]
+
+    @classmethod
+    def empty(cls, empty_mem) -> PathsFieldMemory:
+        return cls(empty_mem=empty_mem, mems=(), env_slots=tuple({} for _ in range(empty_mem.batch)))
+
+    @property
+    def batch(self) -> int:
+        return self.empty_mem.batch
+
+    @property
+    def n_a(self) -> int:
+        return self.empty_mem.n_a
+
+    @property
+    def heading(self) -> bool:
+        return self.empty_mem.heading
+
+    def expand(self, batch: int) -> PathsFieldMemory:
+        if self.batch != 1:
+            raise ValueError(f"only a batch-1 memory can be expanded, got batch {self.batch}")
+        return PathsFieldMemory(
+            empty_mem=self.empty_mem.expand(batch),
+            mems=tuple(m.expand(batch) for m in self.mems),
+            env_slots=tuple(dict(self.env_slots[0]) for _ in range(batch)),
+        )
+
+    def _slots_of(self, env: torch.Tensor | None) -> list[int]:
+        return [self.env_slots[b].get(e, -1) for b, e in enumerate(_env_ids(env, self.batch))]
+
+    def read(self, h: torch.Tensor, x: torch.Tensor | None = None, env: torch.Tensor | None = None) -> FieldRead:
+        slots = self._slots_of(env)
+        uniq = sorted(set(slots))
+        if len(uniq) == 1:
+            s = uniq[0]
+            return self.empty_mem.read(h, x) if s < 0 else self.mems[s].read(h, x)
+        dev = h.device
+        slot_t = torch.tensor(slots, dtype=torch.long, device=dev)
+        out = self.empty_mem.read(h, x)
+        x_hat, s_val, b_val, x_rec, blank, n_val = out.x_hat, out.s, out.b, out.x_rec, out.blank, out.n
+        v_in, v_out, nu = out.v_in, out.v_out, out.nu
+        for s in uniq:
+            if s < 0:
+                continue
+            rd = self.mems[s].read(h, x)
+            m1 = slot_t == s
+            m2 = m1.unsqueeze(-1)
+            x_hat = torch.where(m2, rd.x_hat, x_hat)
+            s_val = torch.where(m1, rd.s, s_val)
+            b_val = torch.where(m1, rd.b, b_val)
+            x_rec = torch.where(m2, rd.x_rec, x_rec)
+            blank = torch.where(m1, rd.blank, blank)
+            if n_val is not None and rd.n is not None:
+                n_val = torch.where(m1, rd.n, n_val)
+            if v_in is not None and rd.v_in is not None:
+                v_in = torch.where(m2, rd.v_in, v_in)
+            if v_out is not None and rd.v_out is not None:
+                v_out = torch.where(m2, rd.v_out, v_out)
+            if nu is not None and rd.nu is not None:
+                nu = torch.where(m1, rd.nu, nu)
+        return FieldRead(x_hat=x_hat, s=s_val, b=b_val, x_rec=x_rec, blank=blank, n=n_val, v_in=v_in, v_out=v_out,
+                         nu=nu)
+
+    def write(self, h: torch.Tensor, x: torch.Tensor, mask: torch.Tensor | None = None,
+              v_in: torch.Tensor | None = None, g: torch.Tensor | None = None,
+              env: torch.Tensor | None = None, rls: bool = False):
+        B, dev = self.batch, h.device
+        mask = torch.ones(B, dtype=torch.bool, device=dev) if mask is None else mask.bool()
+        if not bool(mask.any()):
+            none = torch.zeros(B, dtype=torch.bool, device=dev)
+            if rls:
+                return self, none, torch.full((B,), -1, dtype=torch.long, device=dev)
+            return self, none
+        envs = _env_ids(env, B)
+        mems = list(self.mems)
+        env_slots = [dict(d) for d in self.env_slots]
+        write_rows = mask.detach().cpu().tolist()
+        row_slots = [-1] * B
+        for b, do_w in enumerate(write_rows):
+            if not do_w:
+                continue
+            e = envs[b]
+            s = env_slots[b].get(e)
+            if s is None:
+                s = len(env_slots[b])
+                env_slots[b][e] = s
+                if s >= len(mems):
+                    mems.append(self.empty_mem)
+            row_slots[b] = s
+        slot_t = torch.tensor(row_slots, dtype=torch.long, device=dev)
+        created = torch.zeros(B, dtype=torch.bool, device=dev)
+        new_cell = torch.full((B,), -1, dtype=torch.long, device=dev) if rls else None
+        for s in sorted({v for v in row_slots if v >= 0}):
+            sub_mask = mask & (slot_t == s)
+            if rls:
+                mems[s], cr, nc = mems[s].write(h, x, sub_mask, v_in=v_in, g=g)
+                created = created | cr
+                new_cell = torch.where(sub_mask, nc, new_cell)
+            else:
+                mems[s], cr = mems[s].write(h, x, sub_mask, v_in=v_in, g=g)
+                created = created | cr
+        new_mem = PathsFieldMemory(empty_mem=self.empty_mem, mems=tuple(mems), env_slots=tuple(env_slots))
+        return (new_mem, created, new_cell) if rls else (new_mem, created)
+
+    def write_out(self, h: torch.Tensor, v: torch.Tensor, mask: torch.Tensor | None = None,
+                  env: torch.Tensor | None = None) -> PathsFieldMemory:
+        B, dev = self.batch, h.device
+        mask = torch.ones(B, dtype=torch.bool, device=dev) if mask is None else mask.bool()
+        if not bool(mask.any()):
+            return self
+        slots = self._slots_of(env)
+        slot_t = torch.tensor(slots, dtype=torch.long, device=dev)
+        mems = list(self.mems)
+        for s in sorted({v for v in slots if v >= 0}):
+            sub_mask = mask & (slot_t == s)
+            if bool(sub_mask.any()):
+                mems[s] = mems[s].write_out(h, v, sub_mask)
+        return PathsFieldMemory(empty_mem=self.empty_mem, mems=tuple(mems), env_slots=self.env_slots)
+
+    def set_out_target(self, key_idx: torch.Tensor, v: torch.Tensor, mask: torch.Tensor | None = None,
+                       env: torch.Tensor | None = None) -> PathsFieldMemory:
+        B, dev = self.batch, key_idx.device
+        mask = torch.ones(B, dtype=torch.bool, device=dev) if mask is None else mask.bool()
+        if not bool(mask.any()):
+            return self
+        slots = self._slots_of(env)
+        slot_t = torch.tensor(slots, dtype=torch.long, device=dev)
+        mems = list(self.mems)
+        for s in sorted({v for v in slots if v >= 0}):
+            sub_mask = mask & (slot_t == s)
+            if bool(sub_mask.any()):
+                mems[s] = mems[s].set_out_target(key_idx, v, sub_mask)
+        return PathsFieldMemory(empty_mem=self.empty_mem, mems=tuple(mems), env_slots=self.env_slots)
+
+    def recall(self, x: torch.Tensor, mode: str | None = None, env: torch.Tensor | None = None) -> torch.Tensor:
+        def _call(m):
+            return m.recall(x) if mode is None else m.recall(x, mode=mode)
+
+        slots = self._slots_of(env)
+        uniq = sorted(set(slots))
+        if len(uniq) == 1:
+            s = uniq[0]
+            return _call(self.empty_mem) if s < 0 else _call(self.mems[s])
+        slot_t = torch.tensor(slots, dtype=torch.long, device=x.device)
+        out = _call(self.empty_mem)
+        for s in uniq:
+            if s < 0:
+                continue
+            out = torch.where((slot_t == s).unsqueeze(-1), _call(self.mems[s]), out)
+        return out
+
+    def read_g(self, a: torch.Tensor, W_gh: torch.Tensor | None = None, gain: torch.Tensor | None = None,
+               env: torch.Tensor | None = None) -> torch.Tensor:
+        def _call(m):
+            return m.read_g(a, W_gh) if gain is None else m.read_g(a, W_gh, gain=gain)
+
+        slots = self._slots_of(env)
+        uniq = sorted(set(slots))
+        if len(uniq) == 1:
+            s = uniq[0]
+            return _call(self.empty_mem) if s < 0 else _call(self.mems[s])
+        slot_t = torch.tensor(slots, dtype=torch.long, device=a.device)
+        out = _call(self.empty_mem)
+        for s in uniq:
+            if s < 0:
+                continue
+            out = torch.where((slot_t == s).unsqueeze(-1), _call(self.mems[s]), out)
+        return out

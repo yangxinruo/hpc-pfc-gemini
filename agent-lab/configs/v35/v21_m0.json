@@ -1,0 +1,45 @@
+{
+  "_doc": "v2.1-M0 no-training checks (model spec v3.5 section 8.2, T-A through T-F) plus zero-shot v3-M3 baseline on two-env 'any' A2/B0/B2.",
+  "seeds": [0, 1, 2],
+  "route": {
+    "site_gap": 8,
+    "site_origin": 2,
+    "n_sites": 8,
+    "regions": {"train": [0, 4], "test": [4, 8]},
+    "lengths": [2, 3, 4, 6, 8, 12],
+    "delays": [0, 5, 20],
+    "b0_segments": [1, 2, 3],
+    "item_sets": {"train": [0, 100], "test": [80, 100]},
+    "resample_sets": ["train"],
+    "query_slack": 8,
+    "k_scale": 12,
+    "b2_far_frac": 0.5,
+    "read_radius": 2,
+    "max_redraw": 1000
+  },
+  "ta_n": 32,
+  "ta_lengths": [2, 4, 8, 12],
+  "tb_n": 24,
+  "tb_lengths": [2, 4, 8],
+  "tc_n": 32,
+  "tc_L": 6,
+  "td_n": 24,
+  "td_L": 6,
+  "te_m_values": [0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 1.0],
+  "te_n": 24,
+  "te_L": 6,
+  "tf_n": 32,
+  "tf_L": 8,
+  "m3_n": 24,
+  "m3_lengths": [2, 4, 8],
+  "m3_runs": {
+    "0": "20261115-121130_v3_m3_anneal_s0",
+    "1": "20261115-124524_v3_m3_anneal_s1",
+    "2": "20261115-131915_v3_m3_anneal_s2"
+  },
+  "exit1": {
+    "pretrained": "lab/20261113-232951_v3_m0_exit1/exit1_v3.3_seed{seed}.pt",
+    "rms": 1.0,
+    "freeze": true
+  }
+}

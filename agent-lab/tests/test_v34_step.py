@@ -90,7 +90,7 @@ def test_config_and_preset():
     assert (c.context, c.pfc_write, c.field_conj_gain, c.field_skip_eps) == ("off", False, 0.0, 1e-6)
     assert preset_config("v3.3").ca1_cells == 512 and ModelConfig().ca1_cells == 0
     assert not ModelConfig().has_ca1_layer and preset_config("v3.3").has_ca1_layer
-    for changes, msg in (({"jump_decode": "ridge"}, "not implemented yet"), ({"context": "paths"}, "not implemented"),
+    for changes, msg in (({"jump_decode": "ridge"}, "not implemented yet"),
                          ({"pfc_write": True}, "not implemented"),
                          ({"context_code": "vector"}, "not implemented"), ({"field_conj_gain": 0.5}, "not implemented"),
                          ({"field_readout": "softmax"}, "unknown field_readout"),

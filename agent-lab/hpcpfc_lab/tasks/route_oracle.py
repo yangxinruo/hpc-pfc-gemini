@@ -116,7 +116,10 @@ class ControllerParams:
 
 def readouts(st) -> SimpleNamespace:
     """What PFC reads from HPC and S in a state, and nothing else (no g, h, r or memory)."""
-    return SimpleNamespace(x_perc=st.x_perc, x_rec=st.x_rec, blank=st.blank, v_in=st.v_in, v_out=st.v_out)
+    out = {"x_perc": st.x_perc, "x_rec": st.x_rec, "blank": st.blank, "v_in": st.v_in, "v_out": st.v_out}
+    if getattr(st, "blank_strict", None) is not None:
+        out["blank_strict"] = st.blank_strict
+    return SimpleNamespace(**out)
 
 
 def pfc_out(B: int, n_vocab: int, n_ans: int, dtype, device, cmd=None, cue=None, answer=None) -> PFCOut:
