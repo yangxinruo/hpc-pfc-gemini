@@ -174,6 +174,15 @@ class HPCModel(nn.Module):
             a = a * gain_mult.to(device=a.device, dtype=a.dtype)
         return a
 
+    def ca1_activity_gain(self, h: torch.Tensor, gain: torch.Tensor,
+                          gain_mult: torch.Tensor | None = None) -> torch.Tensor:
+        """CA1 activity a (B, N_a) from CA3 activity h (B, N_h) multiplied by an explicit gain tensor (B, N_a)."""
+        a = h if self.cfg.ca1_copies == 1 else h.repeat_interleave(self.cfg.ca1_copies, dim=-1)
+        a = a * gain
+        if gain_mult is not None:
+            a = a * gain_mult.to(device=a.device, dtype=a.dtype)
+        return a
+
     def _apply_cleanup(self, rd, x: torch.Tensor, E_ep: torch.Tensor | None,
                        cleanup_mask: torch.Tensor | None) -> tuple[torch.Tensor, torch.Tensor]:
         """Apply optional vocabulary cleanup to a FieldRead; blank stays from raw s, mismatch uses cleaned x_dir."""
@@ -297,17 +306,20 @@ class StepInput:
     #                                     commanded (path-integration noise given by a check; a jump is not displaced).
     #                                     Phasor MEC with memory "slots" or "fields" only; the model has no noise
     env: torch.Tensor | None = None     # (B,) long environment id for CA1 gain remapping (v3.5); None = env 0
+    env_bank: torch.Tensor | None = None  # (B, 2) long [E1, E2] episode env ids for PFC active context selection
     cleanup_mask: torch.Tensor | None = None  # optional (V + 3,) or (B, V + 3) bool mask restricting item cleanup
     gain_mult: torch.Tensor | None = None     # optional (B, N_a) multiplicative perturbation on CA1 activity (check G)
 
     @classmethod
-    def make(cls, t: int, batch: int, obs=-1, move=-1, write=False, token=None, query=False, env=None) -> StepInput:
+    def make(cls, t: int, batch: int, obs=-1, move=-1, write=False, token=None, query=False, env=None,
+             env_bank=None) -> StepInput:
         """Scalars are broadcast to the batch."""
         def vec(v, dtype):
             return torch.as_tensor(v, dtype=dtype).expand(batch).clone()
         env_t = None if env is None else vec(env, torch.long)
+        bank_t = None if env_bank is None else torch.as_tensor(env_bank, dtype=torch.long).expand(batch, 2).clone()
         return cls(t, vec(obs, torch.long), vec(move, torch.long), vec(write, torch.bool), token,
-                   vec(query, torch.bool), env=env_t)
+                   vec(query, torch.bool), env=env_t, env_bank=bank_t)
 
 
 def without_hpc(st: State, where: torch.Tensor) -> State:
@@ -340,6 +352,7 @@ class StepOut:
     #                                      jump); None if every element moved for real
     s: torch.Tensor | None = None        # (B,) fields memory: strength |W h / |h|| of the read by position (before
     #                                      the write); its `a` is None (CA1's activity is State.h)
+    ctx: torch.Tensor | None = None      # (B, 2) straight-through one-hot active context selection (context_source='pfc')
 
 
 def step(model: HPCModel, pfc, st: State, inp: StepInput, relaxed: bool = False) -> tuple[State, StepOut]:
@@ -502,6 +515,29 @@ def _step_fields(model: HPCModel, pfc, st: State, inp: StepInput, relaxed: bool 
     out = pfc(without_hpc(st, inp.query) if pfc_alone else st, inp)
     cmd = choose(out.cmd_logits, inp.hard, inp.sample, relaxed)
     cue = choose(out.cue_logits, inp.hard, inp.sample, relaxed)
+    ctx = None
+    eff_env = inp.env
+    gain_override = None
+    if cfg.context_source == "pfc" and out.ctx_logits is not None:
+        ctx = choose(out.ctx_logits, inp.hard, inp.sample, relaxed)
+        pfc_ctx_mask = inp.query if (inp.query is not None and not pfc_alone) else None
+        if pfc_ctx_mask is not None and bool(pfc_ctx_mask.any()):
+            B = st.g.shape[0]
+            if inp.env_bank is None or inp.env_bank.shape != (B, 2):
+                raise ValueError(f"context_source='pfc' requires StepInput.env_bank of shape {(B, 2)}, "
+                                 f"got {None if inp.env_bank is None else tuple(inp.env_bank.shape)}")
+            if cfg.context == "gain":
+                g_e1 = model.env_gain(inp.env_bank[:, 0], B)
+                g_e2 = model.env_gain(inp.env_bank[:, 1], B)
+                gain_pfc = ctx[:, 0:1] * g_e1 + ctx[:, 1:2] * g_e2
+                if bool(pfc_ctx_mask.all()):
+                    gain_override = gain_pfc
+                else:
+                    gain_override = torch.where(pfc_ctx_mask.unsqueeze(-1), gain_pfc, model.env_gain(inp.env, B))
+            elif cfg.context == "paths":
+                env_pfc = torch.where(ctx.argmax(dim=-1) == 1, inp.env_bank[:, 1], inp.env_bank[:, 0])
+                base_env = inp.env if inp.env is not None else torch.zeros_like(env_pfc)
+                eff_env = torch.where(pfc_ctx_mask, env_pfc, base_env)
 
     # 2. S, superficial layer
     seen = inp.obs >= 0
@@ -519,7 +555,7 @@ def _step_fields(model: HPCModel, pfc, st: State, inp: StepInput, relaxed: bool 
         if bool(gate.any()):
             aw, gw, xw = (prev_a, st.g, x_cue) if cfg.write_grad else (prev_a.detach(), st.g.detach(), x_cue.detach())
             if is_paths:
-                res = mem.write(aw, xw, gate, g=gw if stored else None, env=inp.env, rls=rls)
+                res = mem.write(aw, xw, gate, g=gw if stored else None, env=eff_env, rls=rls)
                 mem = res[0]
             elif rls:
                 mem, _, _ = mem.write(aw, xw, gate, g=gw if stored else None)
@@ -533,9 +569,9 @@ def _step_fields(model: HPCModel, pfc, st: State, inp: StepInput, relaxed: bool 
         if bool(leaving.any()):
             if is_paths:
                 if rls:
-                    mem = mem.set_out_target(st.new_cell, v_move, leaving, env=inp.env)
+                    mem = mem.set_out_target(st.new_cell, v_move, leaving, env=eff_env)
                 else:
-                    mem = mem.write_out(prev_a if cfg.write_grad else prev_a.detach(), v_move, leaving, env=inp.env)
+                    mem = mem.write_out(prev_a if cfg.write_grad else prev_a.detach(), v_move, leaving, env=eff_env)
             elif rls:
                 mem = mem.set_out_target(st.new_cell, v_move, leaving)
             else:
@@ -553,14 +589,16 @@ def _step_fields(model: HPCModel, pfc, st: State, inp: StepInput, relaxed: bool 
             g_move = mec.displace(g_move, inp.drift)
         if relaxed or cmd.requires_grad or bool((cmd[:, JUMP] != 0).any()):
             if is_paths:
-                a_jump = mem.recall(x_cue, mode=cfg.content_query if rls else None, env=inp.env)
+                a_jump = mem.recall(x_cue, mode=cfg.content_query if rls else None, env=eff_env)
             else:
                 a_jump = mem.recall(x_cue, mode=cfg.content_query) if rls else mem.recall(x_cue)
             # back to MEC through the fixed W_gh (optionally gain-corrected) or the stored grid codes
-            gain = model.env_gain(inp.env, st.g.shape[0]) if (
-                cfg.jump_decode == "gain_corrected" and cfg.context == "gain") else None
+            if cfg.jump_decode == "gain_corrected" and cfg.context == "gain":
+                gain = gain_override if gain_override is not None else model.env_gain(eff_env, st.g.shape[0])
+            else:
+                gain = None
             if is_paths:
-                u_jump = mem.read_g(a_jump, model.ca1_W_gh, gain=gain if rls else None, env=inp.env)
+                u_jump = mem.read_g(a_jump, model.ca1_W_gh, gain=gain if rls else None, env=eff_env)
             elif rls:
                 u_jump = mem.read_g(a_jump, model.ca1_W_gh, gain=gain)
             elif gain is not None:
@@ -580,13 +618,16 @@ def _step_fields(model: HPCModel, pfc, st: State, inp: StepInput, relaxed: bool 
         if pfc_alone:   # PFC's commands have no effect on MEC
             g = torch.where((inp.query & ~has_move).unsqueeze(-1), st.g, g)
 
-    # 4. CA3 address; CA1 = R copies of CA3 times fixed environment gains
+    # 4. CA3 address; CA1 = R copies of CA3 times fixed environment gains (or PFC-selected gains)
     h = ca3.address(g)
-    a = model.ca1_activity(h, inp.env, inp.gain_mult)
+    if gain_override is not None:
+        a = model.ca1_activity_gain(h, gain_override, inp.gain_mult)
+    else:
+        a = model.ca1_activity(h, eff_env, inp.gain_mult)
 
     # 5. CA1, read by position: blank from raw strength s, optional vocabulary cleanup, mismatch after cleanup
     x = torch.where(seen.unsqueeze(-1), x_perc, x_cue)        # what EC3 carries: the comparison target
-    rd = mem.read(a, x, env=inp.env) if is_paths else mem.read(a, x)
+    rd = mem.read(a, x, env=eff_env) if is_paths else mem.read(a, x)
     x_rec, n = model._apply_cleanup(rd, x, inp.E, inp.cleanup_mask)
     nu = rd.nu if rls else None
 
@@ -598,9 +639,9 @@ def _step_fields(model: HPCModel, pfc, st: State, inp: StepInput, relaxed: bool 
         entry = mec.velocities[inp.move.clamp(min=0)] * has_move.unsqueeze(-1).to(g.dtype) if heading else None
         if is_paths:
             if rls:
-                mem, _, new_cell = mem.write(aw, sw, wmask, v_in=entry, g=gw if stored else None, env=inp.env, rls=True)
+                mem, _, new_cell = mem.write(aw, sw, wmask, v_in=entry, g=gw if stored else None, env=eff_env, rls=True)
             else:
-                mem, created = mem.write(aw, sw, wmask, v_in=entry, g=gw if stored else None, env=inp.env, rls=False)
+                mem, created = mem.write(aw, sw, wmask, v_in=entry, g=gw if stored else None, env=eff_env, rls=False)
                 new_cell = torch.where(created, aw.argmax(dim=-1), new_cell)
         elif rls:
             mem, _, new_cell = mem.write(aw, sw, wmask, v_in=entry, g=gw if stored else None)
@@ -615,4 +656,4 @@ def _step_fields(model: HPCModel, pfc, st: State, inp: StepInput, relaxed: bool 
                 blank=rd.blank, v_in=rd.v_in, v_out=rd.v_out, new_cell=new_cell, ca1_a=a if keep_a else None,
                 blank_strict=model._blank_strict(rd.s))
     return new, StepOut(cmd=cmd, cue=cue, x_cue=x_cue, s_hat=None, e=None, y=out.y, u=None, pfc=out, nu=nu,
-                        a_jump=a_jump, s=rd.s)
+                        a_jump=a_jump, s=rd.s, ctx=ctx)

@@ -60,6 +60,7 @@ SWITCHES = {
     "clock_rewrite": (("stamp",), ("append",)),
     "jump_decode": (("centres", "stored", "stored_rls", "gain_corrected"), ("ridge",)),
     "context": (("off", "gain", "paths"), ()),
+    "context_source": (("task", "pfc"), ()),
     "context_code": (("onehot",), ("vector",)),
     "context_query": (("current",), ("all",)),
     "content_query": (("w_columns", "reverse_rls"), ()),
@@ -281,6 +282,7 @@ class ModelConfig:
     blank_strict_tau: float = 0.95
     jump_decode: str = "centres"
     context: str = "off"
+    context_source: str = "task"
     context_paths: int = 1
     context_code: str = "onehot"
     context_query: str = "current"
@@ -339,6 +341,8 @@ class ModelConfig:
             raise ValueError("field_conj_gain is specified (model spec v3.4 section 5.4) but not implemented yet")
         if self.context_paths < 1:
             raise ValueError("need context_paths >= 1")
+        if self.context_source == "pfc" and (self.memory != "fields" or self.context not in ("gain", "paths")):
+            raise ValueError("context_source 'pfc' needs memory 'fields' and context 'gain' or 'paths'")
         if self.n_a < 1 or self.slot_key_nnz < 0:
             raise ValueError("need n_a >= 1 and slot_key_nnz >= 0")
         if min(self.slot_beta_h, self.slot_beta_x) <= 0 or self.slot_jump_gain_h < 0:

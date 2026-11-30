@@ -64,6 +64,7 @@ class Labels:
     cue_used: np.ndarray   # (B,) bool
     answer: np.ndarray     # (B,) answer index, -1 none
     answer2: np.ndarray | None = None   # (B,) second answer head (stage B's B1: dy), -1 none; None: no second head
+    ctx: np.ndarray | None = None       # (B,) active context target (0=E1, 1=E2, -1 none); None: task supplies env
 
 
 class SeqOracle:

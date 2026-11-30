@@ -56,6 +56,7 @@ class RouteMixedBatch:
     valid: np.ndarray        # (T, B) bool
     E: np.ndarray | None = None      # (B, n_items + 3, N_s) per-episode embedding; None = the fixed E everywhere
     env: np.ndarray | None = None    # (T, B) int64 environment id per step (context tasks); None = single env 0
+    env_bank: np.ndarray | None = None  # (B, 2) int64 [E1, E2] per episode for PFC active context selection
     _cache: dict = field(default_factory=dict, repr=False)
 
     @property
@@ -87,13 +88,15 @@ class RouteMixedBatch:
                                 "write": ten(self.write, torch.bool), "token": ten(self.token, dtype),
                                 "query": ten(self.query, torch.bool),
                                 "E": None if self.E is None else ten(self.E, dtype),
-                                "env": None if self.env is None else ten(self.env, torch.long)}
+                                "env": None if self.env is None else ten(self.env, torch.long),
+                                "env_bank": None if self.env_bank is None else ten(self.env_bank, torch.long)}
         return self._cache[key]
 
     def step_input(self, t: int, dtype=torch.float64, device=None) -> StepInput:
         c = self._tensors(dtype, device)
         env_t = None if c["env"] is None else c["env"][t]
-        return StepInput(t, c["obs"][t], c["move"][t], c["write"][t], c["token"][t], c["query"][t], c["E"], env=env_t)
+        return StepInput(t, c["obs"][t], c["move"][t], c["write"][t], c["token"][t], c["query"][t], c["E"],
+                         env=env_t, env_bank=c["env_bank"])
 
 
 def merge_routes(groups: list[RouteBatch | SpaceBatch], E_fixed: np.ndarray | None = None,
@@ -154,10 +157,17 @@ def merge_routes(groups: list[RouteBatch | SpaceBatch], E_fixed: np.ndarray | No
                     out_e[g.T:] = ge[-1:]
                 envs.append(out_e)
         env = np.concatenate(envs, axis=1)
+    env_bank = None
+    if any(getattr(g, "env_bank", None) is not None for g in groups):
+        banks = []
+        for g in groups:
+            gb = getattr(g, "env_bank", None)
+            banks.append(np.zeros((g.B, 2), dtype=np.int64) if gb is None else np.asarray(gb, dtype=np.int64))
+        env_bank = np.concatenate(banks, axis=0)
     cat = lambda xs: np.concatenate(xs, axis=1)
     return RouteMixedBatch(groups=list(groups), n_items=n_items, start=np.concatenate([g.start for g in groups]),
                            obs=cat(obs), move=cat(move), write=cat(write), token=cat(token), query=cat(query),
-                           act=cat(act), valid=cat(valid), E=E, env=env)
+                           act=cat(act), valid=cat(valid), E=E, env=env, env_bank=env_bank)
 
 
 def rule_delays(rule: str, prm: RouteParams, sp: SpaceParams | None = None) -> tuple:
