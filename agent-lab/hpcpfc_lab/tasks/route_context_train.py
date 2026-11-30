@@ -122,6 +122,18 @@ class ContextEvalParams:
 
 
 @dataclass(frozen=True)
+class AnnealParams:
+    """steps: steps after the stop rule at lr * lr_scale (0: no annealing)."""
+
+    steps: int = 0
+    lr_scale: float = 0.1
+
+    @classmethod
+    def from_dict(cls, d: dict) -> AnnealParams:
+        return cls(**{k: v for k, v in d.items() if not k.startswith("_")})
+
+
+@dataclass(frozen=True)
 class ContextTrainConfig:
     model: ModelConfig
     route: RouteParams
@@ -129,6 +141,7 @@ class ContextTrainConfig:
     controller: ControllerParams
     train: ContextTrainParams
     curriculum: CurriculumParams
+    anneal: AnnealParams
     eval: ContextEvalParams
     run: RouteRunParams
     exit1: dict
@@ -150,6 +163,7 @@ def load_context_train_config(path_or_raw) -> ContextTrainConfig:
         controller=ControllerParams.from_dict(raw.get("controller", {})),
         train=ContextTrainParams.from_dict(raw.get("train", {})),
         curriculum=CurriculumParams.from_dict(raw.get("curriculum", {})),
+        anneal=AnnealParams.from_dict(raw.get("anneal", {})),
         eval=ContextEvalParams.from_dict(raw.get("eval", {})),
         run=RouteRunParams.from_dict(raw.get("run", {})),
         exit1=_strip_docs(raw.get("exit1", {})),
@@ -399,10 +413,15 @@ def periodic_eval(model, pfc, c: ContextTrainConfig, seed: int, step: int) -> di
 
 def final_eval(model, pfc, c: ContextTrainConfig, seed: int, final_n: int | None = None) -> dict:
     t0 = time.perf_counter()
-    conds = eval_conditions(c.eval, c.route, c.train.rules, c.train.scopes)
     n = c.eval.final_n if final_n is None else int(final_n)
-    rows = run_eval(model, pfc, c, conds, [n] * n_delays(c.route),
-                    make_rng(seed, FINAL_KEY, 0, STREAM), _noise_seed(seed, FINAL_KEY, 1, STREAM), keep_episodes=True)
+    rng = make_rng(seed, FINAL_KEY, 0, STREAM)
+    noise_seed = _noise_seed(seed, FINAL_KEY, 1, STREAM)
+    rows = []
+    for si, split in enumerate(c.eval.splits):
+        conds = eval_conditions(c.eval, c.route, c.train.rules, c.train.scopes, splits=(split,))
+        if not conds:
+            continue
+        rows += run_eval(model, pfc, c, conds, [n] * n_delays(c.route), rng, noise_seed + si, keep_episodes=True)
     return {"rows": rows, "seconds": time.perf_counter() - t0}
 
 
@@ -471,7 +490,7 @@ def final_report(fe: dict, c: ContextTrainConfig, raw: dict, seed: int, res: dic
 
 def train(model, pfc, c: ContextTrainConfig, seed: int, run_dir: Path, resume: bool = False, log=print,
           hours: float | None = None) -> dict:
-    tp, cp, ep, rp = c.train, c.curriculum, c.eval, c.run
+    tp, cp, ap, ep, rp = c.train, c.curriculum, c.anneal, c.eval, c.run
     pairs = rule_scope_pairs(tp.rules, tp.scopes)
     multi_scope = len(tp.scopes) > 1
     cur_rules = tuple(_rs_key(r, sc, multi_scope) for r, sc in pairs)
@@ -484,24 +503,32 @@ def train(model, pfc, c: ContextTrainConfig, seed: int, run_dir: Path, resume: b
     opt = make_optimizer(model, pfc, tp)
     rng = make_rng(seed, TRAIN_KEY, STREAM)
     cstate, history, evals, step = CurriculumState(), new_history(), [], 0
+    stop_rule, anneal_from = None, None
     if resume:
         ck = load_params(ck_dir / "latest.pt", model, pfc, opt)
         rng.bit_generator.state = ck["numpy_rng"]
         torch.set_rng_state(ck["torch_rng"])
         cstate = CurriculumState.from_dict(ck["curriculum"])
         history, evals, step = ck["history"], ck["evals"], ck["step"]
+        stop_rule, anneal_from = ck.get("stop_rule"), ck.get("anneal_from")
         for k in HISTORY_KEYS:
             history.setdefault(k, [float("nan")] * len(history["step"]))
-        log(f"resumed from step {step}")
+        log(f"resumed from step {step}" + ("" if anneal_from is None else f" (annealing since step {anneal_from})"))
 
     def dump():
         (run_dir / "history.json").write_text(json.dumps(history, default=jsonable))
         (run_dir / "evals.json").write_text(json.dumps(evals, default=jsonable))
 
+    def state_extra(final: bool = False) -> dict:
+        out = {"stop_rule": stop_rule, "anneal_from": anneal_from}
+        if final:
+            out["stop"] = stop
+        return out
+
     stop, paused, t_start = None, False, time.time()
     while True:
         if rp.keep_every and step % rp.keep_every == 0 and not (ck_dir / f"step{step:06d}.pt").exists():
-            save_checkpoint(ck_dir / f"step{step:06d}.pt", step, model, pfc, opt, rng, cstate)
+            save_checkpoint(ck_dir / f"step{step:06d}.pt", step, model, pfc, opt, rng, cstate, extra=state_extra())
         if step % ep.every == 0 and (not evals or evals[-1]["step"] != step):
             ev = periodic_eval(model, pfc, c, seed, step)
             acc = pooled_context(ev["rows"])
@@ -525,15 +552,29 @@ def train(model, pfc, c: ContextTrainConfig, seed: int, run_dir: Path, resume: b
                 log("  " + line)
             if chk["event"] == "last_passed":
                 log(f"stop rule: passed at step {step}; stop at step {step + cp.consolidate_steps}")
-        stop = cur.done(cp, cstate, step)
-        if stop is not None:
+        if anneal_from is None:
+            stop_rule = cur.done(cp, cstate, step)
+            if stop_rule is not None:
+                if ap.steps <= 0:
+                    stop = stop_rule
+                    break
+                anneal_from = step
+                for group in opt.param_groups:
+                    group["lr"] = tp.lr * ap.lr_scale
+                log(f"stop rule: {stop_rule} at step {step}; annealing for {ap.steps} steps at lr "
+                    f"{tp.lr * ap.lr_scale:g}")
+        if anneal_from is not None and step >= anneal_from + ap.steps:
+            stop = f"{stop_rule}+anneal"
             break
         if hours is not None and time.time() - t_start >= hours * 3600:
             paused = True
             break
         mb = draw_batch(model, c, rng)
         t0 = time.perf_counter()
-        if tp.lr_warmup > 0:
+        if anneal_from is not None:
+            for group in opt.param_groups:
+                group["lr"] = tp.lr * ap.lr_scale
+        elif tp.lr_warmup > 0:
             for group in opt.param_groups:
                 group["lr"] = tp.lr * min(1.0, (step + 1) / tp.lr_warmup)
         p_force = tp.force_prob(step)
@@ -553,24 +594,25 @@ def train(model, pfc, c: ContextTrainConfig, seed: int, run_dir: Path, resume: b
                 f"cue {m['cue_agree']:.3f} ans {m['answer_agree']:.3f}  |grad| {m['grad_norm']:.3g}  "
                 f"{m['sec']:.2f} s/step")
         if step % rp.checkpoint_every == 0:
-            save_checkpoint(ck_dir / "latest.pt", step, model, pfc, opt, rng, cstate, history, evals)
+            save_checkpoint(ck_dir / "latest.pt", step, model, pfc, opt, rng, cstate, history, evals, state_extra())
             dump()
 
     save_checkpoint(ck_dir / "latest.pt", step, model, pfc, opt, rng, cstate, history, evals,
-                    None if paused else {"stop": stop})
+                    state_extra(final=not paused))
     dump()
     if paused:
         log(f"paused at step {step}: {hours:g} h elapsed (resume from checkpoints/latest.pt)")
     else:
-        save_checkpoint(ck_dir / "final.pt", step, model, pfc, opt, None, None, extra={"stop": stop})
+        save_checkpoint(ck_dir / "final.pt", step, model, pfc, opt, None, None, extra=state_extra(final=True))
         log(f"stopped at step {step}: {stop}")
-    return {"step": step, "stop": stop, "curriculum": cstate.to_dict(), "paused": paused}
+    return {"step": step, "stop": stop, "anneal_from": anneal_from, "curriculum": cstate.to_dict(), "paused": paused}
 
 
 def config_summary(c: ContextTrainConfig) -> str:
-    tp, cp, ep = c.train, c.curriculum, c.eval
+    tp, cp, ap, ep = c.train, c.curriculum, c.anneal, c.eval
     return (f"rules {list(tp.rules)}, scopes {list(tp.scopes)}, L {list(tp.lengths)}, overlap {c.context.overlap}, "
             f"m_e {c.model.context_gain_sd}, tau_nu {c.model.rls_novelty_tau}, blank_strict {c.model.blank_strict}, "
             f"batch {tp.batch}, lr {tp.lr} (warmup {tp.lr_warmup}), hpc_grad {tp.hpc_grad}; "
-            f"stop: {cp.criterion} x {cp.patience} + {cp.consolidate_steps}, max {cp.max_steps}; "
+            f"stop: {cp.criterion} x {cp.patience} + {cp.consolidate_steps}, max {cp.max_steps}, "
+            f"anneal {ap.steps} x {ap.lr_scale}; "
             f"eval every {ep.every}, n {ep.n}, final_n {ep.final_n}, periodic {ep.periodic_splits}")

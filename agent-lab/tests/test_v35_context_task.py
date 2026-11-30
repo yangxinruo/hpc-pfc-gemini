@@ -205,20 +205,40 @@ def test_context_train_widening_and_smoke(tmp_path):
     assert torch.all(pfc_s2.gru.weight_ih[:, -1] == 0.0)
     assert torch.allclose(pfc_s2.gru.weight_ih[:, :-1], pfc_s1.gru.weight_ih)
 
-    # 2. Smoke-test 2 training steps + checkpoint + eval
+    # 2. Smoke-test 2 training steps + 2 anneal steps + checkpoint + eval
     raw = {
         "preset": "v3.5",
         "model": {"blank_strict": False},
         "train": {"rules": ["A2", "B0", "B2"], "scopes": ["any"], "lengths": [2], "batch": 4, "lr": 1e-3,
                   "lr_warmup": 2, "hpc_grad": "answer_open"},
         "curriculum": {"levels": [[2]], "criterion": 0.99, "patience": 2, "consolidate_steps": 1, "max_steps": 2},
+        "anneal": {"steps": 2, "lr_scale": 0.1},
         "eval": {"lengths": [2], "periodic_splits": ["train"], "every": 2, "n": 3, "final_n": 3, "batch_max": 8},
-        "run": {"checkpoint_every": 2, "log_every": 2, "keep_every": 2},
+        "run": {"checkpoint_every": 1, "log_every": 2, "keep_every": 2},
         "seeds": [0],
     }
     c = load_context_train_config(raw)
     mb = draw_batch(m_s1, c, make_rng(0, 3))
     assert mb.B == 4 and mb.env is not None
+
+    # Verify lossless Step 1 -> Step 2 widening: identical logits on the same input with noise_sigma=0
+    cfg_s1_det = preset_config("v3.5", blank_strict=False, noise_sigma=0.0)
+    cfg_s2_det = preset_config("v3.5", blank_strict=True, noise_sigma=0.0)
+    m_s1_det, m_s2_det = build_model(cfg_s1_det, seed=0), build_model(cfg_s2_det, seed=0)
+    pfc_s1_det, pfc_s2_det = make_context_pfc(m_s1_det, 0), make_context_pfc(m_s2_det, 0)
+    init_from_checkpoint(ck_s1, m_s1_det, pfc_s1_det)
+    init_from_checkpoint(ck_s1, m_s2_det, pfc_s2_det)
+    with torch.no_grad():
+        ro1 = rollout(m_s1_det, pfc_s1_det, mb, labels=False)
+        ro2 = rollout(m_s2_det, pfc_s2_det, mb, labels=False)
+    assert torch.allclose(ro1.cmd_logits, ro2.cmd_logits, atol=1e-12)
+    assert torch.allclose(ro1.cue_logits, ro2.cue_logits, atol=1e-12)
+    assert torch.allclose(ro1.y, ro2.y, atol=1e-12)
+
     res = train(m_s1, pfc_s1, c, seed=0, run_dir=tmp_path / "run", log=lambda *a: None)
-    assert res["step"] == 2 and (tmp_path / "run" / "checkpoints" / "final.pt").exists()
+    assert res["step"] == 4
+    assert res["anneal_from"] == 2
+    assert res["stop"] == "max_steps+anneal"
+    assert (tmp_path / "run" / "checkpoints" / "final.pt").exists()
+
 

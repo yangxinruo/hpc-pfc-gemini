@@ -4,12 +4,12 @@ Reads only what PFC reads (x_perc, x_rec, blank, blank_strict, v_in, v_out) plus
     A2   same as v2.0: cue X + jump; walk along v_out to the next landmark; jump; stop and answer
     B0   "any": stay, answer read item if blank < blank_threshold else NONE
          "this": stay, answer read item if blank_strict < blank_threshold else NONE
-    B2   Plan A (Stage I decision): cue X + jump; walk along d; skip BEGIN and END markers encountered along the ray
-         without jumping (they are stored in both environments at different sites). On reading a normal object not
-         equal to the current anchor and not yet skipped, cue it and jump:
-           "any":  stop and answer what is read
-           "this": check blank_strict on the landmark; if < blank_threshold, stop and answer; else mark the object as
-                   skipped (other-environment carryover), treat it as the new anchor, and keep walking along d.
+    B2   Plan A (Stage I/II decision): cue X + jump; walk along d; skip BEGIN and END markers encountered along the
+         ray without jumping (they are stored in both environments at different sites). Under "this" scope, also skip
+         other-environment carryover objects (blank_strict >= blank_threshold) directly without jumping, so every
+         arrival JUMP is uniformly followed by STAY & answer across A2, B2(any), and B2(this). On reading a valid
+         object (not the current anchor, not a marker, not skipped, and blank_strict < blank_threshold under "this"),
+         cue it, jump, stop, and answer.
 
 Supports rejoin = "strict" and rejoin = "direct" (DAgger training labels) identically to RouteOracle.
 """
@@ -61,6 +61,7 @@ class ContextOracle:
         self.min_walk_steps = max(1, batch.prm.site_gap // 2)
         self._last_nearest = np.full(B, -1, dtype=np.int64)
         self._last_blank = np.ones(B, dtype=np.float64)
+        self._last_blank_strict = np.ones(B, dtype=np.float64)
         # diagnostics
         self.reports = [[] for _ in range(B)]
         self.n_off = np.zeros(B, dtype=np.int64)
@@ -93,6 +94,7 @@ class ContextOracle:
             nearest = self._nearest(rd.x_rec)
             self._last_nearest = nearest.astype(np.int64, copy=True)
             self._last_blank = blank.astype(np.float64, copy=True)
+            self._last_blank_strict = blank_strict.astype(np.float64, copy=True)
             item = np.where(blank < self.prm.blank_threshold, nearest, -1)
             v_in, v_out = rd.v_in.detach().cpu().numpy(), rd.v_out.detach().cpu().numpy()
             for i in range(B):
@@ -152,8 +154,13 @@ class ContextOracle:
 
         self.blank_run[i] = 0
         if self.walk_steps[i] >= self.min_walk_steps and item != self.last[i]:
-            if rule == "B2" and (item in self.markers or item in self.skipped[i]):
-                # Plan A: skip BEGIN/END markers and previously rejected other-env objects without jumping
+            if rule == "B2" and (
+                item in self.markers
+                or item in self.skipped[i]
+                or (is_this and blank_strict >= self.prm.blank_threshold)
+            ):
+                # Plan A (direct-skip): skip BEGIN/END markers and, under "this" scope, high blank_strict sites
+                # (other-env carryover or edge of own-env field) without jumping.
                 return int(self.head[i]), 0, False, -1
             self.kind[i] = ARRIVE
             return JUMP, item, True, -1

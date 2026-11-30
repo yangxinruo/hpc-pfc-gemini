@@ -59,15 +59,19 @@
     "lr_warmup": 100,
     "hpc_grad": "answer_open",
     "force_start": 1.0,
-    "force_steps": 800
+    "force_steps": 1000
   },
   "curriculum": {
     "levels": [[2, 3, 4, 6, 8]],
     "criterion": 0.95,
     "patience": 2,
     "consolidate_steps": 200,
-    "max_steps": 1200,
+    "max_steps": 3000,
     "require_pass_at_stop": true
+  },
+  "anneal": {
+    "steps": 1000,
+    "lr_scale": 0.1
   },
   "eval": {
     "lengths": [2, 4, 8, 12],
@@ -80,15 +84,15 @@
     },
     "periodic_splits": ["train", "test_env"],
     "curriculum_split": "train",
-    "every": 100,
+    "every": 200,
     "n": 32,
     "final_n": 64,
     "batch_max": 64
   },
   "run": {
-    "checkpoint_every": 100,
+    "checkpoint_every": 200,
     "log_every": 25,
-    "keep_every": 200
+    "keep_every": 500
   },
   "learned": {
     "criterion": 0.95,

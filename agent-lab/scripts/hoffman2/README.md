@@ -230,3 +230,32 @@ configs/v3/grid_train.json main random v3_grid_main_random 0
 
 pilot 要跑到作业里内存最大的那一步，也就是**完整大小的最终评估**（v3-M4 的教训）：`--array=0-0`、
 `EXTRA_ARGS="--max-steps 30 --eval-every 30 --anneal-steps 20"`，`final_n` 不改。最终评估按 `eval.chunk` 个条件一批生成题。
+
+## v3.5 双环境 context 任务（`ctx_job.sh`，阶段 II-2a）
+
+入口是 `scripts.v35_context_train`，作业脚本是 `ctx_job.sh`：一个 array task 跑一个 run，`sweep.txt` 一行一个 `CONFIG TAG SEED [INIT_REL]`。
+复用 data 区已有的 `v3-m3-main` 与 `v3-m0-exit1`（无需重传）；`final_eval` 按 split 分块生成题目，峰值内存 < 3 GB，2 核 6 GB 即可。
+
+`job.conf`（Step 1 + Step 2 从 `v3-m3-main` 起步，以及 Step 1 从头对照均可混在同一个 sweep）：
+
+```bash
+INIT_DATA=v3-m3-main
+EXIT1_DATA=v3-m0-exit1
+EXIT1_NAME=20261113-232951_v3_m0_exit1
+EXTRA_ARGS=""
+MARGIN_SEC=2400
+```
+
+`sweep.txt` 示例（第 4 列省略或写 `-` 时按 `INIT_DATA + config.init.runs[SEED]` 自动解析；`ctx_step1_any_scratch.json` 无 `init.runs` 自动从头训；若 Step 2 想接 Step 1 的输出，把第 4 列写成 `data` 区相对路径如 `v35-ctx-step1/<run>`）：
+
+```text
+configs/v35/ctx_step1_any_m3.json v35_ctx_step1_any_m3 0
+configs/v35/ctx_step1_any_m3.json v35_ctx_step1_any_m3 1
+configs/v35/ctx_step1_any_m3.json v35_ctx_step1_any_m3 2
+configs/v35/ctx_step1_any_scratch.json v35_ctx_step1_any_scratch 0
+configs/v35/ctx_step2_both_m3.json v35_ctx_step2_both_m3 0
+configs/v35/ctx_step2_both_m3.json v35_ctx_step2_both_m3 1
+configs/v35/ctx_step2_both_m3.json v35_ctx_step2_both_m3 2
+```
+
+pilot：`--array=0,4`、`--time=00:45:00`、`EXTRA_ARGS="--max-steps 30 --anneal-steps 10 --eval-every 30"`（保留完整 `final_n=64` 实测峰值内存与每步时间）。

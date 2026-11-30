@@ -44,6 +44,9 @@ def main():
     ap.add_argument("--resume", default=None, help="run directory to continue from checkpoints/latest.pt")
     ap.add_argument("--init-run", default=None, help="override init run directory for fine-tuning")
     ap.add_argument("--max-steps", type=int, default=None, help="override curriculum.max_steps")
+    ap.add_argument("--anneal-steps", type=int, default=None, help="override anneal.steps")
+    ap.add_argument("--anneal-lr-scale", type=float, default=None, help="override anneal.lr_scale")
+    ap.add_argument("--lr", type=float, default=None, help="override train.lr")
     ap.add_argument("--eval-every", type=int, default=None, help="override eval.every")
     ap.add_argument("--eval-n", type=int, default=None, help="override eval.n")
     ap.add_argument("--final-n", type=int, default=None, help="override eval.final_n")
@@ -64,6 +67,9 @@ def main():
         raw = json.loads(Path(args.config).read_text())
         overrides = {
             ("curriculum", "max_steps"): args.max_steps,
+            ("anneal", "steps"): args.anneal_steps,
+            ("anneal", "lr_scale"): args.anneal_lr_scale,
+            ("train", "lr"): args.lr,
             ("eval", "every"): args.eval_every,
             ("eval", "n"): args.eval_n,
             ("eval", "final_n"): args.final_n,
