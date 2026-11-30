@@ -50,7 +50,15 @@
    - **第 600 步开始退火 `pf: 1.00 → 0.00` 后发生塌缩（重要发现）**：
      - 自主 `L4_tr` 从 `0.344` 跌至 `step 800: 0.188` → `step 1000: 0.000`，`fwr` 暴涨近 10 倍（`0.0035 → 0.030`），`w/ep` 升至 `2.2–2.7`，且在路标间隙触发伪写入（`nu_max = 0.826`, `n_keys = 7/6`、`12/10`）。
      - **原因机制（不可逆写入与 DAgger 的冲突）**：与只读导航不同，写门会不可逆地修改 CA1 快权重。在 `step 600` 尚有约 53% 自主局 `cue != Y` 时，一旦进入无强迫局，PFC 写出错误物体后自身隐状态已切入回放阶段，而 `WriteOracle` 停留在 `EDIT_WRITE` 连续 35 步反复要求 `JUMP + w=1`，导致大量冲突的 `w=1` 标签反向污染了已学好的门控与回放策略。
-   - **对照建议**：保持干净轨迹训练（`--force-hold 1400 --force-decay 0 --max-steps 1400 --anneal-steps 200`，约 9–10 分钟）直到 `cue < 0.05`、自主 `L4_tr` 逼近收敛，或限制 `WriteOracle` 在误写后不再无限滞留 `EDIT_WRITE`，即可验证纯净的写门上限。
+   - **单变量纯净轨迹对照验证（`20261130-095559_v35_write_rmw_cleantf_s0`，`--force-hold 1600 --force-decay 0 --max-steps 1400 --anneal-steps 200`，11.0 min，评估全程 100% 自主无强迫）**：
+     - 自主 `L4_train` 随步数一路单调攀升（`step 200: 0.062 → 400: 0.219 → 600: 0.344 → 1200: 0.594 → 1400: 0.750 → 1600: 0.812`），彻底消除 DAgger 误写塌缩。
+     - **最终 64 题/切分完全自主评估 + `NoWritePFC` 因果消融**（`noise_sigma = 0.05`）：
+       - `L4_train`：**`acc = 0.719`（`len = 0.766`）**、**`edit = 0.812`**（`old = 0.062`）、`other = 0.841`、`w_rec = 0.858`、**`fwr = 0.0031`**、**`w/ep = 1.05`**、`nu_max = 0.01470`、`n_keys = 6/6`；`NoWritePFC` → **`acc = 0.000`、`edit = 0.000`、`old = 0.922`**、`other = 0.894`。
+       - `L4_test_region`：**`acc = 0.688`（`len = 0.734`）**、**`edit = 0.750`**、`fwr = 0.0027`、`w/ep = 1.03`；`NoWritePFC` → **`acc = 0.000`、`edit = 0.000`、`old = 0.859`**。
+       - `L4_test_items`（未见固定物体 80..99）：`acc = 0.578`（`len = 0.594`）、**`edit = 0.609`**、`fwr = 0.0058`、`n_keys = 6/6`；`NoWritePFC` → **`acc = 0.000`、`edit = 0.000`、`old = 0.859`**。
+       - **`L6_extrap`**（未训长度）：**`acc = 0.641`（`len = 0.672`）**、**`edit = 0.703`**、`fwr = 0.0029`、`w/ep = 1.06`、`nu_max = 0.01470`、`n_keys = 8/8`；`NoWritePFC` → **`acc = 0.000`、`edit = 0.000`、`old = 0.828`**。
+       - **`L8_extrap`**（2 倍长度、10 路标）：**`acc = 0.656`（`len = 0.734`）**、**`edit = 0.812`**、**`fwr = 0.0004`**、**`w/ep = 1.02`**、`nu_max = 0.01470`、**`n_keys = 10/10`**（64 局零伪键）；`NoWritePFC` → **`acc = 0.000`、`edit = 0.000`、`old = 0.828`**。
+     - 结论：带噪 128 维 `GRUPFC`（`pfc_write=True`）确实能够将 CA1 的 RLS 快权重作为外部可读写草稿纸使用，跨未见空间半场、未见物体与 2 倍序列长度稳定泛化，且 5 个切分 320/320 局在关闭写门后改写槽位全部归零（`0.000`）、忠实读回旧值（`0.828–0.922`）。
 
 ---
 
@@ -59,7 +67,7 @@
 ```bash
 .venv/bin/python -m pytest tests/test_v35_write_gate.py tests/test_v34_slots_unchanged.py -v
 .venv/bin/python -m scripts.v35_write_check --seeds 0 1 2 --n-per 24 --overfit-steps 150
-.venv/bin/python -m scripts.v35_write_train --config configs/v35/write_rmw_light.json --seed 0
+.venv/bin/python -m scripts.v35_write_train --config configs/v35/write_rmw_light.json --seed 0 --force-hold 1600 --force-decay 0 --max-steps 1400 --anneal-steps 200 --tag v35_write_rmw_cleantf
 ```
 
 ## 后续建议
