@@ -234,7 +234,7 @@ pilot 要跑到作业里内存最大的那一步，也就是**完整大小的最
 ## v3.5 双环境 context 任务（`ctx_job.sh`，阶段 II-2a）
 
 入口是 `scripts.v35_context_train`，作业脚本是 `ctx_job.sh`：一个 array task 跑一个 run，`sweep.txt` 一行一个 `CONFIG TAG SEED [INIT_REL]`。
-复用 data 区已有的 `v3-m3-main` 与 `v3-m0-exit1`（无需重传）；`final_eval` 按 split 分块生成题目，峰值内存 < 3 GB，2 核 6 GB 即可。
+复用 data 区已有的 `v3-m3-main` 与 `v3-m0-exit1`（无需重传）；`final_eval` 按 split 分块生成题目，2026-11-29 实测峰值内存 `5.25–5.60 GB`，2 核 `10G`、`24:00:00` 单段跑完无需 chain（4000 步微调 4.4–6.9 h，6500 步从头对照 11.1 h）。
 
 `job.conf`（Step 1 + Step 2 从 `v3-m3-main` 起步，以及 Step 1 从头对照均可混在同一个 sweep）：
 

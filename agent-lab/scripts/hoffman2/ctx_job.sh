@@ -15,14 +15,14 @@
 #   EXTRA_ARGS  optional extra args for new runs (e.g. "--max-steps 30 --anneal-steps 0 --eval-every 30" for a pilot)
 #   MARGIN_SEC  seconds kept free before the job's time limit for pausing and final evaluation (default 2400)
 #
-# Resources: CPU-only float64 (0 GPU). 2 cores (step time depends on CPU model, not core count), 6 GB RAM
-# (final_eval chunks by split, keeping peak RAM well under 3 GB). No explicit `exit` on done paths so Slurm never
-# marks chained jobs as FAILED on login-shell logout (see README.md).
-#SBATCH --time=12:00:00
-#SBATCH --mem=6G
+# Resources: CPU-only float64 (0 GPU). 2 cores (step time depends on CPU model, not core count), 10 GB RAM
+# (pilot measured ~5.2-5.6 GB peak with split-chunked final_eval at final_n=64). No explicit `exit` on done paths so
+# Slurm never marks chained jobs as FAILED on login-shell logout (see README.md).
+#SBATCH --time=24:00:00
+#SBATCH --mem=10G
 #SBATCH --cpus-per-task=2
-#SBATCH --array=0-3
-#SBATCH --job-name=v35-ctx
+#SBATCH --array=0-6
+#SBATCH --job-name=v35-ctx-s2
 #SBATCH --open-mode=append
 
 set -euo pipefail
@@ -83,7 +83,7 @@ else
         echo "$TAG seed $SEED: new run from scratch"
     fi
     /usr/bin/time -v python -m scripts.v35_context_train --config "$CONFIG" --seed "$SEED" --tag "$TAG" \
-        "${INIT_ARGS[@]}" "${ARGS[@]}" ${EXTRA_ARGS:-}
+        ${INIT_ARGS[@]+"${INIT_ARGS[@]}"} "${ARGS[@]}" ${EXTRA_ARGS:-}
 fi
 
 RUN=$(latest_run)
