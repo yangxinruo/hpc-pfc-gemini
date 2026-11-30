@@ -1,0 +1,75 @@
+{
+  "_doc": "Stage II-2b light feasibility training: GRUPFC 2-class write gate (pfc_write=True) on fresh L=4 RMW-Replace-Replay episodes (resample_items), warm-started from v3-M3 with two-stage teacher forcing and balanced write-gate loss.",
+  "preset": "v3.5",
+  "model": {
+    "pfc_write": true,
+    "noise_sigma": 0.05
+  },
+  "route": {
+    "site_gap": 8,
+    "site_origin": 2,
+    "n_sites": 8,
+    "regions": {"train": [0, 4], "test": [4, 8]},
+    "lengths": [4, 6, 8],
+    "delays": [0],
+    "b0_segments": [1],
+    "item_sets": {"train": [0, 100], "test": [80, 100]},
+    "resample_sets": ["train"],
+    "query_slack": 8,
+    "k_scale": 12,
+    "b2_far_frac": 0.5,
+    "read_radius": 2,
+    "max_redraw": 1000
+  },
+  "controller": {
+    "blank_threshold": 0.5,
+    "heading_min": 0.5,
+    "lost_after": 6,
+    "rejoin": "direct"
+  },
+  "init": {
+    "runs": {
+      "0": "20261115-121130_v3_m3_anneal_s0",
+      "1": "20261115-124524_v3_m3_anneal_s1",
+      "2": "20261115-131915_v3_m3_anneal_s2"
+    },
+    "checkpoint": "final.pt",
+    "new_col_std": 0.2
+  },
+  "exit1": {
+    "pretrained": "lab/20261113-232951_v3_m0_exit1/exit1_v3.3_seed{seed}.pt",
+    "rms": 1.0,
+    "freeze": true
+  },
+  "train": {
+    "L": 4,
+    "delay": 0,
+    "region": "train",
+    "items": "train",
+    "batch": 24,
+    "lr": 0.001,
+    "lr_warmup": 50,
+    "grad_clip": 1.0,
+    "lambda_aux": 1.0,
+    "lambda_w": 2.0,
+    "hpc_grad": "answer_open",
+    "force_hold_steps": 600,
+    "force_decay_steps": 800,
+    "max_steps": 1800,
+    "stop_criterion": 0.95,
+    "stop_patience": 2,
+    "anneal_steps": 300,
+    "anneal_lr_scale": 0.1
+  },
+  "eval": {
+    "every": 200,
+    "n": 32,
+    "final_n": 64,
+    "batch_max": 32
+  },
+  "run": {
+    "log_every": 25,
+    "checkpoint_every": 200
+  },
+  "seeds": [0]
+}

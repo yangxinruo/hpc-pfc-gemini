@@ -18,6 +18,7 @@
 - **新任务模块、检查脚本与测试**：
   - 新增 `agent-lab/hpcpfc_lab/tasks/route_write.py`：`WriteBatch`（`TOKEN_DIM_WRITE = 15`，兼容 `v3-M3` 14 维拓宽；`resample_items`；query 连续两步出示 $X$ 与新物体 $Y$，之后 PFC 跳到 $X$、发 `w=1, cue=Y, cmd=STAY` 覆写该 landmark、再跳到 `BEGIN` 完整回放修改后的序列）、`WriteOracle`、`score_write()`（分报整局严格正确率、改写槽位准确率 `edit_slot_acc`、报旧值率 `edit_slot_old_rate` 与其余槽位准确率）、`NoWritePFC`（测试期强制 `w=0` 因果消融）、`run_write_and_score()`（记录每次 PFC 写入的 RLS 新颖度 $\nu$ 与最终 `n_keys`）、`init_write_pfc_from_checkpoint()`。
   - 新增 `agent-lab/scripts/v35_write_check.py` 与 `agent-lab/tests/test_v35_write_gate.py`。
+  - 新增 `agent-lab/scripts/v35_write_train.py` 与 `agent-lab/configs/v35/write_rmw_light.json`（阶段 II-2b `L=4` RMW-Replace-Replay 轻训练、长度外推与 `NoWritePFC` 因果消融脚本）。
   - 修改 `agent-lab/tests/test_v34_step.py`：移除已实现的 `pfc_write=True` 未实现断言。
 
 ---
@@ -40,6 +41,17 @@
 5. **在线新鲜局探索诊断（`20261130-004221_v35_write_probe350` 与 `20261130-004534_v35_write_balanced_probe`）**：
    - 发现两处关键现象：(a) 未平衡写门 CE 会因 1:40 类别不平衡迅速塌缩到 `w_rec = 0`，进而触发 `EDIT_WRITE` 阶段 DAgger 死循环；改用正负类平衡写门损失后消除塌缩；(b) 在 `resample_items` 下，从 `v3-M3` 学会通过 32 维 `R_p` 同时在隐状态保持**两个**连续出示的新随机物体 $(X, Y)$ 并在 `t_act` / `t_act+1` 依次 cue 出，250 步在线新鲜局尚不足以收敛（`cue` 损失停在 `~2.8`），正式可行性轻训练需要约 1,500–2,500 步（先保持 `force=1.0` 至 `(X, Y)` cue 学会再线性退火 `force`）。
 
+6. **Seed 0 轻训练验证与不可逆写入 DAgger 发现（`20261130-021417_v35_write_rmw_light_s0`，`v3-M3 s0` 热启动，`batch=24`，`L=4` `resample_items`，2,100 步，14.2 min）**：
+   - **前 600 步干净轨迹阶段（`pf = 1.00`）**：自主评估（无 teacher forcing）一路单调攀升：
+     - `step 0`：`L4_tr = 0.000`, `edit = 0.000`, `fwr = 0.2953`, `w/ep = 13.28`
+     - `step 200`：`L4_tr = 0.062`, `edit = 0.062`, `fwr = 0.0207`, `w/ep = 1.44`, `NoWritePFC old = 0.750`
+     - `step 400`：`L4_tr = 0.219`, `edit = 0.281`, `fwr = 0.0110`, `w/ep = 1.06`, `L4_rg = 0.219 (edit=0.344)`, `NoWritePFC old = 0.719`
+     - **`step 600`（峰值）**：**`L4_tr = 0.344`**（**`edit = 0.469`**）、**`L4_rg = 0.344`（`edit = 0.406`，测试半场零落差）**、**`fwr = 0.0035`**、**`w/ep = 1.06`**（接近精确 1 次/局），且 `NoWritePFC` 消融下 **`edit: 0.469 → 0.000`**、**`old = 0.875`**（明确证明模型把改写卸载进了 CA1 快权重）。此时 `cue` 损失仍在平稳下降（`5.21 → 0.227`）。
+   - **第 600 步开始退火 `pf: 1.00 → 0.00` 后发生塌缩（重要发现）**：
+     - 自主 `L4_tr` 从 `0.344` 跌至 `step 800: 0.188` → `step 1000: 0.000`，`fwr` 暴涨近 10 倍（`0.0035 → 0.030`），`w/ep` 升至 `2.2–2.7`，且在路标间隙触发伪写入（`nu_max = 0.826`, `n_keys = 7/6`、`12/10`）。
+     - **原因机制（不可逆写入与 DAgger 的冲突）**：与只读导航不同，写门会不可逆地修改 CA1 快权重。在 `step 600` 尚有约 53% 自主局 `cue != Y` 时，一旦进入无强迫局，PFC 写出错误物体后自身隐状态已切入回放阶段，而 `WriteOracle` 停留在 `EDIT_WRITE` 连续 35 步反复要求 `JUMP + w=1`，导致大量冲突的 `w=1` 标签反向污染了已学好的门控与回放策略。
+   - **对照建议**：保持干净轨迹训练（`--force-hold 1400 --force-decay 0 --max-steps 1400 --anneal-steps 200`，约 9–10 分钟）直到 `cue < 0.05`、自主 `L4_tr` 逼近收敛，或限制 `WriteOracle` 在误写后不再无限滞留 `EDIT_WRITE`，即可验证纯净的写门上限。
+
 ---
 
 ## 复现命令
@@ -47,6 +59,7 @@
 ```bash
 .venv/bin/python -m pytest tests/test_v35_write_gate.py tests/test_v34_slots_unchanged.py -v
 .venv/bin/python -m scripts.v35_write_check --seeds 0 1 2 --n-per 24 --overfit-steps 150
+.venv/bin/python -m scripts.v35_write_train --config configs/v35/write_rmw_light.json --seed 0
 ```
 
 ## 后续建议
