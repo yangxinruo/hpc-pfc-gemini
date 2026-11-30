@@ -128,7 +128,8 @@ class RouteGroupOracles:
         phase and on its padding steps. The controllers get the five readouts PFC reads and nothing else."""
         B = self.mb.B
         lab = Labels(cmd=np.full(B, STAY), cue=np.zeros(B, dtype=np.int64), cue_used=np.zeros(B, dtype=bool),
-                     answer=np.full(B, -1), answer2=np.full(B, -1))
+                     answer=np.full(B, -1), answer2=np.full(B, -1), ctx=np.full(B, -1))
+        has_ctx = False
         for sl, orc in zip(self.slices, self.oracles):
             g = orc.batch
             if t < g.t_query or t >= g.T:
@@ -141,6 +142,11 @@ class RouteGroupOracles:
             lab.cmd[sl], lab.cue[sl], lab.cue_used[sl], lab.answer[sl] = got.cmd, got.cue, got.cue_used, got.answer
             if got.answer2 is not None:         # B1's second head; -1 everywhere else
                 lab.answer2[sl] = got.answer2
+            if got.ctx is not None:
+                lab.ctx[sl] = got.ctx
+                has_ctx = True
+        if not has_ctx:
+            lab.ctx = None
         return lab
 
     @torch.no_grad()
@@ -173,7 +179,12 @@ class RouteMixedOraclePFC:
         if (lab.answer2 >= 0).any():            # B1: a second answer class at the same step
             a2 = torch.as_tensor(lab.answer2, device=dev)
             y = y + torch.where((a2 >= 0).unsqueeze(-1), oh(a2.clamp(min=0), self.n_ans), torch.zeros_like(y))
-        return PFCOut(oh(lab.cmd, N_COMMANDS), oh(lab.cue, self.model.cortex.n_vocab), y)
+        ctx_l = None
+        if lab.ctx is not None:
+            c = torch.as_tensor(lab.ctx, device=dev)
+            ctx_l = torch.where((c >= 0).unsqueeze(-1), oh(c.clamp(min=0), 2),
+                                torch.zeros(len(lab.ctx), 2, dtype=dt, device=dev))
+        return PFCOut(oh(lab.cmd, N_COMMANDS), oh(lab.cue, self.model.cortex.n_vocab), y, ctx_logits=ctx_l)
 
     def observe(self, t: int, out) -> None:
         self.go.observe(t, out)
@@ -228,11 +239,13 @@ class SplitGradPFC:
         self._z_cut = z_cut
         E_ep = getattr(inp, "E", None)
         cmd_cut, cue_cut = pfc.W_cmd(z_cut), pfc.item_logits(pfc.U_c, z_cut, E_ep)
+        ctx_cut = None if getattr(pfc, "W_ctx", None) is None else pfc.W_ctx(z_cut)
         y = pfc.answer_logits(z, E_ep)
         if self.answer_path == "open":
-            return PFCOut(cmd_cut, cue_cut, y, z)
-        return PFCOut(pfc.W_cmd(z), pfc.item_logits(pfc.U_c, z, E_ep), y, z, imit_cmd_logits=cmd_cut,
-                      imit_cue_logits=cue_cut)
+            return PFCOut(cmd_cut, cue_cut, y, z, ctx_logits=ctx_cut)
+        ctx_full = None if getattr(pfc, "W_ctx", None) is None else pfc.W_ctx(z)
+        return PFCOut(pfc.W_cmd(z), pfc.item_logits(pfc.U_c, z, E_ep), y, z, ctx_logits=ctx_full,
+                      imit_cmd_logits=cmd_cut, imit_cue_logits=cue_cut, imit_ctx_logits=ctx_cut)
 
 
 def gradient_pfc(pfc, hpc_grad: str):
@@ -255,26 +268,34 @@ class ForcedPFC:
         self.n_neurons = getattr(pfc, "n_neurons", 0)
         self._lab = None
 
-    def set(self, cmd: np.ndarray, cue: np.ndarray, rows_cmd: np.ndarray, rows_cue: np.ndarray) -> None:
-        self._lab = (cmd, cue, rows_cmd, rows_cue)
+    def set(self, cmd: np.ndarray, cue: np.ndarray, rows_cmd: np.ndarray, rows_cue: np.ndarray,
+            ctx: np.ndarray | None = None, rows_ctx: np.ndarray | None = None) -> None:
+        self._lab = (cmd, cue, rows_cmd, rows_cue, ctx, rows_ctx)
 
     def __call__(self, st, inp) -> PFCOut:
         out = self.pfc(st, inp)
         if self._lab is None:
             return out
-        cmd, cue, rows_cmd, rows_cue = self._lab
+        cmd, cue, rows_cmd, rows_cue, ctx, rows_ctx = self._lab
         self._lab = None
-        if not (rows_cmd.any() or rows_cue.any()):
+        has_ctx = ctx is not None and rows_ctx is not None and bool(rows_ctx.any()) and out.ctx_logits is not None
+        if not (rows_cmd.any() or rows_cue.any() or has_ctx):
             return out
         dt, dev = out.cmd_logits.dtype, out.cmd_logits.device
         ten = lambda a, d: torch.as_tensor(a, dtype=d, device=dev)
         own_cmd = out.cmd_logits if out.imit_cmd_logits is None else out.imit_cmd_logits
         own_cue = out.cue_logits if out.imit_cue_logits is None else out.imit_cue_logits
+        own_ctx = out.ctx_logits if out.imit_ctx_logits is None else out.imit_ctx_logits
         f_cmd = onehot_logits(ten(cmd, torch.long), out.cmd_logits.shape[-1], dtype=dt)
         f_cue = onehot_logits(ten(cue, torch.long), out.cue_logits.shape[-1], dtype=dt)
+        exec_ctx = out.ctx_logits
+        if has_ctx:
+            f_ctx = onehot_logits(ten(np.maximum(ctx, 0), torch.long), 2, dtype=dt)
+            exec_ctx = torch.where(ten(rows_ctx, torch.bool).unsqueeze(-1), f_ctx, out.ctx_logits)
         return PFCOut(torch.where(ten(rows_cmd, torch.bool).unsqueeze(-1), f_cmd, out.cmd_logits),
                       torch.where(ten(rows_cue, torch.bool).unsqueeze(-1), f_cue, out.cue_logits), out.y, out.z,
-                      out.w_logits, imit_cmd_logits=own_cmd, imit_cue_logits=own_cue)
+                      out.w_logits, ctx_logits=exec_ctx, imit_cmd_logits=own_cmd, imit_cue_logits=own_cue,
+                      imit_ctx_logits=own_ctx)
 
     def observe(self, t: int, out) -> None:
         inner = getattr(self.pfc, "observe", None)
@@ -305,6 +326,10 @@ class RouteRollout:
     heads: list | None = None                # answer_heads(mb); y then holds every answer logit of PFC
     pred2: np.ndarray | None = None          # (T, B) answer given on B1's second head, -1 elsewhere
     lab_answer2: np.ndarray | None = None    # (T, B) the controller's second answer (B1's dy), -1 elsewhere
+    # active PFC -> CA1 context selection (v3.5 context_source = "pfc"); None elsewhere
+    ctx_logits: torch.Tensor | None = None
+    ctx: np.ndarray | None = None            # (T, B) executed context slot (0=E1, 1=E2), -1 where unused
+    lab_ctx: np.ndarray | None = None        # (T, B) target context slot (0=E1, 1=E2), -1 where unlabelled
 
 
 def rollout(model, pfc, mb: RouteMixedBatch, labels: bool = True, cp: ControllerParams = ControllerParams(),
@@ -333,20 +358,30 @@ def rollout(model, pfc, mb: RouteMixedBatch, labels: bool = True, cp: Controller
     heads = answer_heads(mb)
     plain = only_items(heads)               # the six old rules alone: the V + 3 item logits, as before v3-M4
     observe = getattr(pfc, "observe", None)
-    cmd_l, cue_l, y_l, z_l = [], [], [], []
+    cmd_l, cue_l, y_l, z_l, ctx_l = [], [], [], [], []
     rec = {k: np.zeros((T, B), dtype=np.int64) for k in ("cmd", "cue", "pred")}
+    ctx_rec = np.full((T, B), -1, dtype=np.int64)
+    has_ctx_exec = False
     pred2 = None if plain else np.full((T, B), -1)
     blank = np.zeros((T, B))
     pos = np.zeros((T, B, 2), dtype=np.int64) if record_pos else None
     lab = {k: [] for k in ("cmd", "cue", "cue_used", "answer", "answer2")}
+    lab_ctx_l = []
+    has_lab_ctx = False
     for t in range(T):
         if go is not None:
             got = go.label(t, st)
             for k in lab:
                 lab[k].append(getattr(got, k))
+            if got.ctx is not None:
+                has_lab_ctx = True
+                lab_ctx_l.append(got.ctx)
+            else:
+                lab_ctx_l.append(np.full(B, -1, dtype=np.int64))
             if force is not None:
                 rows = force & mb.act[t]
-                pfc.set(got.cmd, got.cue, rows, rows & got.cue_used)
+                rows_ctx = (force & mb.query[t] & (got.ctx >= 0)) if got.ctx is not None else None
+                pfc.set(got.cmd, got.cue, rows, rows & got.cue_used, ctx=got.ctx, rows_ctx=rows_ctx)
         inp = mb.step_input(t, dt, dev)
         st, out = step(model, pfc, st, dataclasses.replace(inp, hard=hard_rows) if hard else inp)
         if observe is not None:
@@ -356,12 +391,17 @@ def rollout(model, pfc, mb: RouteMixedBatch, labels: bool = True, cp: Controller
         p = out.pfc             # the imitation loss's logits: the cut chain's if PFC gives them (SplitGradPFC)
         cmd_l.append(p.cmd_logits if p.imit_cmd_logits is None else p.imit_cmd_logits)
         cue_l.append(p.cue_logits if p.imit_cue_logits is None else p.imit_cue_logits)
+        if p.ctx_logits is not None or p.imit_ctx_logits is not None:
+            ctx_l.append(p.ctx_logits if p.imit_ctx_logits is None else p.imit_ctx_logits)
         y_l.append(p.y[:, :n_cls] if plain else p.y)
         if p.z is not None:
             z_l.append(p.z)
         with torch.no_grad():
             rec["cmd"][t] = out.cmd.argmax(dim=-1).cpu().numpy()
             rec["cue"][t] = out.cue.argmax(dim=-1).cpu().numpy()
+            if out.ctx is not None:
+                has_ctx_exec = True
+                ctx_rec[t] = out.ctx.argmax(dim=-1).cpu().numpy()
             if plain:
                 y = p.y[:, :n_cls]
                 rec["pred"][t] = torch.where((y != 0).any(dim=-1), y.argmax(dim=-1), -1).cpu().numpy()
@@ -381,7 +421,10 @@ def rollout(model, pfc, mb: RouteMixedBatch, labels: bool = True, cp: Controller
                         blank=blank, lab_cmd=stack(lab["cmd"]), lab_cue=stack(lab["cue"]),
                         lab_cue_used=stack(lab["cue_used"]), lab_answer=stack(lab["answer"]), pos=pos, oracles=go,
                         force=force, heads=None if plain else heads, pred2=pred2,
-                        lab_answer2=None if plain else stack(lab["answer2"]))
+                        lab_answer2=None if plain else stack(lab["answer2"]),
+                        ctx_logits=torch.stack(ctx_l) if len(ctx_l) == T else None,
+                        ctx=ctx_rec if has_ctx_exec else None,
+                        lab_ctx=stack(lab_ctx_l) if has_lab_ctx else None)
 
 
 def loss_masks(ro: RouteRollout, mb: RouteMixedBatch) -> dict[str, np.ndarray]:
@@ -389,7 +432,10 @@ def loss_masks(ro: RouteRollout, mb: RouteMixedBatch) -> dict[str, np.ndarray]:
     if ro.lab_cmd is None:
         raise ValueError("the rollout has no labels")
     cmd = mb.act & mb.valid
-    return {"cmd": cmd, "cue": cmd & ro.lab_cue_used, "answer": (ro.lab_answer >= 0) & mb.valid}
+    out = {"cmd": cmd, "cue": cmd & ro.lab_cue_used, "answer": (ro.lab_answer >= 0) & mb.valid}
+    if ro.lab_ctx is not None:
+        out["ctx"] = (ro.lab_ctx >= 0) & mb.query & mb.valid
+    return out
 
 
 def episode_losses(ro: RouteRollout, mb: RouteMixedBatch) -> dict[str, tuple[torch.Tensor, np.ndarray]]:
@@ -406,12 +452,15 @@ def episode_losses(ro: RouteRollout, mb: RouteMixedBatch) -> dict[str, tuple[tor
     out = {"answer": _episode_mean(answer, m["answer"]),
            "cmd": _episode_mean(_masked_ce(ro.cmd_logits, ro.lab_cmd, m["cmd"]), m["cmd"]),
            "cue": _episode_mean(_masked_ce(ro.cue_logits, ro.lab_cue, m["cue"]), m["cue"])}
+    if ro.ctx_logits is not None and ro.lab_ctx is not None:
+        out["ctx"] = _episode_mean(_masked_ce(ro.ctx_logits, ro.lab_ctx, m["ctx"]), m["ctx"])
     if ro.z is not None:
         out["activity"] = _episode_mean((ro.z ** 2).sum(dim=-1), mb.valid)
     return out
 
 
-def losses(ro: RouteRollout, mb: RouteMixedBatch, lambda_aux: float, lambda_z: float) -> dict[str, torch.Tensor]:
+def losses(ro: RouteRollout, mb: RouteMixedBatch, lambda_aux: float, lambda_z: float,
+           lambda_ctx: float | None = None) -> dict[str, torch.Tensor]:
     """The batch loss terms of the module docstring (tensors; 'total' is the training loss)."""
     zero = ro.y.sum() * 0
     out = {}
@@ -419,7 +468,11 @@ def losses(ro: RouteRollout, mb: RouteMixedBatch, lambda_aux: float, lambda_z: f
         out[name] = per_ep[torch.as_tensor(has, device=per_ep.device)].mean() if has.any() else zero
     for name in ("answer", "cmd", "cue", "activity"):
         out.setdefault(name, zero)
-    out["total"] = out["answer"] + lambda_aux * (out["cmd"] + out["cue"]) + lambda_z * out["activity"]
+    total = out["answer"] + lambda_aux * (out["cmd"] + out["cue"]) + lambda_z * out["activity"]
+    if "ctx" in out:
+        w_ctx = lambda_aux if lambda_ctx is None else float(lambda_ctx)
+        total = total + w_ctx * out["ctx"]
+    out["total"] = total
     return out
 
 
@@ -453,6 +506,10 @@ def score(ro: RouteRollout, mb: RouteMixedBatch) -> dict:
             own_cue = ro.cue_logits.argmax(dim=-1).cpu().numpy()
         out["cmd_agree"] = frac(own_cmd == ro.lab_cmd, m["cmd"])
         out["cue_agree"] = frac(own_cue == ro.lab_cue, m["cue"])
+        if ro.ctx_logits is not None and ro.lab_ctx is not None:
+            with torch.no_grad():
+                own_ctx = ro.ctx_logits.argmax(dim=-1).cpu().numpy()
+            out["ctx_agree"] = frac(own_ctx == ro.lab_ctx, m["ctx"])
         same = ro.pred == ro.lab_answer
         if ro.lab_answer2 is not None:      # B1: both heads
             same = same & ((ro.lab_answer2 < 0) | (ro.pred2 == ro.lab_answer2))

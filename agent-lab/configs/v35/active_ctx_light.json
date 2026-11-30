@@ -1,0 +1,87 @@
+{
+  "_doc": "Stage II-2a extension light feasibility training: active PFC -> CA1 context selection (context_source='pfc', blank_strict=True) warm-started from v3-M3 with ctx_col_std=0.2 symmetry breaking.",
+  "preset": "v3.5",
+  "model": {
+    "context_source": "pfc",
+    "blank_strict": true,
+    "noise_sigma": 0.05
+  },
+  "route": {
+    "site_gap": 8,
+    "site_origin": 2,
+    "n_sites": 8,
+    "regions": {"train": [0, 4], "test": [4, 8]},
+    "lengths": [2, 4, 6, 8],
+    "delays": [0, 5],
+    "b0_segments": [1, 2],
+    "item_sets": {"train": [0, 100], "test": [80, 100]},
+    "resample_sets": ["train"],
+    "query_slack": 8,
+    "k_scale": 12,
+    "b2_far_frac": 0.5,
+    "read_radius": 2,
+    "max_redraw": 1000
+  },
+  "context": {
+    "env_sets": {"train": [0, 16], "test": [16, 32]},
+    "overlap": "random",
+    "b2_diff_scope_frac": 0.5,
+    "max_redraw": 100
+  },
+  "controller": {
+    "blank_threshold": 0.5,
+    "heading_min": 0.5,
+    "lost_after": 6,
+    "rejoin": "direct"
+  },
+  "init": {
+    "runs": {
+      "0": "20261115-121130_v3_m3_anneal_s0",
+      "1": "20261115-124524_v3_m3_anneal_s1",
+      "2": "20261115-131915_v3_m3_anneal_s2"
+    },
+    "checkpoint": "final.pt",
+    "ctx_col_std": 0.2
+  },
+  "exit1": {
+    "pretrained": "lab/20261113-232951_v3_m0_exit1/exit1_v3.3_seed{seed}.pt",
+    "rms": 1.0,
+    "freeze": true
+  },
+  "train": {
+    "rules": ["A2", "B0", "B2"],
+    "scopes": ["any", "this"],
+    "lengths": [2, 4, 6],
+    "region": "train",
+    "items": "train",
+    "env_set": "train",
+    "batch": 24,
+    "lr": 0.0005,
+    "lr_warmup": 100,
+    "grad_clip": 1.0,
+    "lambda_aux": 1.0,
+    "lambda_ctx": 1.0,
+    "hpc_grad": "answer_open",
+    "force_start": 1.0,
+    "force_steps": 600,
+    "max_steps": 1500,
+    "stop_criterion": 0.92,
+    "stop_patience": 2,
+    "anneal_steps": 300,
+    "anneal_lr_scale": 0.1,
+    "retention_zero_ctx_steps": 100
+  },
+  "eval": {
+    "lengths": [2, 4, 6, 8],
+    "periodic_lengths": [2, 4, 6],
+    "every": 200,
+    "n": 24,
+    "final_n": 48,
+    "batch_max": 48
+  },
+  "run": {
+    "log_every": 25,
+    "checkpoint_every": 200
+  },
+  "seeds": [0]
+}

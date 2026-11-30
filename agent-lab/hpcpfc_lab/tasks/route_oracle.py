@@ -122,7 +122,8 @@ def readouts(st) -> SimpleNamespace:
     return SimpleNamespace(**out)
 
 
-def pfc_out(B: int, n_vocab: int, n_ans: int, dtype, device, cmd=None, cue=None, answer=None) -> PFCOut:
+def pfc_out(B: int, n_vocab: int, n_ans: int, dtype, device, cmd=None, cue=None, answer=None,
+            ctx=None) -> PFCOut:
     """PFCOut with one-hot logits; all-zero answer logits where answer is -1 or None (no answer given)."""
     cmd = np.full(B, STAY) if cmd is None else cmd
     cue = np.zeros(B, dtype=np.int64) if cue is None else cue
@@ -131,8 +132,15 @@ def pfc_out(B: int, n_vocab: int, n_ans: int, dtype, device, cmd=None, cue=None,
         a = torch.as_tensor(answer, device=device)
         has = a >= 0
         y[has] = onehot_logits(a[has], n_ans, dtype=dtype)
+    ctx_l = None
+    if ctx is not None:
+        c = torch.as_tensor(ctx, device=device)
+        ctx_l = torch.zeros(B, 2, dtype=dtype, device=device)
+        has_c = c >= 0
+        if has_c.any():
+            ctx_l[has_c] = onehot_logits(c[has_c], 2, dtype=dtype)
     return PFCOut(onehot_logits(torch.as_tensor(cmd, device=device), N_COMMANDS, dtype=dtype),
-                  onehot_logits(torch.as_tensor(cue, device=device), n_vocab, dtype=dtype), y)
+                  onehot_logits(torch.as_tensor(cue, device=device), n_vocab, dtype=dtype), y, ctx_logits=ctx_l)
 
 
 class RouteOracle:
@@ -343,7 +351,7 @@ class RouteOraclePFC:
         self.last = lab
         if lab is None:
             return pfc_out(B, self.model.cortex.n_vocab, self.n_ans, dt, dev)
-        return pfc_out(B, self.model.cortex.n_vocab, self.n_ans, dt, dev, lab.cmd, lab.cue, lab.answer)
+        return pfc_out(B, self.model.cortex.n_vocab, self.n_ans, dt, dev, lab.cmd, lab.cue, lab.answer, ctx=lab.ctx)
 
     def observe(self, t: int, out) -> None:
         self.oracle.observe(t, out)

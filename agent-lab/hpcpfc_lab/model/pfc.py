@@ -33,10 +33,12 @@ class PFCOut:
     y: torch.Tensor | None = None             # answer logits, (B, n_answers)
     z: torch.Tensor | None = None             # hidden state
     w_logits: torch.Tensor | None = None      # (B, 2) write gate (no write, write); None: PFC does not write
-    # Logits with the same values as cmd_logits / cue_logits and another gradient path, for the imitation loss
-    # (tasks.route_rollout.SplitGradPFC with answer_path "closed"). None: the loss uses cmd_logits / cue_logits
+    ctx_logits: torch.Tensor | None = None    # (B, 2) active context choice (E1, E2); None: task supplies env
+    # Logits with the same values as cmd_logits / cue_logits / ctx_logits and another gradient path, for the imitation
+    # loss (tasks.route_rollout.SplitGradPFC with answer_path "closed"). None: the loss uses cmd_logits / cue_logits
     imit_cmd_logits: torch.Tensor | None = None
     imit_cue_logits: torch.Tensor | None = None
+    imit_ctx_logits: torch.Tensor | None = None
 
 
 class StubPFC:
@@ -46,18 +48,20 @@ class StubPFC:
     n_neurons = 0
 
     def __init__(self, cmd_logits: torch.Tensor, cue_logits: torch.Tensor, y: torch.Tensor | None = None,
-                 w_logits: torch.Tensor | None = None):
+                 w_logits: torch.Tensor | None = None, ctx_logits: torch.Tensor | None = None):
         if cmd_logits.shape[:2] != cue_logits.shape[:2]:
             raise ValueError(f"cmd and cue logits need the same (T, B), got {cmd_logits.shape}, {cue_logits.shape}")
         self.cmd_logits = cmd_logits
         self.cue_logits = cue_logits
         self.y = y
         self.w_logits = w_logits
+        self.ctx_logits = ctx_logits
 
     def __call__(self, state, inp) -> PFCOut:
         return PFCOut(self.cmd_logits[inp.t], self.cue_logits[inp.t],
                       None if self.y is None else self.y[inp.t],
-                      w_logits=None if self.w_logits is None else self.w_logits[inp.t])
+                      w_logits=None if self.w_logits is None else self.w_logits[inp.t],
+                      ctx_logits=None if self.ctx_logits is None else self.ctx_logits[inp.t])
 
 
 class IdlePFC:
@@ -107,6 +111,7 @@ class GRUPFC(nn.Module):
             self.U_c = nn.Linear(cfg.n_z, n_vocab, dtype=dt)
             self.U_y = nn.Linear(cfg.n_z, n_vocab, dtype=dt)
         self.W_y = nn.Linear(cfg.n_z, n_binary, dtype=dt) if n_binary > 0 else None
+        self.W_ctx = nn.Linear(cfg.n_z, 2, dtype=dt) if cfg.context_source == "pfc" else None
 
     @property
     def n_neurons(self) -> int:
@@ -153,4 +158,6 @@ class GRUPFC(nn.Module):
         if self.cfg.noise_sigma > 0:
             z = z + self.cfg.noise_sigma * torch.randn_like(z)
         E_ep = getattr(inp, "E", None)
-        return PFCOut(self.W_cmd(z), self.item_logits(self.U_c, z, E_ep), self.answer_logits(z, E_ep), z)
+        ctx_logits = None if self.W_ctx is None else self.W_ctx(z)
+        return PFCOut(self.W_cmd(z), self.item_logits(self.U_c, z, E_ep), self.answer_logits(z, E_ep), z,
+                      ctx_logits=ctx_logits)
