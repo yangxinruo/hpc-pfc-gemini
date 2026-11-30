@@ -128,8 +128,9 @@ class RouteGroupOracles:
         phase and on its padding steps. The controllers get the five readouts PFC reads and nothing else."""
         B = self.mb.B
         lab = Labels(cmd=np.full(B, STAY), cue=np.zeros(B, dtype=np.int64), cue_used=np.zeros(B, dtype=bool),
-                     answer=np.full(B, -1), answer2=np.full(B, -1), ctx=np.full(B, -1))
+                     answer=np.full(B, -1), answer2=np.full(B, -1), ctx=np.full(B, -1), w=np.full(B, -1))
         has_ctx = False
+        has_w = False
         for sl, orc in zip(self.slices, self.oracles):
             g = orc.batch
             if t < g.t_query or t >= g.T:
@@ -145,15 +146,23 @@ class RouteGroupOracles:
             if got.ctx is not None:
                 lab.ctx[sl] = got.ctx
                 has_ctx = True
+            if got.w is not None:
+                lab.w[sl] = got.w
+                has_w = True
         if not has_ctx:
             lab.ctx = None
+        if not has_w:
+            lab.w = None
         return lab
 
     @torch.no_grad()
     def observe(self, t: int, out) -> None:
         for sl, orc in zip(self.slices, self.oracles):
             if orc.batch.t_act <= t < orc.batch.T:
-                orc.observe(t, SimpleNamespace(cmd=out.cmd[sl], cue=out.cue[sl]))
+                orc.observe(t, SimpleNamespace(
+                    cmd=out.cmd[sl], cue=out.cue[sl],
+                    wrote=None if getattr(out, "wrote", None) is None else out.wrote[sl],
+                ))
 
 
 class RouteMixedOraclePFC:
@@ -184,7 +193,13 @@ class RouteMixedOraclePFC:
             c = torch.as_tensor(lab.ctx, device=dev)
             ctx_l = torch.where((c >= 0).unsqueeze(-1), oh(c.clamp(min=0), 2),
                                 torch.zeros(len(lab.ctx), 2, dtype=dt, device=dev))
-        return PFCOut(oh(lab.cmd, N_COMMANDS), oh(lab.cue, self.model.cortex.n_vocab), y, ctx_logits=ctx_l)
+        w_l = None
+        if lab.w is not None:
+            wt = torch.as_tensor(lab.w, device=dev)
+            w_l = torch.where((wt >= 0).unsqueeze(-1), oh(wt.clamp(min=0), 2),
+                              torch.zeros(len(lab.w), 2, dtype=dt, device=dev))
+        return PFCOut(oh(lab.cmd, N_COMMANDS), oh(lab.cue, self.model.cortex.n_vocab), y,
+                      w_logits=w_l, ctx_logits=ctx_l)
 
     def observe(self, t: int, out) -> None:
         self.go.observe(t, out)
@@ -240,12 +255,14 @@ class SplitGradPFC:
         E_ep = getattr(inp, "E", None)
         cmd_cut, cue_cut = pfc.W_cmd(z_cut), pfc.item_logits(pfc.U_c, z_cut, E_ep)
         ctx_cut = None if getattr(pfc, "W_ctx", None) is None else pfc.W_ctx(z_cut)
+        w_cut = None if getattr(pfc, "W_write", None) is None else pfc.W_write(z_cut)
         y = pfc.answer_logits(z, E_ep)
         if self.answer_path == "open":
-            return PFCOut(cmd_cut, cue_cut, y, z, ctx_logits=ctx_cut)
+            return PFCOut(cmd_cut, cue_cut, y, z, w_logits=w_cut, ctx_logits=ctx_cut)
         ctx_full = None if getattr(pfc, "W_ctx", None) is None else pfc.W_ctx(z)
-        return PFCOut(pfc.W_cmd(z), pfc.item_logits(pfc.U_c, z, E_ep), y, z, ctx_logits=ctx_full,
-                      imit_cmd_logits=cmd_cut, imit_cue_logits=cue_cut, imit_ctx_logits=ctx_cut)
+        w_full = None if getattr(pfc, "W_write", None) is None else pfc.W_write(z)
+        return PFCOut(pfc.W_cmd(z), pfc.item_logits(pfc.U_c, z, E_ep), y, z, w_logits=w_full, ctx_logits=ctx_full,
+                      imit_cmd_logits=cmd_cut, imit_cue_logits=cue_cut, imit_ctx_logits=ctx_cut, imit_w_logits=w_cut)
 
 
 def gradient_pfc(pfc, hpc_grad: str):
@@ -269,33 +286,40 @@ class ForcedPFC:
         self._lab = None
 
     def set(self, cmd: np.ndarray, cue: np.ndarray, rows_cmd: np.ndarray, rows_cue: np.ndarray,
-            ctx: np.ndarray | None = None, rows_ctx: np.ndarray | None = None) -> None:
-        self._lab = (cmd, cue, rows_cmd, rows_cue, ctx, rows_ctx)
+            ctx: np.ndarray | None = None, rows_ctx: np.ndarray | None = None,
+            w: np.ndarray | None = None, rows_w: np.ndarray | None = None) -> None:
+        self._lab = (cmd, cue, rows_cmd, rows_cue, ctx, rows_ctx, w, rows_w)
 
     def __call__(self, st, inp) -> PFCOut:
         out = self.pfc(st, inp)
         if self._lab is None:
             return out
-        cmd, cue, rows_cmd, rows_cue, ctx, rows_ctx = self._lab
+        cmd, cue, rows_cmd, rows_cue, ctx, rows_ctx, w, rows_w = self._lab
         self._lab = None
         has_ctx = ctx is not None and rows_ctx is not None and bool(rows_ctx.any()) and out.ctx_logits is not None
-        if not (rows_cmd.any() or rows_cue.any() or has_ctx):
+        has_w = w is not None and rows_w is not None and bool(rows_w.any()) and out.w_logits is not None
+        if not (rows_cmd.any() or rows_cue.any() or has_ctx or has_w):
             return out
         dt, dev = out.cmd_logits.dtype, out.cmd_logits.device
         ten = lambda a, d: torch.as_tensor(a, dtype=d, device=dev)
         own_cmd = out.cmd_logits if out.imit_cmd_logits is None else out.imit_cmd_logits
         own_cue = out.cue_logits if out.imit_cue_logits is None else out.imit_cue_logits
         own_ctx = out.ctx_logits if out.imit_ctx_logits is None else out.imit_ctx_logits
+        own_w = out.w_logits if out.imit_w_logits is None else out.imit_w_logits
         f_cmd = onehot_logits(ten(cmd, torch.long), out.cmd_logits.shape[-1], dtype=dt)
         f_cue = onehot_logits(ten(cue, torch.long), out.cue_logits.shape[-1], dtype=dt)
         exec_ctx = out.ctx_logits
         if has_ctx:
             f_ctx = onehot_logits(ten(np.maximum(ctx, 0), torch.long), 2, dtype=dt)
             exec_ctx = torch.where(ten(rows_ctx, torch.bool).unsqueeze(-1), f_ctx, out.ctx_logits)
+        exec_w = out.w_logits
+        if has_w:
+            f_w = onehot_logits(ten(np.maximum(w, 0), torch.long), 2, dtype=dt)
+            exec_w = torch.where(ten(rows_w, torch.bool).unsqueeze(-1), f_w, out.w_logits)
         return PFCOut(torch.where(ten(rows_cmd, torch.bool).unsqueeze(-1), f_cmd, out.cmd_logits),
                       torch.where(ten(rows_cue, torch.bool).unsqueeze(-1), f_cue, out.cue_logits), out.y, out.z,
-                      out.w_logits, ctx_logits=exec_ctx, imit_cmd_logits=own_cmd, imit_cue_logits=own_cue,
-                      imit_ctx_logits=own_ctx)
+                      w_logits=exec_w, ctx_logits=exec_ctx, imit_cmd_logits=own_cmd, imit_cue_logits=own_cue,
+                      imit_ctx_logits=own_ctx, imit_w_logits=own_w)
 
     def observe(self, t: int, out) -> None:
         inner = getattr(self.pfc, "observe", None)
@@ -330,6 +354,10 @@ class RouteRollout:
     ctx_logits: torch.Tensor | None = None
     ctx: np.ndarray | None = None            # (T, B) executed context slot (0=E1, 1=E2), -1 where unused
     lab_ctx: np.ndarray | None = None        # (T, B) target context slot (0=E1, 1=E2), -1 where unlabelled
+    # PFC write gate (v3.5 pfc_write = True); None elsewhere
+    w_logits: torch.Tensor | None = None
+    wrote: np.ndarray | None = None          # (T, B) bool: executed step-2b writes
+    lab_w: np.ndarray | None = None          # (T, B) int64 write gate labels (0/1), -1 unlabelled
 
 
 def rollout(model, pfc, mb: RouteMixedBatch, labels: bool = True, cp: ControllerParams = ControllerParams(),
@@ -358,16 +386,20 @@ def rollout(model, pfc, mb: RouteMixedBatch, labels: bool = True, cp: Controller
     heads = answer_heads(mb)
     plain = only_items(heads)               # the six old rules alone: the V + 3 item logits, as before v3-M4
     observe = getattr(pfc, "observe", None)
-    cmd_l, cue_l, y_l, z_l, ctx_l = [], [], [], [], []
+    cmd_l, cue_l, y_l, z_l, ctx_l, w_l = [], [], [], [], [], []
     rec = {k: np.zeros((T, B), dtype=np.int64) for k in ("cmd", "cue", "pred")}
     ctx_rec = np.full((T, B), -1, dtype=np.int64)
     has_ctx_exec = False
+    wrote_rec = np.zeros((T, B), dtype=bool)
+    has_wrote = False
     pred2 = None if plain else np.full((T, B), -1)
     blank = np.zeros((T, B))
     pos = np.zeros((T, B, 2), dtype=np.int64) if record_pos else None
     lab = {k: [] for k in ("cmd", "cue", "cue_used", "answer", "answer2")}
     lab_ctx_l = []
     has_lab_ctx = False
+    lab_w_l = []
+    has_lab_w = False
     for t in range(T):
         if go is not None:
             got = go.label(t, st)
@@ -378,10 +410,17 @@ def rollout(model, pfc, mb: RouteMixedBatch, labels: bool = True, cp: Controller
                 lab_ctx_l.append(got.ctx)
             else:
                 lab_ctx_l.append(np.full(B, -1, dtype=np.int64))
+            if got.w is not None:
+                has_lab_w = True
+                lab_w_l.append(got.w)
+            else:
+                lab_w_l.append(np.full(B, -1, dtype=np.int64))
             if force is not None:
                 rows = force & mb.act[t]
                 rows_ctx = (force & mb.query[t] & (got.ctx >= 0)) if got.ctx is not None else None
-                pfc.set(got.cmd, got.cue, rows, rows & got.cue_used, ctx=got.ctx, rows_ctx=rows_ctx)
+                rows_w = (rows & (got.w >= 0)) if got.w is not None else None
+                pfc.set(got.cmd, got.cue, rows, rows & got.cue_used,
+                        ctx=got.ctx, rows_ctx=rows_ctx, w=got.w, rows_w=rows_w)
         inp = mb.step_input(t, dt, dev)
         st, out = step(model, pfc, st, dataclasses.replace(inp, hard=hard_rows) if hard else inp)
         if observe is not None:
@@ -393,6 +432,8 @@ def rollout(model, pfc, mb: RouteMixedBatch, labels: bool = True, cp: Controller
         cue_l.append(p.cue_logits if p.imit_cue_logits is None else p.imit_cue_logits)
         if p.ctx_logits is not None or p.imit_ctx_logits is not None:
             ctx_l.append(p.ctx_logits if p.imit_ctx_logits is None else p.imit_ctx_logits)
+        if p.w_logits is not None or p.imit_w_logits is not None:
+            w_l.append(p.w_logits if p.imit_w_logits is None else p.imit_w_logits)
         y_l.append(p.y[:, :n_cls] if plain else p.y)
         if p.z is not None:
             z_l.append(p.z)
@@ -402,6 +443,9 @@ def rollout(model, pfc, mb: RouteMixedBatch, labels: bool = True, cp: Controller
             if out.ctx is not None:
                 has_ctx_exec = True
                 ctx_rec[t] = out.ctx.argmax(dim=-1).cpu().numpy()
+            if getattr(out, "wrote", None) is not None:
+                has_wrote = True
+                wrote_rec[t] = out.wrote.cpu().numpy()
             if plain:
                 y = p.y[:, :n_cls]
                 rec["pred"][t] = torch.where((y != 0).any(dim=-1), y.argmax(dim=-1), -1).cpu().numpy()
@@ -424,7 +468,10 @@ def rollout(model, pfc, mb: RouteMixedBatch, labels: bool = True, cp: Controller
                         lab_answer2=None if plain else stack(lab["answer2"]),
                         ctx_logits=torch.stack(ctx_l) if len(ctx_l) == T else None,
                         ctx=ctx_rec if has_ctx_exec else None,
-                        lab_ctx=stack(lab_ctx_l) if has_lab_ctx else None)
+                        lab_ctx=stack(lab_ctx_l) if has_lab_ctx else None,
+                        w_logits=torch.stack(w_l) if len(w_l) == T else None,
+                        wrote=wrote_rec if has_wrote else None,
+                        lab_w=stack(lab_w_l) if has_lab_w else None)
 
 
 def loss_masks(ro: RouteRollout, mb: RouteMixedBatch) -> dict[str, np.ndarray]:
@@ -435,6 +482,8 @@ def loss_masks(ro: RouteRollout, mb: RouteMixedBatch) -> dict[str, np.ndarray]:
     out = {"cmd": cmd, "cue": cmd & ro.lab_cue_used, "answer": (ro.lab_answer >= 0) & mb.valid}
     if ro.lab_ctx is not None:
         out["ctx"] = (ro.lab_ctx >= 0) & mb.query & mb.valid
+    if ro.lab_w is not None:
+        out["w"] = (ro.lab_w >= 0) & cmd
     return out
 
 
@@ -454,13 +503,27 @@ def episode_losses(ro: RouteRollout, mb: RouteMixedBatch) -> dict[str, tuple[tor
            "cue": _episode_mean(_masked_ce(ro.cue_logits, ro.lab_cue, m["cue"]), m["cue"])}
     if ro.ctx_logits is not None and ro.lab_ctx is not None:
         out["ctx"] = _episode_mean(_masked_ce(ro.ctx_logits, ro.lab_ctx, m["ctx"]), m["ctx"])
+    if ro.w_logits is not None and ro.lab_w is not None:
+        mw = m["w"]
+        w_ce = _masked_ce(ro.w_logits, ro.lab_w, mw)
+        pos = mw & (ro.lab_w == 1)
+        neg = mw & (ro.lab_w == 0)
+        if pos.any() and neg.any():
+            per_p, has_p = _episode_mean(w_ce, pos)
+            per_n, has_n = _episode_mean(w_ce, neg)
+            both = torch.as_tensor(has_p & has_n, device=per_p.device)
+            only_p = torch.as_tensor(has_p, device=per_p.device)
+            per_w = torch.where(both, 0.5 * (per_p + per_n), torch.where(only_p, per_p, per_n))
+            out["w"] = (per_w, has_p | has_n)
+        else:
+            out["w"] = _episode_mean(w_ce, mw)
     if ro.z is not None:
         out["activity"] = _episode_mean((ro.z ** 2).sum(dim=-1), mb.valid)
     return out
 
 
 def losses(ro: RouteRollout, mb: RouteMixedBatch, lambda_aux: float, lambda_z: float,
-           lambda_ctx: float | None = None) -> dict[str, torch.Tensor]:
+           lambda_ctx: float | None = None, lambda_w: float | None = None) -> dict[str, torch.Tensor]:
     """The batch loss terms of the module docstring (tensors; 'total' is the training loss)."""
     zero = ro.y.sum() * 0
     out = {}
@@ -472,6 +535,9 @@ def losses(ro: RouteRollout, mb: RouteMixedBatch, lambda_aux: float, lambda_z: f
     if "ctx" in out:
         w_ctx = lambda_aux if lambda_ctx is None else float(lambda_ctx)
         total = total + w_ctx * out["ctx"]
+    if "w" in out:
+        w_wt = lambda_aux if lambda_w is None else float(lambda_w)
+        total = total + w_wt * out["w"]
     out["total"] = total
     return out
 
@@ -493,6 +559,12 @@ def score(ro: RouteRollout, mb: RouteMixedBatch) -> dict:
             correct[sl] = lenient[sl] = sc["episode_correct"]
             answer_step[sl], n_given[sl] = sc["answer_step"], sc["answer_step"] >= 0
             continue
+        if hasattr(g, "score_run"):
+            sc = g.score_run(ro.cmd[:g.T, sl], ro.cue[:g.T, sl], ro.pred[:g.T, sl],
+                             None if ro.wrote is None else ro.wrote[:g.T, sl])
+            correct[sl], lenient[sl] = sc["episode_correct"], sc["lenient_correct"]
+            answer_step[sl], n_given[sl] = sc["answer_step"], sc["n_given"]
+            continue
         sc = route_score(g, ro.cmd[:g.T, sl], ro.pred[:g.T, sl])
         correct[sl], lenient[sl] = sc["episode_correct"], sc["lenient_correct"]
         answer_step[sl], n_given[sl] = sc["answer_step"], sc["n_given"]
@@ -510,6 +582,15 @@ def score(ro: RouteRollout, mb: RouteMixedBatch) -> dict:
             with torch.no_grad():
                 own_ctx = ro.ctx_logits.argmax(dim=-1).cpu().numpy()
             out["ctx_agree"] = frac(own_ctx == ro.lab_ctx, m["ctx"])
+        if ro.w_logits is not None and ro.lab_w is not None:
+            with torch.no_grad():
+                own_w = ro.w_logits.argmax(dim=-1).cpu().numpy()
+            mw = m["w"]
+            out["w_agree"] = frac(own_w == ro.lab_w, mw)
+            pos = mw & (ro.lab_w == 1)
+            neg = mw & (ro.lab_w == 0)
+            out["w_recall"] = frac(own_w == 1, pos)
+            out["false_write_rate"] = frac(own_w == 1, neg)
         same = ro.pred == ro.lab_answer
         if ro.lab_answer2 is not None:      # B1: both heads
             same = same & ((ro.lab_answer2 < 0) | (ro.pred2 == ro.lab_answer2))

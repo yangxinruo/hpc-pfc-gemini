@@ -64,7 +64,7 @@ SWITCHES = {
     "context_code": (("onehot",), ("vector",)),
     "context_query": (("current",), ("all",)),
     "content_query": (("w_columns", "reverse_rls"), ()),
-    "pfc_write": ((False,), (True,)),
+    "pfc_write": ((False, True), ()),
 }
 
 # Named defaults of each model version as changes to ModelConfig() (v3.2 spec section 1: v3.1 is a switch value of
@@ -343,6 +343,8 @@ class ModelConfig:
             raise ValueError("need context_paths >= 1")
         if self.context_source == "pfc" and (self.memory != "fields" or self.context not in ("gain", "paths")):
             raise ValueError("context_source 'pfc' needs memory 'fields' and context 'gain' or 'paths'")
+        if self.pfc_write and self.memory not in CA1_LAYERS:
+            raise ValueError("pfc_write requires memory 'slots' or 'fields'")
         if self.n_a < 1 or self.slot_key_nnz < 0:
             raise ValueError("need n_a >= 1 and slot_key_nnz >= 0")
         if min(self.slot_beta_h, self.slot_beta_x) <= 0 or self.slot_jump_gain_h < 0:
