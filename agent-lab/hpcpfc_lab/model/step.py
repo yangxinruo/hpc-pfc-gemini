@@ -340,6 +340,7 @@ class StepOut:
     #                                      jump); None if every element moved for real
     s: torch.Tensor | None = None        # (B,) fields memory: strength |W h / |h|| of the read by position (before
     #                                      the write); its `a` is None (CA1's activity is State.h)
+    wrote: torch.Tensor | None = None    # (B,) bool: whether step 2b executed a PFC write; None if no w_logits
 
 
 def step(model: HPCModel, pfc, st: State, inp: StepInput, relaxed: bool = False) -> tuple[State, StepOut]:
@@ -423,11 +424,18 @@ def _step_slots(model: HPCModel, pfc, st: State, inp: StepInput, relaxed: bool =
     mem = st.mem
 
     # 2b. candidate: PFC's write at the cell it has just read (st.h, st.g), before the move. The gate is a hard
-    #     choice; it has no effect on a step with an observation, nor on the lesioned steps of pfc_alone.
+    #     choice; it has no effect on a step with an observation, nor on lesioned steps of pfc_alone. When
+    #     cfg.pfc_write is True (GRUPFC write head), passive carried steps (has_move) also do not trigger writes.
+    wrote = None
     if out.w_logits is not None:
-        gate = (out.w_logits.argmax(dim=-1) == 1) & ~seen
+        if cfg.pfc_write:
+            w_oh = choose(out.w_logits, inp.hard, inp.sample, relaxed)
+            gate = (w_oh[:, 1] > 0.5) & ~seen & ~has_move
+        else:
+            gate = (out.w_logits.argmax(dim=-1) == 1) & ~seen
         if pfc_alone:
             gate = gate & ~inp.query
+        wrote = gate
         if bool(gate.any()):
             hw, gw, xw = (st.h, st.g, x_cue) if cfg.write_grad else (st.h.detach(), st.g.detach(), x_cue.detach())
             mem, _ = mem.write(hw, gw, xw, gate)
@@ -486,7 +494,7 @@ def _step_slots(model: HPCModel, pfc, st: State, inp: StepInput, relaxed: bool =
     new = State(g=g, h=h, x_perc=x_perc, x_rec=x_rec, r=r, n=n, W_sh=None, W_hs=None, z=out.z, mem=mem, blank=blank,
                 v_in=v_in, v_out=v_out, new_cell=new_cell)
     return new, StepOut(cmd=cmd, cue=cue, x_cue=x_cue, s_hat=None, e=None, y=out.y, u=None, pfc=out, a=a,
-                        a_jump=a_jump)
+                        a_jump=a_jump, wrote=wrote)
 
 
 def _step_fields(model: HPCModel, pfc, st: State, inp: StepInput, relaxed: bool = False) -> tuple[State, StepOut]:
@@ -512,10 +520,16 @@ def _step_fields(model: HPCModel, pfc, st: State, inp: StepInput, relaxed: bool 
 
     # 2b. PFC's write at the key it has just read (prev_a), before the move: the content x_cue, no heading.
     is_paths = isinstance(mem, PathsFieldMemory)
+    wrote = None
     if out.w_logits is not None:
-        gate = (out.w_logits.argmax(dim=-1) == 1) & ~seen
+        if cfg.pfc_write:
+            w_oh = choose(out.w_logits, inp.hard, inp.sample, relaxed)
+            gate = (w_oh[:, 1] > 0.5) & ~seen & ~has_move
+        else:
+            gate = (out.w_logits.argmax(dim=-1) == 1) & ~seen
         if pfc_alone:
             gate = gate & ~inp.query
+        wrote = gate
         if bool(gate.any()):
             aw, gw, xw = (prev_a, st.g, x_cue) if cfg.write_grad else (prev_a.detach(), st.g.detach(), x_cue.detach())
             if is_paths:
@@ -615,4 +629,4 @@ def _step_fields(model: HPCModel, pfc, st: State, inp: StepInput, relaxed: bool 
                 blank=rd.blank, v_in=rd.v_in, v_out=rd.v_out, new_cell=new_cell, ca1_a=a if keep_a else None,
                 blank_strict=model._blank_strict(rd.s))
     return new, StepOut(cmd=cmd, cue=cue, x_cue=x_cue, s_hat=None, e=None, y=out.y, u=None, pfc=out, nu=nu,
-                        a_jump=a_jump, s=rd.s)
+                        a_jump=a_jump, s=rd.s, wrote=wrote)

@@ -91,7 +91,6 @@ def test_config_and_preset():
     assert preset_config("v3.3").ca1_cells == 512 and ModelConfig().ca1_cells == 0
     assert not ModelConfig().has_ca1_layer and preset_config("v3.3").has_ca1_layer
     for changes, msg in (({"jump_decode": "ridge"}, "not implemented yet"),
-                         ({"pfc_write": True}, "not implemented"),
                          ({"context_code": "vector"}, "not implemented"), ({"field_conj_gain": 0.5}, "not implemented"),
                          ({"field_readout": "softmax"}, "unknown field_readout"),
                          ({"ca3_code": "random"}, "needs ca3_code 'lattice'"), ({"field_div_const": 0.0}, "need ")):

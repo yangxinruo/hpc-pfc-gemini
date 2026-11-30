@@ -37,6 +37,7 @@ class PFCOut:
     # (tasks.route_rollout.SplitGradPFC with answer_path "closed"). None: the loss uses cmd_logits / cue_logits
     imit_cmd_logits: torch.Tensor | None = None
     imit_cue_logits: torch.Tensor | None = None
+    imit_w_logits: torch.Tensor | None = None
 
 
 class StubPFC:
@@ -107,6 +108,7 @@ class GRUPFC(nn.Module):
             self.U_c = nn.Linear(cfg.n_z, n_vocab, dtype=dt)
             self.U_y = nn.Linear(cfg.n_z, n_vocab, dtype=dt)
         self.W_y = nn.Linear(cfg.n_z, n_binary, dtype=dt) if n_binary > 0 else None
+        self.W_write = nn.Linear(cfg.n_z, 2, dtype=dt) if cfg.pfc_write else None
 
     @property
     def n_neurons(self) -> int:
@@ -153,4 +155,6 @@ class GRUPFC(nn.Module):
         if self.cfg.noise_sigma > 0:
             z = z + self.cfg.noise_sigma * torch.randn_like(z)
         E_ep = getattr(inp, "E", None)
-        return PFCOut(self.W_cmd(z), self.item_logits(self.U_c, z, E_ep), self.answer_logits(z, E_ep), z)
+        w_logits = None if self.W_write is None else self.W_write(z)
+        return PFCOut(self.W_cmd(z), self.item_logits(self.U_c, z, E_ep), self.answer_logits(z, E_ep), z,
+                      w_logits=w_logits)
