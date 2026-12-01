@@ -17,6 +17,7 @@
 | [01_spec_audit.md](./01_spec_audit.md) | v3.5 十句复述、对核心问题的理论回答与缺口、规格中 10 处矛盾/模糊点清单 | 第 1 轮（先读规格、不做评价） |
 | [02_scientific_evaluation.md](./02_scientific_evaluation.md) | 核心问题 6 子问题拆解、可行性框架 6 条标准打分、优缺点分类、与已有工作对比、当前“能说 vs 不能说”边界 | 第 2 轮（结合已有结果的全面科学评估） |
 | [03_roadmap_and_recommendations.md](./03_roadmap_and_recommendations.md) | 是否沿 v3.5 推进的战略判断、最能提升科学价值的 5 件事、乐观/悲观信号、暂缓事项，以及贴合当前“可行性验证优先”定位的三阶段执行路线图 | 第 3–4 轮（advisor 建议与可行性落地计划） |
+| [04_content_query_gain_and_dual_ab.md](./04_content_query_gain_and_dual_ab.md) | `content_query_gain = "prior"` 设为 `v3.5` 默认值的数学与 M0 对比依据，以及双环境完整阶段 A（A1/A3/A5 + 重名物体）与阶段 B（B1/B3/B4 同/跨环境）解锁分析 | 阶段 II 延展（`gemini/v35-dual-ab`） |
 
 ---
 

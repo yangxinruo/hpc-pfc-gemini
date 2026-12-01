@@ -22,18 +22,18 @@ from hpcpfc_lab.model.cortex import special_tokens
 from hpcpfc_lab.model.mec import JUMP, STAY
 from hpcpfc_lab.tasks.oracle import Labels
 from hpcpfc_lab.tasks.route import DIR_VEC
-from hpcpfc_lab.tasks.route_context import CONTEXT_RULES, SCOPES, ContextBatch
+from hpcpfc_lab.tasks.route_context import ALL_CONTEXT_RULES, SCOPES, ContextBatch
 from hpcpfc_lab.tasks.route_oracle import ANCHOR, ARRIVE, DONE, ON, START, WALK, ControllerParams
 
 
 class ContextOracle:
-    """Scripted controller for one ContextBatch (A2, B0, B2 under 'any' or 'this' scope)."""
+    """Scripted controller for one ContextBatch (A1, A2, A3, A5, B0, B2 under 'any' or 'this' scope)."""
 
     def __init__(self, batch: ContextBatch, model, prm: ControllerParams = ControllerParams()):
         if not model.cfg.has_ca1_layer or model.cfg.heading != "landmark":
             raise ValueError("ContextOracle needs memory 'slots' or 'fields' with heading 'landmark'")
-        if batch.rule not in CONTEXT_RULES:
-            raise ValueError(f"ContextOracle handles {CONTEXT_RULES}, got {batch.rule!r}")
+        if batch.rule not in ALL_CONTEXT_RULES:
+            raise ValueError(f"ContextOracle handles {ALL_CONTEXT_RULES}, got {batch.rule!r}")
         self.batch, self.model, self.prm = batch, model, prm
         sp = special_tokens(batch.n_items)
         self.BEGIN, self.END, self.NONE = sp["BEGIN"], sp["END"], sp["FLOOR"]
@@ -46,6 +46,7 @@ class ContextOracle:
         self.x_item = np.full(B, -1)
         self.last = np.full(B, -1)
         self.head = np.full(B, STAY)
+        self.count = np.zeros(B, dtype=np.int64)
         self.blank_run = np.zeros(B, dtype=np.int64)
         self.kind = np.full(B, ANCHOR)
         self.jump_cue = np.full(B, -1)
@@ -71,9 +72,38 @@ class ContextOracle:
         self.n_lost = np.zeros(B, dtype=np.int64)
         self.stuck = np.zeros(B, dtype=bool)
         self.n_skipped_carryover = np.zeros(B, dtype=np.int64)
+        self._off_run = np.zeros(B, dtype=np.int64)
+        self.off_trace = np.zeros((batch.T, B), dtype=np.int64)
+        self.early_trace = np.zeros((batch.T, B), dtype=bool)
 
     def _nearest(self, x) -> np.ndarray:
         return self.model.cortex.nearest(x, self.E).cpu().numpy()
+
+    def _start_item(self, i: int) -> int:
+        rule = self.batch.rule
+        if rule in ("A1", "A3"):
+            return self.BEGIN
+        if rule == "A5":
+            return self.END
+        return int(self.x_item[i])
+
+    def _heading(self, i: int, v_in: np.ndarray, v_out: np.ndarray) -> np.ndarray:
+        rule = self.batch.rule
+        if rule == "A5":
+            return -v_in
+        if rule == "B2":
+            return DIR_VEC[self.batch.d[i]].astype(float)
+        return v_out
+
+    def _finished(self, i: int, item: int) -> bool:
+        rule = self.batch.rule
+        if rule == "A1":
+            return item == self.END
+        if rule == "A5":
+            return item == self.BEGIN
+        if rule == "A3":
+            return self.count[i] >= self.batch.k[i]
+        return self.count[i] >= 1                   # A2, B2: first valid landmark reached by walking
 
     def label(self, t: int, rd) -> Labels | None:
         b = self.batch
@@ -95,12 +125,19 @@ class ContextOracle:
             self._last_nearest = nearest.astype(np.int64, copy=True)
             self._last_blank = blank.astype(np.float64, copy=True)
             self._last_blank_strict = blank_strict.astype(np.float64, copy=True)
-            item = np.where(blank < self.prm.blank_threshold, nearest, -1)
+            # Own-env route-following rules (A1/A2/A3/A5) can use a stricter blank threshold (e.g. 0.15) to avoid
+            # v3.5 gain-induced blank jitter at d=3 and shared-site field-edge ghosts, while B0/B2 keep blank_threshold
+            # (0.5) so other-environment carryover landmarks (blank up to ~0.32) remain readable.
+            use_walk_thr = self.prm.walk_blank_threshold is not None and b.rule in ("A1", "A2", "A3", "A5")
+            thr = float(self.prm.walk_blank_threshold) if use_walk_thr else float(self.prm.blank_threshold)
+            item = np.where(blank < thr, nearest, -1)
             v_in, v_out = rd.v_in.detach().cpu().numpy(), rd.v_out.detach().cpu().numpy()
             for i in range(B):
                 cmd[i], cue[i], used[i], answer[i] = self._one(
                     i, q, int(item[i]), float(blank[i]), float(blank_strict[i]), v_in[i], v_out[i]
                 )
+            self._off_run = np.where(self.off, self._off_run + 1, 0)
+            self.off_trace[t] = self._off_run
         self.lab_cmd, self.lab_cue = cmd.copy(), cue.copy()
         return Labels(cmd=cmd, cue=cue, cue_used=used, answer=answer)
 
@@ -121,7 +158,7 @@ class ContextOracle:
 
         if self.stage[i] == START or self.off[i]:
             self.kind[i] = ANCHOR
-            target = int(self.last[i]) if self.last[i] >= 0 else int(self.x_item[i])
+            target = int(self.last[i]) if self.last[i] >= 0 else self._start_item(i)
             return JUMP, target, True, -1
 
         if self.stage[i] == ON:
@@ -129,7 +166,7 @@ class ContextOracle:
                 self.stuck[i] = True
                 self.stage[i], self.done_q[i] = DONE, q
                 return STAY, 0, False, -1
-            return self._arrive(i, q, item, blank_strict, v_out, counted=self.kind[i] == ARRIVE, is_this=is_this)
+            return self._arrive(i, q, item, blank_strict, v_in, v_out, counted=self.kind[i] == ARRIVE, is_this=is_this)
 
         # WALK stage
         if self.pending[i] >= 0:
@@ -140,7 +177,7 @@ class ContextOracle:
             self.off[i] = True
             self.n_off[i] += 1
             self.kind[i] = ANCHOR
-            target = int(self.last[i]) if self.last[i] >= 0 else int(self.x_item[i])
+            target = int(self.last[i]) if self.last[i] >= 0 else self._start_item(i)
             return JUMP, target, True, -1
 
         if item < 0:
@@ -149,7 +186,8 @@ class ContextOracle:
                 self.off[i] = True
                 self.n_lost[i] += 1
                 self.kind[i] = ANCHOR
-                return JUMP, int(self.last[i]), True, -1
+                target = int(self.last[i]) if self.last[i] >= 0 else self._start_item(i)
+                return JUMP, target, True, -1
             return int(self.head[i]), 0, False, -1
 
         self.blank_run[i] = 0
@@ -166,14 +204,15 @@ class ContextOracle:
             return JUMP, item, True, -1
         return int(self.head[i]), 0, False, -1
 
-    def _arrive(self, i: int, q: int, item: int, blank_strict: float, v_out: np.ndarray,
+    def _arrive(self, i: int, q: int, item: int, blank_strict: float, v_in: np.ndarray, v_out: np.ndarray,
                 counted: bool, is_this: bool) -> tuple[int, int, bool, int]:
         rule = self.batch.rule
-        self.last[i] = item
-        self.reports[i].append((q, item))
+        replay = self.batch.replay
         if counted:
             if rule == "B2" and is_this and blank_strict >= self.prm.blank_threshold:
                 # Other-environment carryover landmark: mark skipped and keep walking along d
+                self.last[i] = item
+                self.reports[i].append((q, item))
                 self.skipped[i].add(item)
                 self.n_skipped_carryover[i] += 1
                 self.head[i] = int(self.batch.d[i])
@@ -181,19 +220,20 @@ class ContextOracle:
                 self.walk_steps[i] = 0
                 self.stage[i] = WALK
                 return int(self.head[i]), 0, False, -1
-            self.stage[i], self.done_q[i], self.held[i] = DONE, q, item
-            return STAY, 0, False, item
+            self.count[i] += 1
 
-        # Arrived at anchor (X or a previously skipped landmark)
-        v = DIR_VEC[self.batch.d[i]].astype(float) if rule == "B2" else v_out
-        if np.linalg.norm(v) < self.prm.heading_min:
-            self.stage[i], self.done_q[i], self.held[i] = DONE, q, item
+        self.last[i] = item
+        self.reports[i].append((q, item))
+        v = self._heading(i, v_in, v_out)
+        if self._finished(i, item) or np.linalg.norm(v) < self.prm.heading_min:
+            self.stage[i], self.done_q[i] = DONE, q
+            self.held[i] = -1 if replay else item
             return STAY, 0, False, item
         self.head[i] = int(np.argmax(DIR_VEC @ v))
         self.blank_run[i] = 0
         self.walk_steps[i] = 0
         self.stage[i] = WALK
-        return int(self.head[i]), 0, False, -1
+        return int(self.head[i]), 0, False, (item if replay else -1)
 
     def observe(self, t: int, out) -> None:
         b = self.batch
@@ -204,7 +244,8 @@ class ContextOracle:
         same = (cmd == self.lab_cmd) & ((cmd != JUMP) | (cue == self.lab_cue))
         jumped = same & (cmd == JUMP)
         if self.prm.rejoin == "direct":
-            home = ~same & (cmd == JUMP) & (cue == np.where(self.last >= 0, self.last, self.x_item))
+            start = self.x_item if b.n_show else np.full(b.B, self._start_item(0))
+            home = ~same & (cmd == JUMP) & (cue == np.where(self.last >= 0, self.last, start))
             self.kind[home] = ANCHOR
             self.done_q[home & (self.stage == DONE)] = -1
             self.n_home += home
@@ -221,6 +262,7 @@ class ContextOracle:
                     if b.rule == "B2" and (c_i in self.markers or c_i in self.skipped[i]):
                         early[i] = False
                 self.kind[early] = ARRIVE
+                self.early_trace[t, early] = True
                 jumped, same = jumped | early, same | early
             # the jump onto the next landmark was asked for and not executed: ask again while still reading it
             missed = ~same & (self.lab_cmd == JUMP) & (self.kind == ARRIVE) & (self.stage == WALK) & ~self.off

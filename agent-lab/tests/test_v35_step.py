@@ -62,9 +62,10 @@ def position(model, st):
 
 def test_v35_preset_counts_and_checkpoint_compatibility(model):
     c = model.cfg
-    assert (c.context, c.ca1_copies, c.context_gain_sd, c.field_write, c.content_query, c.item_cleanup,
-            c.exit1_source) == ("gain", 8, 0.5, "rls", "reverse_rls", "soft", "ca3")
-    assert (c.rls_ridge, c.rls_novelty_tau, c.ca3_cells, c.ca1_cells) == (1e-10, 0.15, 1156, 9248)
+    assert (c.context, c.ca1_copies, c.context_gain_sd, c.field_write, c.content_query, c.content_query_gain,
+            c.item_cleanup, c.exit1_source) == ("gain", 8, 0.5, "rls", "reverse_rls", "prior", "soft", "ca3")
+    assert (c.rls_ridge, c.rls_novelty_tau, c.content_query_gain_beta, c.ca3_cells, c.ca1_cells) == (
+        1e-10, 0.15, 30.0, 1156, 9248)
     n = model_counts(model, make_route_pfc(model, 0))
     assert n["neurons"]["CA1_cells"] == 9248 and n["neurons"]["total"] == 10946
     assert n["plastic_synapses"]["total"] == 9248 * 132

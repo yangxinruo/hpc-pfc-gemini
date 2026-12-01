@@ -455,9 +455,12 @@ class PathsFieldMemory:
                 mems[s] = mems[s].set_out_target(key_idx, v, sub_mask)
         return PathsFieldMemory(empty_mem=self.empty_mem, mems=tuple(mems), env_slots=self.env_slots)
 
-    def recall(self, x: torch.Tensor, mode: str | None = None, env: torch.Tensor | None = None) -> torch.Tensor:
+    def recall(self, x: torch.Tensor, mode: str | None = None, env: torch.Tensor | None = None,
+               gain: torch.Tensor | None = None, ca3_nbr: torch.Tensor | None = None) -> torch.Tensor:
         def _call(m):
-            return m.recall(x) if mode is None else m.recall(x, mode=mode)
+            if mode is None:
+                return m.recall(x)
+            return m.recall(x, mode=mode, gain=gain, ca3_nbr=ca3_nbr)
 
         slots = self._slots_of(env)
         uniq = sorted(set(slots))

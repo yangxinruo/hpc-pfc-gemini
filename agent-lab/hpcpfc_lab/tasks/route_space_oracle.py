@@ -165,7 +165,8 @@ def run(model, pfc, batch: SpaceBatch, lattice_h: torch.Tensor | None = None) ->
     sits exactly on a lattice point: real moves and jumps onto stored landmarks keep it there)."""
     dt = model.cfg.torch_dtype
     dev = model.cortex.E.device
-    st = model.init_state(batch.start)
+    env0 = None if getattr(batch, "env", None) is None else torch.as_tensor(batch.env[0], dtype=torch.long, device=dev)
+    st = model.init_state(batch.start, env=env0)
     T, B = batch.T, batch.B
     blocks = answer_blocks(batch.rule, batch.n_items, batch.prm)
     rec = SpaceRecord(pos=np.zeros((T, B, 2), dtype=np.int64), cmd=np.full((T, B), -1), cue=np.full((T, B), -1),

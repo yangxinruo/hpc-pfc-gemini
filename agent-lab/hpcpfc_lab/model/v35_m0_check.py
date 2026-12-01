@@ -425,7 +425,9 @@ def check_F(seed: int, v3: V3M0Params, prm: V35M0Params) -> dict:
         for R in prm.jump_R:
             for cq, decode in variants:
                 cfg = preset_config("v3.5", context_gain_sd=float(m_e), ca1_copies=int(R),
-                                    content_query=cq, jump_decode=decode)
+                                    content_query=cq,
+                                    content_query_gain=("off" if cq == "w_columns" else "prior"),
+                                    jump_decode=decode)
                 model = build_model(cfg, seed)
                 rng = np.random.default_rng([seed, 35, 6, int(round(m_e * 10)), R])
                 M = prm.jump_M
@@ -511,7 +513,8 @@ def check_G(seed: int, v3: V3M0Params, prm: V35M0Params) -> dict:
         ("v3.5 m0.7", preset_config("v3.5", context_gain_sd=0.7)),
         ("v3.5 m0.5", preset_config("v3.5", context_gain_sd=0.5)),
         ("v3.5 m0.7 no_clean", preset_config("v3.5", context_gain_sd=0.7, item_cleanup="off")),
-        ("delta+gain m0.7", preset_config("v3.5", context_gain_sd=0.7, field_write="delta")),
+        ("delta+gain m0.7", preset_config("v3.5", context_gain_sd=0.7, field_write="delta",
+                                          content_query="w_columns", content_query_gain="off")),
     ]
 
     # Conditions: (label, kind, param)
@@ -634,7 +637,8 @@ def check_C(seed: int, v3: V3M0Params, prm: V35M0Params) -> dict:
         ("v3.5 m0.5 full_clean", preset_config("v3.5", context_gain_sd=0.5), "all"),
         ("v3.5 m0.5 seen_clean", preset_config("v3.5", context_gain_sd=0.5), "seen"),
         ("v3.5 m0.5 no_clean", preset_config("v3.5", context_gain_sd=0.5, item_cleanup="off"), "all"),
-        ("delta+gain m0.7", preset_config("v3.5", context_gain_sd=0.7, field_write="delta"), "all"),
+        ("delta+gain m0.7", preset_config("v3.5", context_gain_sd=0.7, field_write="delta",
+                                          content_query="w_columns", content_query_gain="off"), "all"),
         ("v3.4 (no context)", preset_config("v3.4"), "all"),
     ]
 

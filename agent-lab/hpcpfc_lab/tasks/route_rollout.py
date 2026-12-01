@@ -90,6 +90,10 @@ from hpcpfc_lab.tasks.route_space import score as space_score
 from hpcpfc_lab.tasks.route_space_oracle import SpaceOracle
 
 
+def _is_space(g) -> bool:
+    return isinstance(g, SpaceBatch) or bool(getattr(g, "is_space", False))
+
+
 def answer_heads(mb: RouteMixedBatch) -> list[tuple[int, int, np.ndarray, int]]:
     """The answer heads of a mixed batch: (first class, one past the last class, the episodes that answer on it
     (B,) bool, column). Column 0 is the answer every rule has: the V + 3 item classes for the six rules of
@@ -98,7 +102,7 @@ def answer_heads(mb: RouteMixedBatch) -> list[tuple[int, int, np.ndarray, int]]:
     old = np.zeros(B, dtype=bool)
     blocks = {}
     for g, sl in zip(mb.groups, mb.slices):
-        if isinstance(g, SpaceBatch):
+        if _is_space(g):
             for col, blk in enumerate(answer_blocks(g.rule, g.n_items, g.prm)):
                 blocks.setdefault((blk.start, blk.stop, col), np.zeros(B, dtype=bool))[sl] = True
         else:
@@ -119,7 +123,7 @@ class RouteGroupOracles:
         self.mb = mb
         self.slices = mb.slices
         # a batch class may name its own controller (tasks.route_grid.GridBatch.oracle_cls); RouteOracle otherwise
-        self.oracles = [SpaceOracle(g, model, cp) if isinstance(g, SpaceBatch)
+        self.oracles = [SpaceOracle(g, model, cp) if _is_space(g)
                         else getattr(g, "oracle_cls", RouteOracle)(g, model, cp) for g in mb.groups]
 
     @torch.no_grad()
@@ -176,7 +180,7 @@ class RouteMixedOraclePFC:
         self.model, self.mb, self.scale = model, mb, float(scale)
         self.go = RouteGroupOracles(mb, model, cp)
         self.n_ans = max([n_answers(mb.n_items)] + [space_n_answers(g.n_items, g.prm) for g in mb.groups
-                                                    if isinstance(g, SpaceBatch)])
+                                                    if _is_space(g)])
 
     def __call__(self, st, inp) -> PFCOut:
         dt, dev = st.g.dtype, st.g.device
@@ -554,7 +558,7 @@ def score(ro: RouteRollout, mb: RouteMixedBatch) -> dict:
     answer_step = np.full(B, -1)
     n_given = np.zeros(B, dtype=np.int64)
     for g, sl in zip(mb.groups, mb.slices):
-        if isinstance(g, SpaceBatch):
+        if _is_space(g):
             sc = space_score(g, ro.cmd[:g.T, sl], np.stack([ro.pred[:g.T, sl], ro.pred2[:g.T, sl]], axis=-1))
             correct[sl] = lenient[sl] = sc["episode_correct"]
             answer_step[sl], n_given[sl] = sc["answer_step"], sc["answer_step"] >= 0

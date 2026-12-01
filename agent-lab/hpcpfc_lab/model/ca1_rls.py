@@ -42,10 +42,20 @@ class RLSFieldParams:
     field: FieldParams
     tau_nu: float = 0.2
     ridge: float = 1e-10
+    ca1_copies: int = 1
+    content_query_gain: str = "off"
+    content_query_gain_beta: float = 30.0
 
     @classmethod
     def from_config(cls, cfg) -> RLSFieldParams:
-        return cls(field=FieldParams.from_config(cfg), tau_nu=float(cfg.rls_novelty_tau), ridge=float(cfg.rls_ridge))
+        return cls(
+            field=FieldParams.from_config(cfg),
+            tau_nu=float(cfg.rls_novelty_tau),
+            ridge=float(cfg.rls_ridge),
+            ca1_copies=int(cfg.ca1_copies),
+            content_query_gain=str(cfg.content_query_gain),
+            content_query_gain_beta=float(cfg.content_query_gain_beta),
+        )
 
 
 def _invert_gram(K_gram: torch.Tensor, n_keys: torch.Tensor, ridge: float) -> torch.Tensor:
@@ -417,16 +427,53 @@ class RLSFieldMemory:
 
     # --- query by content ------------------------------------------------------
 
-    def recall(self, x: torch.Tensor, mode: str = "w_columns") -> torch.Tensor:
+    def _key_gain_alignment(self, gain: torch.Tensor, chunk: int = 8) -> torch.Tensor:
+        """Per-stored-key gain consistency rho_env[b, m] = ||P_gamma k_m||_2 in [0, 1], shape (B, M).
+
+        Within each CA3 block i (size R = ca1_copies), P_gamma projects onto span(gamma_{i,:}(e_q)).
+        A key written in e_q satisfies k_{m, ir} = c_i * gamma_{ir}(e_q) and gets rho_env == 1.0 exactly;
+        a key written in another environment gets rho_env ~ 0.81 (at m_e = 0.5, R = 8).
+        """
+        B, M, S = self.key_idx.shape
+        R = int(self.prm.ca1_copies)
+        if M == 0 or R <= 1:
+            return torch.ones(B, M, dtype=self.dtype, device=self.device)
+        n_h = self.n_a // R
+        if n_h * R != self.n_a:
+            raise ValueError(f"n_a={self.n_a} is not divisible by ca1_copies={R}")
+        gain_dt = gain.to(dtype=self.dtype, device=self.device)
+        g_sq_sum = (gain_dt.view(B, n_h, R) ** 2).sum(dim=-1)               # (B, N_h)
+        flat_idx = self.key_idx.reshape(B, M * S)
+        g_k = torch.gather(gain_dt, 1, flat_idx).reshape(B, M, S)          # (B, M, S)
+        block_idx = torch.div(self.key_idx, R, rounding_mode="floor")      # (B, M, S)
+        eps = self.prm.field.eps
+        rho_sq = torch.zeros(B, M, dtype=self.dtype, device=self.device)
+        for lo in range(0, B, chunk):
+            hi = min(lo + chunk, B)
+            cB = hi - lo
+            bdot = torch.zeros(cB, M, n_h, dtype=self.dtype, device=self.device)
+            bdot.scatter_add_(2, block_idx[lo:hi], self.key_val[lo:hi] * g_k[lo:hi])
+            rho_sq[lo:hi] = ((bdot * bdot) / (g_sq_sum[lo:hi].unsqueeze(1) + eps)).sum(dim=-1)
+        return torch.sqrt(rho_sq.clamp(min=0.0, max=1.0))
+
+    def recall(self, x: torch.Tensor, mode: str = "w_columns", gain: torch.Tensor | None = None,
+               gain_mode: str | None = None, ca3_nbr: torch.Tensor | None = None) -> torch.Tensor:
         """Activity a^x (B, N_a + 1) of the query by content `x` (B, N_s); a^x[:, 0] is the null slot.
 
         mode:
             "w_columns"    (default) softmax over bound cells using W[:, j] . x and cached rho_j = |W[:, j]|
             "reverse_rls"  separate EC3 -> CA1 reverse RLS weights W_rev = K Y_x^+ (model spec v3.5 section 2.8),
                            recovering the full stored CA1 key a_hat = K (Y_x Y_x^T + lam I)^{-1} Y_x x
+        gain / gain_mode (optional modulation for reverse_rls):
+            "off"       unmodulated reverse RLS (default)
+            "prior"     gain-consistency prior weights s_m = exp(beta_g (||P_gamma k_m||_2 - 1)) inside reverse RLS
+            "ca3_gate"  cell-space CA3-block projection ratio gate exp(beta_g (r_i - r_max)) on relu(W_rev x)
+            "ca3_pool"  same as ca3_gate with local CA3 neighborhood pooling via fixed `ca3_nbr` (N_h, N_h)
+            "mult"      negative baseline: direct multiplicative gain relu(W_rev x) * gain
         """
         if mode == "reverse_rls":
-            return self._recall_reverse(x)
+            gm = self.prm.content_query_gain if gain_mode is None else gain_mode
+            return self._recall_reverse(x, gain=gain, gain_mode=gm, ca3_nbr=ca3_nbr)
         fprm, B, M = self.prm.field, self.batch, self.capacity
         null = torch.full((B, 1), fprm.beta_x * fprm.tau_x, dtype=self.dtype, device=self.device)
         if M == 0:
@@ -457,17 +504,30 @@ class RLSFieldMemory:
         a = torch.softmax(torch.cat([null, logit], dim=1), dim=1)          # (B, n_bound + 1)
         return torch.cat([a[:, :1], a.new_zeros(B, self.n_a).scatter(1, idx, a[:, 1:])], dim=1)
 
-    def _recall_reverse(self, x: torch.Tensor) -> torch.Tensor:
-        """Reverse RLS content query: a_hat = K (Y_x Y_x^T + ridge I)^{-1} (Y_x x), gated by positivity & round-trip."""
+    def _recall_reverse(self, x: torch.Tensor, gain: torch.Tensor | None = None,
+                        gain_mode: str = "off", ca3_nbr: torch.Tensor | None = None) -> torch.Tensor:
+        """Reverse RLS content query with optional current-environment CA1 gain modulation."""
         fprm, B, M = self.prm.field, self.batch, self.capacity
         if M == 0:
             return torch.cat([torch.ones(B, 1, dtype=self.dtype, device=self.device),
                               torch.zeros(B, self.n_a, dtype=self.dtype, device=self.device)], dim=1)
         x_dt = x.to(self.dtype)
+        use_gain = gain is not None and gain_mode != "off"
         X_gram = torch.bmm(self.Y_x, self.Y_x.transpose(1, 2))             # (B, M, M)
-        G_x_inv = _invert_gram(X_gram, self.n_keys, self.prm.ridge)
         c = torch.bmm(self.Y_x, x_dt.unsqueeze(-1)).squeeze(-1)            # (B, M)
-        w_rev = torch.bmm(G_x_inv, c.unsqueeze(-1)).squeeze(-1)            # (B, M)
+
+        if use_gain and gain_mode == "prior" and self.prm.ca1_copies > 1:
+            rho_env = self._key_gain_alignment(gain)                        # (B, M)
+            beta_g = float(self.prm.content_query_gain_beta)
+            # Floor at 1e-4 (s >= 1e-8 >> ridge 1e-10) so unique carryover items still resolve cleanly
+            s_sqrt = torch.exp(0.5 * beta_g * (rho_env - 1.0)).clamp(min=1e-4)
+            W_gram = X_gram * (s_sqrt.unsqueeze(2) * s_sqrt.unsqueeze(1))
+            G_x_inv = _invert_gram(W_gram, self.n_keys, self.prm.ridge)
+            w_rev = s_sqrt * torch.bmm(G_x_inv, (s_sqrt * c).unsqueeze(-1)).squeeze(-1)
+        else:
+            G_x_inv = _invert_gram(X_gram, self.n_keys, self.prm.ridge)
+            w_rev = torch.bmm(G_x_inv, c.unsqueeze(-1)).squeeze(-1)        # (B, M)
+
         S = self.key_idx.shape[2]
         a_hat = torch.zeros(B, self.n_a, dtype=self.dtype, device=self.device)
         a_hat = a_hat.scatter_add(1, self.key_idx.reshape(B, M * S),
@@ -475,11 +535,35 @@ class RLSFieldMemory:
         a_pos = torch.relu(a_hat)
         # Gate "not found" by positivity ratio times raw round-trip dot product (1.0 on stored items, ~0.2 on unbound)
         pos_ratio = _norm(a_pos, fprm.eps) / (_norm(a_hat, fprm.eps) + fprm.eps)
-        rd_back = self.read(a_pos, x_dt)
+
+        a_mod = a_pos
+        if use_gain and gain_mode in ("ca3_gate", "ca3_pool") and self.prm.ca1_copies > 1:
+            R = int(self.prm.ca1_copies)
+            n_h = self.n_a // R
+            gain_dt = gain.to(dtype=self.dtype, device=self.device)
+            a_blk = a_pos.view(B, n_h, R)
+            g_blk = gain_dt.view(B, n_h, R)
+            e_match = ((a_blk * g_blk).sum(dim=-1) ** 2) / ((g_blk * g_blk).sum(dim=-1) + fprm.eps)
+            e_tot = (a_blk * a_blk).sum(dim=-1)
+            if gain_mode == "ca3_pool":
+                if ca3_nbr is None:
+                    raise ValueError("content_query_gain='ca3_pool' requires fixed CA3 neighborhood matrix ca3_nbr")
+                nbr = ca3_nbr.to(dtype=self.dtype, device=self.device)
+                e_match = e_match @ nbr.T
+                e_tot = e_tot @ nbr.T
+            r_cell = torch.sqrt((e_match / (e_tot + fprm.eps)).clamp(min=0.0, max=1.0))
+            active = e_tot > (1e-4 * e_tot.amax(dim=-1, keepdim=True) + fprm.eps)
+            r_max = r_cell.masked_fill(~active, 0.0).amax(dim=-1, keepdim=True)
+            gate = torch.exp(float(self.prm.content_query_gain_beta) * (r_cell - r_max))
+            a_mod = (a_blk * gate.unsqueeze(-1)).reshape(B, self.n_a)
+        elif use_gain and gain_mode == "mult":
+            a_mod = a_pos * gain.to(dtype=self.dtype, device=self.device)
+
+        rd_back = self.read(a_mod, x_dt)
         proj_back = (rd_back.x_hat * x_dt).sum(dim=-1) / (_norm(x_dt, fprm.eps) + fprm.eps)
         score = pos_ratio * proj_back
         a_0 = torch.sigmoid(fprm.beta_x * (fprm.tau_x - score)).unsqueeze(-1)
-        a_cells = (1.0 - a_0) * a_pos / (a_pos.sum(dim=-1, keepdim=True) + fprm.eps)
+        a_cells = (1.0 - a_0) * a_mod / (a_mod.sum(dim=-1, keepdim=True) + fprm.eps)
         return torch.cat([a_0, a_cells], dim=1)
 
     def read_g(self, a: torch.Tensor, W_gh: torch.Tensor | None = None,
