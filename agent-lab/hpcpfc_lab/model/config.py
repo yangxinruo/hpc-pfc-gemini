@@ -64,13 +64,15 @@ SWITCHES = {
     "context_code": (("onehot",), ("vector",)),
     "context_query": (("current",), ("all",)),
     "content_query": (("w_columns", "reverse_rls"), ()),
+    "content_query_gain": (("off", "prior", "ca3_gate", "ca3_pool", "mult"), ()),
     "pfc_write": ((False, True), ()),
 }
 
 # Named defaults of each model version as changes to ModelConfig() (v3.2 spec section 1: v3.1 is a switch value of
 # v3.2; v3.3 spec section 1: v3.2 is a set of switch values of v3.3; v3.3 spec 4.5: the dense switch; v3.4 spec
-# section 1: v3.3 is the switch values memory = "slots", context = "off", pfc_write = False of v3.4; v3.5 spec 4.2:
-# v3.5 = v3.4 + context "gain", ca1_copies 8, context_gain_sd 0.7, field_write "rls", item_cleanup "soft", exit1 "ca3").
+# section 1: v3.3 is the switch values memory = "slots", context = "off", pfc_write = False of v3.4; v3.5 spec 4.2 +
+# dual-env Stage A M0: v3.5 = v3.4 + context "gain", ca1_copies 8, context_gain_sd 0.5, field_write "rls",
+# rls_novelty_tau 0.15, content_query "reverse_rls", content_query_gain "prior", item_cleanup "soft", exit1 "ca3").
 PRESETS = {
     "v1.2": {},
     "v2.0": {"mec": "phasor"},
@@ -87,7 +89,8 @@ PRESETS = {
     "v3.5": {"mec": "phasor", "memory": "fields", "ca3_code": "lattice",
              "phasor_periods": (16.0, 22.6, 32.0, 45.2, 64.0), "context": "gain", "ca1_copies": 8,
              "context_gain_sd": 0.5, "field_write": "rls", "rls_novelty_tau": 0.15,
-             "content_query": "reverse_rls", "item_cleanup": "soft", "exit1_source": "ca3"},
+             "content_query": "reverse_rls", "content_query_gain": "prior",
+             "item_cleanup": "soft", "exit1_source": "ca3"},
 }
 
 
@@ -187,9 +190,16 @@ class ModelConfig:
                       projects the grid code at its field centre | "stored", the grid state is stored on CA1 -> MEC
                       synapses when a memory is created (v3.3's V_g; exact) | "ridge" is not implemented
     context, context_paths, context_code, context_query, field_conj_gain:  the context pathway (spec section 5),
-                      v3.4-M1; only "off" (and a gain of 0) is implemented
-    pfc_write:        True: the GRU has a write-gate head (spec section 6), v3.4-M2; not implemented. PFC's write
-                      itself (step 2b) acts whenever a controller gives a write gate, as in v3.3
+                      v3.4-M1 / v3.5 ("gain" | "paths")
+    content_query_gain, content_query_gain_beta:  environment-gain modulation of reverse-RLS content query (JUMP).
+                      "off" (ModelConfig field default for non-v3.5 presets): unmodulated reverse-RLS (blends same-item
+                      bindings across envs such as BEGIN/END); "prior" (PRESETS["v3.5"] default, beta = 30.0): weights
+                      matched memory keys by exp(beta * rho_env) where rho_env = ||P_gamma k_m||_2 measures the key's
+                      alignment with the current environment's CA1 gain vector, cleanly separating multi-env duplicates
+                      while keeping unique cross-env carryover landmarks intact (unlike per-cell ca3_gate / ca3_pool);
+                      "ca3_gate", "ca3_pool", "mult": ablation / biological-approximation controls
+    pfc_write:        True: the GRU has a write-gate head (spec section 6). PFC's write itself (step 2b) acts whenever
+                      a controller gives a write gate, as in v3.3
 
     Place-cell CA3 (ca3_code = "lattice", v3.2 spec section 3; needs mec = "phasor" and memory "slots" or "fields"):
     ca3_code:         "random" (v2.0, v3.1, default): dense Gaussian W_hg, quantile threshold | "lattice": cell i has a
@@ -277,6 +287,8 @@ class ModelConfig:
     item_cleanup: str = "off"
     cleanup_beta: float = 50.0
     content_query: str = "w_columns"
+    content_query_gain: str = "off"
+    content_query_gain_beta: float = 30.0
     blank_strict: bool = False
     blank_strict_beta: float = 50.0
     blank_strict_tau: float = 0.95
@@ -335,6 +347,10 @@ class ModelConfig:
             raise ValueError("jump_decode 'stored_rls' needs field_write 'rls'")
         if self.content_query == "reverse_rls" and self.field_write != "rls":
             raise ValueError("content_query 'reverse_rls' needs field_write 'rls'")
+        if self.content_query_gain != "off" and self.content_query != "reverse_rls":
+            raise ValueError("content_query_gain requires content_query 'reverse_rls'")
+        if self.content_query_gain_beta <= 0:
+            raise ValueError("need content_query_gain_beta > 0")
         if self.field_div_const <= 0 or self.field_skip_eps < 0:
             raise ValueError("need field_div_const > 0 and field_skip_eps >= 0")
         if self.field_conj_gain != 0:

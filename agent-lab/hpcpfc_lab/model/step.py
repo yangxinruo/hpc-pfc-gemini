@@ -89,6 +89,7 @@ class HPCModel(nn.Module):
         self.cfg = cfg
         self.seed = int(seed)
         self._gain_cache: dict[int, torch.Tensor] = {}
+        self._ca3_nbr_cache: torch.Tensor | None = None
         n_h = cfg.ca3_cells
         if cfg.mec == "phasor":
             if fixed.W_hg.shape != (n_h, 6 * len(fixed.periods)):
@@ -163,6 +164,15 @@ class HPCModel(nn.Module):
         if len(vals) == 1 or all(v == vals[0] for v in vals):
             return self._get_env_gain(vals[0]).unsqueeze(0).expand(batch, -1)
         return torch.stack([self._get_env_gain(v) for v in vals], dim=0)
+
+    def ca3_nbr(self) -> torch.Tensor:
+        """Fixed CA3 place-field neighborhood kernel relu(k(p_i - p_j) - theta) of shape (N_h, N_h), cached lazily."""
+        dev, dt = self.cortex.E.device, self.cfg.torch_dtype
+        if self._ca3_nbr_cache is None or self._ca3_nbr_cache.device != dev or self._ca3_nbr_cache.dtype != dt:
+            W = self.ca3.W_hg.to(device=dev, dtype=dt)
+            n_waves = W.shape[1] // 2
+            self._ca3_nbr_cache = torch.relu(float(n_waves) * (W @ W.T) - float(self.ca3.theta))
+        return self._ca3_nbr_cache
 
     def ca1_activity(self, h: torch.Tensor, env: torch.Tensor | None = None,
                      gain_mult: torch.Tensor | None = None) -> torch.Tensor:
@@ -602,15 +612,20 @@ def _step_fields(model: HPCModel, pfc, st: State, inp: StepInput, relaxed: bool 
         if inp.drift is not None:
             g_move = mec.displace(g_move, inp.drift)
         if relaxed or cmd.requires_grad or bool((cmd[:, JUMP] != 0).any()):
+            cur_gain = (gain_override if gain_override is not None else model.env_gain(eff_env, st.g.shape[0])) if (
+                cfg.context == "gain" and (cfg.jump_decode == "gain_corrected" or (rls and cfg.content_query_gain != "off"))
+            ) else None
+            q_gain = cur_gain if (rls and cfg.content_query_gain != "off") else None
+            q_nbr = model.ca3_nbr() if (rls and cfg.content_query_gain == "ca3_pool") else None
             if is_paths:
-                a_jump = mem.recall(x_cue, mode=cfg.content_query if rls else None, env=eff_env)
+                a_jump = mem.recall(x_cue, mode=cfg.content_query if rls else None, env=eff_env,
+                                    gain=q_gain, ca3_nbr=q_nbr)
+            elif rls:
+                a_jump = mem.recall(x_cue, mode=cfg.content_query, gain=q_gain, ca3_nbr=q_nbr)
             else:
-                a_jump = mem.recall(x_cue, mode=cfg.content_query) if rls else mem.recall(x_cue)
+                a_jump = mem.recall(x_cue)
             # back to MEC through the fixed W_gh (optionally gain-corrected) or the stored grid codes
-            if cfg.jump_decode == "gain_corrected" and cfg.context == "gain":
-                gain = gain_override if gain_override is not None else model.env_gain(eff_env, st.g.shape[0])
-            else:
-                gain = None
+            gain = cur_gain if (cfg.jump_decode == "gain_corrected" and cfg.context == "gain") else None
             if is_paths:
                 u_jump = mem.read_g(a_jump, model.ca1_W_gh, gain=gain if rls else None, env=eff_env)
             elif rls:

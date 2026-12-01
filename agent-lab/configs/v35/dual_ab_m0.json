@@ -1,0 +1,58 @@
+{
+  "_doc": "No-training M0 checks for v3.5 single-env baseline verification + dual-env complete Stage A (A1/A3/A5 + duplicates) + dual-env Stage B (B1/B3/B4, same_env + cross_env) + v3-M3/v3-M4 zero-shot evaluations.",
+  "seeds": [0, 1, 2],
+  "route": {
+    "site_gap": 8,
+    "site_origin": 2,
+    "n_sites": 8,
+    "regions": {"train": [0, 4], "test": [4, 8]},
+    "lengths": [2, 3, 4, 6, 8, 12],
+    "delays": [0, 5, 20],
+    "b0_segments": [1, 2, 3],
+    "item_sets": {"train": [0, 100], "test": [80, 100]},
+    "resample_sets": ["train"],
+    "query_slack": 8,
+    "k_scale": 12,
+    "b2_far_frac": 0.5,
+    "read_radius": 2,
+    "max_redraw": 1000
+  },
+  "space": {
+    "me_segments": [0, 1, 2, 3],
+    "max_redraw": 1000
+  },
+  "s1_n": 8,
+  "jump_m_values": [0.5, 0.7],
+  "beta_sweep": [10.0, 20.0, 30.0, 40.0, 50.0],
+  "a_oracle_n": 12,
+  "a_oracle_lengths": [2, 4, 8, 12],
+  "a_zs_n": 16,
+  "a_zs_lengths": [2, 4, 8],
+  "b_oracle_n": 16,
+  "b_oracle_lengths": [2, 4, 8, 12],
+  "b_ceil_train": 256,
+  "b_ceil_eval": 64,
+  "b_ceil_steps": 4000,
+  "b_zs_n": 24,
+  "b_zs_lengths": [2, 4, 8, 12],
+  "m3_runs": {
+    "0": "20261115-121130_v3_m3_anneal_s0",
+    "1": "20261115-124524_v3_m3_anneal_s1",
+    "2": "20261115-131915_v3_m3_anneal_s2"
+  },
+  "m4_runs": {
+    "0": "20261116-022141_v3_m4_x32_all_s0",
+    "1": "20261116-073949_v3_m4_x32_all_s1",
+    "2": "20261116-134747_v3_m4_x32_all_s2"
+  },
+  "exit1_m3": {
+    "pretrained": "lab/20261113-232951_v3_m0_exit1/exit1_v3.3_seed{seed}.pt",
+    "rms": 1.0,
+    "freeze": true
+  },
+  "exit1_m4": {
+    "pretrained": "lab/20261115-214705_v3_m4_exit1/exit1_x32.pt",
+    "rms": 1.0,
+    "freeze": true
+  }
+}

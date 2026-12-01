@@ -44,6 +44,7 @@ from hpcpfc_lab.tasks.route import (
     DIR_VEC,
     K_INDEX,
     PHASES,
+    REPLAY_RULES,
     RULE_OFFSET,
     RULES,
     SHOWN_RULES,
@@ -51,12 +52,14 @@ from hpcpfc_lab.tasks.route import (
     RouteParams,
     _move_of,
     none_index,
+    oracle_steps,
     random_route,
 )
 from hpcpfc_lab.tasks.route_cue import mask_cue
 from hpcpfc_lab.tasks.seq import _draw_items
 
 CONTEXT_RULES = ("A2", "B0", "B2")
+ALL_CONTEXT_RULES = RULES                      # ("A1", "A2", "A3", "A5", "B0", "B2")
 SCOPES = ("any", "this")
 OVERLAPS = ("random", "reverse", "disjoint")
 SITE_CLASSES = ("shared", "own_only", "other_only", "empty")
@@ -80,6 +83,7 @@ class ContextParams:
     overlap: str = "random"
     b2_diff_scope_frac: float = 0.5
     max_redraw: int = 100
+    shared_items: int = 0
 
     def __post_init__(self):
         if self.overlap not in OVERLAPS:
@@ -88,6 +92,8 @@ class ContextParams:
             raise ValueError("need 0 <= b2_diff_scope_frac <= 1")
         if self.max_redraw < 1:
             raise ValueError("need max_redraw >= 1")
+        if self.shared_items < 0:
+            raise ValueError("need shared_items >= 0")
         for name, (lo, hi) in self.env_sets.items():
             if hi - lo < 2:
                 raise ValueError(f"env set {name!r} = {(lo, hi)} needs at least 2 environments")
@@ -103,19 +109,16 @@ class ContextParams:
 def context_oracle_steps(rule: str, L: int, prm: RouteParams, region: tuple | None = None) -> int:
     """Worst-case steps from t_act until the last answer (inclusive) for the two-environment scripted controller.
 
-    A2 and B0 match v2.0. For B2, two routes end-to-end can span up to min(2 * (L + 1), max_dim - 1) sites, and in
-    "this" scope up to (span - 1) intermediate other-environment landmarks may be jumped onto and skipped.
+    A1, A2, A3, A5 and B0 match v2.0. For B2, two routes end-to-end can span up to min(2 * (L + 1), max_dim - 1) sites,
+    and in "this" scope up to (span - 1) intermediate other-environment landmarks may be jumped onto and skipped.
     """
-    hop = prm.hop_steps
-    if rule == "A2":
-        return 2 + hop
-    if rule == "B0":
-        return 1
+    if rule in ("A1", "A2", "A3", "A5", "B0"):
+        return oracle_steps(rule, L, prm, region)
     if rule == "B2":
         lo, hi = region if region is not None else (0, prm.n_sites)
         span = min(2 * (L + 1), max(hi - lo, prm.n_sites) - 1)
         return prm.site_gap * span - prm.read_radius + 3 + max(0, span - 1)
-    raise ValueError(f"unknown context rule {rule!r}; expected one of {CONTEXT_RULES}")
+    raise ValueError(f"unknown context rule {rule!r}; expected one of {ALL_CONTEXT_RULES}")
 
 
 # ---- route & site helpers -------------------------------------------------------------------------------------------
@@ -330,8 +333,8 @@ class ContextBatch:
     site_class: np.ndarray      # (B,) int64 index into SITE_CLASSES of the target/stop site
     diff_scope: np.ndarray      # (B,) bool: B2 where "any" and "this" answers differ
     n_redraws: np.ndarray       # (B,) int64 redraw count during generation (T-A diagnostic)
-    answers: np.ndarray         # (B, 1) correct answer class
-    n_ans: np.ndarray           # (B,) ones
+    answers: np.ndarray         # (B, n_max) correct answer class(es); L + 2 for A1/A5, 1 otherwise
+    n_ans: np.ndarray           # (B,) number of answers
     T_q: int
     obs: np.ndarray             # (T, B)
     move: np.ndarray            # (T, B)
@@ -339,6 +342,7 @@ class ContextBatch:
     env: np.ndarray             # (T, B) int64 environment id per step
     token: np.ndarray           # (T, B, TOKEN_DIM_CONTEXT)
     n_from_set: int
+    k: np.ndarray | None = None # (B,) A3's k, else 0
     E: np.ndarray | None = None
     _E_tensor: torch.Tensor | None = field(default=None, repr=False)
 
@@ -369,7 +373,7 @@ class ContextBatch:
 
     @property
     def replay(self) -> bool:
-        return False
+        return self.rule in REPLAY_RULES
 
     @property
     def t_act(self) -> int:
@@ -416,27 +420,48 @@ def _draw_env_pairs(rng: np.random.Generator, B: int, env_range: tuple[int, int]
     return np.stack([e1, e2], axis=1).astype(np.int64)
 
 
+def _draw_two_env_objects(rng: np.random.Generator, B: int, L: int, item_set: tuple, n_items: int,
+                          shared_items: int = 0) -> tuple[np.ndarray, np.ndarray, int]:
+    """Draw (obj1, obj2, n_from_set) of shapes (B, L), each distinct within its env, with `min(shared_items, L)`
+    duplicate object ids shared across E1 and E2 (default 0: 2L distinct objects, matching Stage II-2a bitwise)."""
+    m = min(int(shared_items), L)
+    if m <= 0:
+        objects, n_from_set = _draw_items(rng, B, 2 * L, item_set, n_items)
+        return objects[:, :L], objects[:, L:], n_from_set
+    objects, n_from_set = _draw_items(rng, B, 2 * L - m, item_set, n_items)
+    obj1 = objects[:, :L].copy()
+    fresh2 = objects[:, L:]
+    obj2 = np.empty((B, L), dtype=objects.dtype)
+    for b in range(B):
+        dup = obj1[b, rng.choice(L, size=m, replace=False)]
+        row = np.concatenate([dup, fresh2[b]])
+        rng.shuffle(row)
+        obj2[b] = row
+    return obj1, obj2, n_from_set
+
+
 def make_context_batch(rule: str, L: int, delay: int, B: int, rng: np.random.Generator, n_items: int,
                        prm: RouteParams, ctx_prm: ContextParams = ContextParams(), region: str = "train",
                        items: str = "train", env_set: str = "train", scope: str = "any",
                        E: np.ndarray | None = None, extra_slack: int = 0,
-                       n_diff: int | None = None) -> ContextBatch:
-    """Generate B two-environment episodes of `rule` in CONTEXT_RULES under `scope` in SCOPES.
+                       n_diff: int | None = None, k_range: tuple | None = None) -> ContextBatch:
+    """Generate B two-environment episodes of `rule` in ALL_CONTEXT_RULES under `scope` in SCOPES.
 
-    A2 ignores `scope` (always scope = "any" = 0, as spec section 5.6 specifies).
+    A1, A2, A3, A5 ignore `scope` (always scope = "any" = 0, querying e_q's own route).
+    A2 keeps X in slots 1 .. L - 1 (answer is an object of e_q, never END, matching Stage II-2a).
     B0 uses `delay` as the number of carried segments (>= 1) and balances stop sites across reachable site classes.
     B2 draws a Plan-A valid question; when overlap != "reverse", targets `b2_diff_scope_frac` episodes where "any"
     and "this" answers differ (falls back cleanly if unavailable within `max_redraw` routes).
     """
-    if rule not in CONTEXT_RULES:
-        raise ValueError(f"unknown context rule {rule!r}; expected one of {CONTEXT_RULES}")
+    if rule not in ALL_CONTEXT_RULES:
+        raise ValueError(f"unknown context rule {rule!r}; expected one of {ALL_CONTEXT_RULES}")
     if scope not in SCOPES:
         raise ValueError(f"unknown scope {scope!r}; expected one of {SCOPES}")
     if L < 2 and rule == "A2":
         raise ValueError("context A2 needs L >= 2 (X is an object and cannot be the last object)")
     if L < 1:
         raise ValueError("L >= 1")
-    eff_scope = "any" if rule == "A2" else scope
+    eff_scope = "any" if rule in ("A1", "A2", "A3", "A5") else scope
     scope_id = SCOPES.index(eff_scope)
 
     cols = prm.regions[region]
@@ -451,8 +476,7 @@ def make_context_batch(rule: str, L: int, delay: int, B: int, rng: np.random.Gen
     query_is_e2 = rng.random(B) < 0.5
     env_q = np.where(query_is_e2, env_pair[:, 1], env_pair[:, 0]).astype(np.int64)
 
-    objects, n_from_set = _draw_items(rng, B, 2 * L, item_set, n_items)
-    obj1, obj2 = objects[:, :L], objects[:, L:]
+    obj1, obj2, n_from_set = _draw_two_env_objects(rng, B, L, item_set, n_items, ctx_prm.shared_items)
     begin_col = np.full((B, 1), sp["BEGIN"], dtype=np.int64)
     end_col = np.full((B, 1), sp["END"], dtype=np.int64)
     tokens1 = np.concatenate([begin_col, obj1, end_col], axis=1)
@@ -466,14 +490,37 @@ def make_context_batch(rule: str, L: int, delay: int, B: int, rng: np.random.Gen
         route1[b], route2[b], n_redraws[b] = r1, r2, nr
 
     x_slot = np.full(B, -1, dtype=np.int64)
+    k_arr = np.zeros(B, dtype=np.int64)
     d_arr = np.full(B, -1, dtype=np.int64)
     site_class = np.zeros(B, dtype=np.int64)
     diff_scope = np.zeros(B, dtype=bool)
-    answers = np.full((B, 1), -1, dtype=np.int64)
+    n_max = (L + 2) if rule in REPLAY_RULES else 1
+    answers = np.full((B, n_max), -1, dtype=np.int64)
+    n_ans = np.full(B, n_max, dtype=np.int64)
     segments = 0
     walk = route2[:, -1:].copy()
 
-    if rule == "A2":
+    if rule in REPLAY_RULES:
+        for b in range(B):
+            rq = route2[b] if query_is_e2[b] else route1[b]
+            tq = tokens2[b] if query_is_e2[b] else tokens1[b]
+            answers[b] = tq if rule == "A1" else tq[::-1]
+            map_own, map_other = site_maps(route1[b], tokens1[b], route2[b], tokens2[b], bool(query_is_e2[b]))
+            has_shared = any((int(p[0]), int(p[1])) in map_other for p in rq[1:-1])
+            site_class[b] = SITE_CLASSES.index("shared" if has_shared else "own_only")
+    elif rule == "A3":
+        k_lo, k_hi = (1, L) if k_range is None else (max(1, int(k_range[0])), min(L, int(k_range[1])))
+        if k_lo > k_hi:
+            raise ValueError(f"k_range {k_range} is empty for L = {L}")
+        k_arr = rng.integers(k_lo, k_hi + 1, size=B).astype(np.int64)
+        for b in range(B):
+            rq = route2[b] if query_is_e2[b] else route1[b]
+            tq = tokens2[b] if query_is_e2[b] else tokens1[b]
+            map_own, map_other = site_maps(route1[b], tokens1[b], route2[b], tokens2[b], bool(query_is_e2[b]))
+            ans_pos = (int(rq[k_arr[b], 0]), int(rq[k_arr[b], 1]))
+            site_class[b] = SITE_CLASSES.index(classify_site(ans_pos, map_own, map_other))
+            answers[b, 0] = int(tq[k_arr[b]])
+    elif rule == "A2":
         # X is an object of e_q, not the last object (slots 1 .. L - 1; answer is slot x_slot + 1, an object of e_q)
         x_slot = rng.integers(1, L, size=B)
         for b in range(B):
@@ -601,7 +648,7 @@ def make_context_batch(rule: str, L: int, delay: int, B: int, rng: np.random.Gen
     token[n_study:t_query, :, PHASES.index("delay")] = 1.0
     token[t_query:, :, PHASES.index("query")] = 1.0
     token[t_query:, :, RULE_OFFSET + RULES.index(rule)] = 1.0
-    token[t_query:, :, K_INDEX] = 0.0
+    token[t_query:, :, K_INDEX] = (k_arr / float(prm.k_scale))[None, :]
     has_d = np.flatnonzero(d_arr >= 0)
     token[t_query:, has_d, DIR_OFFSET + d_arr[has_d]] = 1.0
     token[t_query:, :, SCOPE_INDEX] = float(scope_id)
@@ -618,6 +665,6 @@ def make_context_batch(rule: str, L: int, delay: int, B: int, rng: np.random.Gen
         route1=route1, route2=route2, tokens1=tokens1, tokens2=tokens2, env_pair=env_pair, env_q=env_q,
         query_is_e2=query_is_e2, scope=np.full(B, scope_id, dtype=np.int64), walk=walk, x_slot=x_slot, d=d_arr,
         site_class=site_class, diff_scope=diff_scope, n_redraws=n_redraws, answers=answers,
-        n_ans=np.ones(B, dtype=np.int64), T_q=T_q, obs=obs, move=move, write=write, env=env, token=token,
-        n_from_set=n_from_set, E=E_ep,
+        n_ans=n_ans, T_q=T_q, obs=obs, move=move, write=write, env=env, token=token,
+        n_from_set=n_from_set, k=k_arr, E=E_ep,
     )
