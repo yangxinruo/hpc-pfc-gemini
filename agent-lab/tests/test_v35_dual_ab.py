@@ -186,3 +186,73 @@ def test_mixed_dual_ab_rollout_and_lossless_widening(tmp_path):
     loss["total"].backward()
     assert any(p.grad is not None and torch.isfinite(p.grad).all() for p in pfc18.parameters())
     assert 0.0 <= sc["episode_acc"] <= 1.0
+
+
+def test_dual_9task_train_anneal_and_eval(tmp_path):
+    """Smoke test for route_dual_train: 2 steps + 1 anneal step + resume + final_eval with shared_items probe."""
+    from hpcpfc_lab.tasks.route_dual_train import (
+        final_eval,
+        final_report,
+        load_dual_train_config,
+        make_dual_pfc,
+        train,
+    )
+
+    raw = {
+        "preset": "v3.5",
+        "controller": {"blank_threshold": 0.5, "walk_blank_threshold": 0.15, "rejoin": "direct"},
+        "train": {
+            "rules": ["A1", "A2", "B0", "B1", "B4"],
+            "scopes": ["any"],
+            "space_pairing": "mixed",
+            "lengths": [2],
+            "batch": 5,
+            "lr": 3e-4,
+            "lr_warmup": 2,
+            "force_start": 0.0,
+            "force_steps": 0,
+            "max_off_jump_run": 0,
+            "mask_early_jump": True,
+            "min_jump_blank": 0.05,
+        },
+        "curriculum": {"levels": [[2]], "criterion": 0.99, "patience": 2, "consolidate_steps": 1, "max_steps": 2},
+        "anneal": {"steps": 1, "lr_scale": 0.1},
+        "eval": {
+            "lengths": [2],
+            "periodic_lengths": [2],
+            "splits": {
+                "train": {"region": "train", "items": "train", "env_set": "train"},
+                "test_env": {"region": "train", "items": "train", "env_set": "test"},
+            },
+            "periodic_splits": ["train"],
+            "space_pairings": ["same_env", "cross_env"],
+            "probe_shared_items": 2,
+            "probe_splits": ["test_env"],
+            "probe_lengths": [2],
+            "every": 2,
+            "n": 2,
+            "final_n": 1,
+            "batch_max": 8,
+        },
+        "run": {"checkpoint_every": 1, "log_every": 1, "keep_every": None},
+        "learned": {"criterion": 0.9, "lengths": [2], "splits": ["train", "test_env"]},
+        "seeds": [0],
+    }
+    c = load_dual_train_config(raw)
+    model = build_model(c.model, seed=0)
+    pfc = make_dual_pfc(model, c.route, init_seed=0)
+    run_dir = tmp_path / "dual_run"
+    run_dir.mkdir()
+    res = train(model, pfc, c, seed=0, run_dir=run_dir, log=lambda _: None)
+    assert res["step"] == 3 and res["stop"] == "max_steps+anneal" and not res["paused"]
+    assert (run_dir / "checkpoints" / "final.pt").exists()
+    fe = final_eval(model, pfc, c, seed=0)
+    assert fe["rows"] and fe["probe_shared_rows"]
+    verdict, lines = final_report(fe, c, raw, seed=0, res=res)
+    assert "n_cells" in verdict and any("zero-shot duplicate-item probe" in ln for ln in lines)
+    # Verify SpaceOracle (B3/B4) is never masked by ContextOracle off_trace tracking
+    b3 = make_context_space_batch("B3", 2, 0, 2, make_rng(0, 991), c.model.n_items, c.route, c.space, c.context,
+                                  E=model.cortex.E.detach().cpu().numpy())
+    mb3 = merge_routes([b3], model.cortex.E.detach().cpu().numpy(), token_dim=TOKEN_DIM_DUAL)
+    ro3 = rollout(model, pfc, mb3, labels=True, cp=c.controller)
+    assert all(not hasattr(orc, "off_trace") for orc in ro3.oracles.oracles)

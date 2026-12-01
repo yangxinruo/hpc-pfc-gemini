@@ -98,6 +98,7 @@ class ControllerParams:
     pointer still reads that landmark (module docstring; the labels v3-M3 trains on)."""
 
     blank_threshold: float = 0.5
+    walk_blank_threshold: float | None = None
     heading_min: float = 0.5
     lost_after: int = 6
     align: str = "jump"
@@ -108,6 +109,8 @@ class ControllerParams:
             raise ValueError(f"unknown align {self.align!r}; expected one of {ALIGNS}")
         if self.rejoin not in REJOINS:
             raise ValueError(f"unknown rejoin {self.rejoin!r}; expected one of {REJOINS}")
+        if self.walk_blank_threshold is not None and not (0.0 < self.walk_blank_threshold <= 1.0):
+            raise ValueError(f"walk_blank_threshold must be in (0, 1], got {self.walk_blank_threshold}")
 
     @classmethod
     def from_dict(cls, d: dict) -> ControllerParams:

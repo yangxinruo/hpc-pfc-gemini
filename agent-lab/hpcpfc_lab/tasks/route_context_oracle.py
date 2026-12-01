@@ -72,6 +72,9 @@ class ContextOracle:
         self.n_lost = np.zeros(B, dtype=np.int64)
         self.stuck = np.zeros(B, dtype=bool)
         self.n_skipped_carryover = np.zeros(B, dtype=np.int64)
+        self._off_run = np.zeros(B, dtype=np.int64)
+        self.off_trace = np.zeros((batch.T, B), dtype=np.int64)
+        self.early_trace = np.zeros((batch.T, B), dtype=bool)
 
     def _nearest(self, x) -> np.ndarray:
         return self.model.cortex.nearest(x, self.E).cpu().numpy()
@@ -122,12 +125,19 @@ class ContextOracle:
             self._last_nearest = nearest.astype(np.int64, copy=True)
             self._last_blank = blank.astype(np.float64, copy=True)
             self._last_blank_strict = blank_strict.astype(np.float64, copy=True)
-            item = np.where(blank < self.prm.blank_threshold, nearest, -1)
+            # Own-env route-following rules (A1/A2/A3/A5) can use a stricter blank threshold (e.g. 0.15) to avoid
+            # v3.5 gain-induced blank jitter at d=3 and shared-site field-edge ghosts, while B0/B2 keep blank_threshold
+            # (0.5) so other-environment carryover landmarks (blank up to ~0.32) remain readable.
+            use_walk_thr = self.prm.walk_blank_threshold is not None and b.rule in ("A1", "A2", "A3", "A5")
+            thr = float(self.prm.walk_blank_threshold) if use_walk_thr else float(self.prm.blank_threshold)
+            item = np.where(blank < thr, nearest, -1)
             v_in, v_out = rd.v_in.detach().cpu().numpy(), rd.v_out.detach().cpu().numpy()
             for i in range(B):
                 cmd[i], cue[i], used[i], answer[i] = self._one(
                     i, q, int(item[i]), float(blank[i]), float(blank_strict[i]), v_in[i], v_out[i]
                 )
+            self._off_run = np.where(self.off, self._off_run + 1, 0)
+            self.off_trace[t] = self._off_run
         self.lab_cmd, self.lab_cue = cmd.copy(), cue.copy()
         return Labels(cmd=cmd, cue=cue, cue_used=used, answer=answer)
 
@@ -252,6 +262,7 @@ class ContextOracle:
                     if b.rule == "B2" and (c_i in self.markers or c_i in self.skipped[i]):
                         early[i] = False
                 self.kind[early] = ARRIVE
+                self.early_trace[t, early] = True
                 jumped, same = jumped | early, same | early
             # the jump onto the next landmark was asked for and not executed: ask again while still reading it
             missed = ~same & (self.lab_cmd == JUMP) & (self.kind == ARRIVE) & (self.stage == WALK) & ~self.off

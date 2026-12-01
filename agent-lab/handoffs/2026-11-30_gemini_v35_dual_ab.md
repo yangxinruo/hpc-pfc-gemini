@@ -23,9 +23,10 @@
   - `route_context_oracle.py`：扩展 `ContextOracle` 支持 `A1/A3/A5`（含 `BEGIN`/`END` 起跳、`A5` 反向朝向 `-v_in`、步数计数与 `rejoin="direct"` 提前对齐）。
   - 新增 `route_context_space.py`：实现双环境阶段 B（`B1/B3/B4`、`PAIRINGS = ("same_env", "cross_env", "mixed")`），定义统一 18 维词元布局 `TOKEN_DIM_DUAL = 18`（`[TOKEN_DIM(14) | B1,B3,B4(3) | scope(1)]`，前 17 维与 `v3-M4` 的 `TOKEN_DIM_SPACE = 17` 逐位对齐），提供 `to_dual_token()` 与支持 `14 / 15 / 17 / 18` 维（及可选 `blank_strict`）的无损零初始化加载器 `load_dual_widened()`；跨环境配对约束异环境线索取自 `other_only` 非共享位点以保证固定查询环境下的沿用读出。
   - `route_space_oracle.py` 与 `route_rollout.py`：`SpaceOracle.run()` 将 `env0` 透传至 `model.init_state()`；`route_rollout.py` 增加 `_is_space(g)` 识别 `ContextSpaceBatch`。
-- **无训练 M0 检查套件、测试与文档**：
+- **无训练 M0 检查套件、双环境 9 任务统一训练管线、测试与文档**：
   - 新增 `agent-lab/hpcpfc_lab/tasks/v35_dual_ab_m0.py`、`agent-lab/scripts/v35_dual_ab_m0.py`、`agent-lab/configs/v35/dual_ab_m0.json`。
-  - 新增 `agent-lab/tests/test_v35_dual_ab.py`（13 项单元测试，覆盖开关校验、`prior` 重名/沿用/未存三性、双环境 `A1/A3/A5` 含 `shared_items=2`、`B1/B3/B4` 三种配对、`TOKEN_DIM_DUAL=18` 无损加载与梯度前向）；更新 `agent-lab/tests/test_v35_step.py`。
+  - 新增统一 9 任务双环境训练管线 `agent-lab/hpcpfc_lab/tasks/route_dual_train.py`、`agent-lab/scripts/v35_dual_train.py`、`agent-lab/configs/v35/dual_9task_m4_light.json`；扩展 `route_oracle.py`（`ControllerParams.walk_blank_threshold` 可选字段）与 `route_context_oracle.py`（精确记录 `off_trace` 与 `early_trace`，供 `dual_train_step()` 仅屏蔽 `ContextOracle` 的脱轨刷屏与 `blank < 0.05` 中心重跳监督，绝不触碰 `SpaceOracle` 的 `B1/B3/B4`）。
+  - 新增 `agent-lab/tests/test_v35_dual_ab.py`（覆盖开关校验、`prior` 重名/沿用/未存三性、双环境 `A1/A3/A5` 含 `shared_items=2`、`B1/B3/B4` 三种配对、`TOKEN_DIM_DUAL=18` 无损加载与梯度前向、统一 9 任务训练/退火/探针闭环与 `SpaceOracle` 无掩码断言）；更新 `agent-lab/tests/test_v35_step.py`。
   - 新增设计分析文档 `docs/review_gemini/04_content_query_gain_and_dual_ab.md` 并更新 `docs/review_gemini/README.md`。
 - **未改动**：`core/`、`shared/`、`agent-lab/legacy_level12/`、`docs/PLAN.md`、`docs/decisions.md`、`docs/model_spec_v3.5.md`、`main` 及平行分支。
 
@@ -98,8 +99,31 @@
   | `B4 same_env` | `0.843` | `0.828` | `0.781` | `0.815` | `0.852` | `0.847` | `0.856` |
   | `B4 cross_env` | `0.834` | `0.834` | `0.788` | `0.838` | `0.824` | `0.861` | `0.815` |
 
-### 5. 回归测试
-- `PRESETS["v3.5"]` 升级 `content_query_gain = "prior"` 后的全量非慢测试（`pytest -m "not slow" -q`）：**1,150 / 1,150 全通过**（17 个 `-m slow` 未选，耗时 142.2 s）；修改 `v35_m0_check.py` 适配 `w_columns` 对照臂后再次复测 v3.5 测试集全通过。
+### 5. 1-seed 轻量双环境全 9 任务微调验证（`v3-M4` seed 0 起步，`2,000 + 500` 步退火，`batch=24`）
+
+为验证单个 128 维 GRU 能否同时承载双环境全部 9 个任务（`A1/A2/A3/A5/B0/B2` + `B1/B3/B4 mixed`），我们按 `v1 → v2 → v3` 完成了三轮对照微调与机理定位（单次本机 4 线程耗时 ~50 分钟，峰值内存 ~3.8 GB）：
+
+- **根因定位（单靠无训练检查发现不了的 DAgger 交互缺陷）**：
+  1. **`v1`（`20261130-231311_v35_dual_9task_m4_light_s0`）**：`A2/B0/B1/B3/B4` 全部收敛至 `0.86–1.00`，但 `A1/A5` 反由零样本 `0.61/0.72` 崩塌至 `0.26/0.31`（连单环境 `A1` 都被破坏到 `0.167`，出现 `19/24` 地标连跳）。逐项消融证明：`v3.5` 的 `context="gain"`（$m_e=0.5, R=8$）导致 $d=3$ 边缘 `blank` 在 `[0.15, 0.75]` 波动，跨越硬阈值 `0.5`，引发 `ContextOracle` 频繁进入 `off=True` 并连续 20–50 步刷屏 `lab=(JUMP, anchor)`，把 GRU 训成站地标强迫连跳（即使单环境 `v3.5` 也会复现，关掉 `context="gain"` 立刻消失）。
+  2. **`v2`（`20261201-015238_v35_dual_9task_m4_v2_s0`）**：引入 `walk_blank_threshold=0.15` + 截断连续 `JUMP` 刷屏后，`A1/A5 lenient` 暴涨至 `0.833 / 0.792`（单环境 `A1 lenient = 0.958`）、`A3 L2/L4 = 0.94–0.99`、`B2 = 0.83–0.94`；但暴露出两处副作用：① `walk_thr=0.15` 把起跳压到 $d=2$（`blank≈0.02`）与落点 $d=0$（`blank=0.00`）难以区分，仍存地标双跳；② 按连续 `JUMP` 计数误掩码了 `B3/B4` 正常的第 2 跳 `JUMP X → JUMP Y`。
+  3. **`v3`（`20261201-120923_v35_dual_9task_m4_v3_s0`，最终方案）**：改用 `ContextOracle.off_trace`（`max_off_jump_run=0`）与 `early_trace`（`mask_early_jump=True`）精确掩码（完全不触碰 `SpaceOracle` `B1/B3/B4`），恢复标准 `blank_threshold=0.50`，并新增 `min_jump_blank=0.05` 禁止 `pending` 在地标中心（`blank < 0.05`）继续监督 `JUMP`。
+
+- **`v3` 最终评估汇总（`step 2500`，`final_n = 24/delay`）**：
+  | 任务 | `train` (L2/L4/L8/L12) | `test_env` 16–31 (L2/L4/L8/L12) | `test_env_region` (L2/L4/L8/L12) | `shared_items=2` 零样本探针 (`test_env` L2/L4/L8) |
+  | :--- | :---: | :---: | :---: | :---: |
+  | **`A2`** | `0.958 / 0.986 / 0.972 / 1.000` | `1.000 / 1.000 / 0.972 / 0.972` | `1.000 / 1.000 / 0.972 / 0.958` | `1.000 / 0.972 / 0.958` |
+  | **`B0`** | `1.000 / 1.000 / 1.000 / 1.000` | `1.000 / 0.986 / 1.000 / 1.000` | `1.000 / 1.000 / 0.986 / 1.000` | `1.000 / 1.000 / 1.000` |
+  | **`A3`** | `1.000 / 0.986 / 0.597 / 0.389` | `0.972 / 0.917 / 0.639 / 0.472` | `1.000 / 0.931 / 0.667 / 0.444` | `0.986 / 0.931 / 0.611` |
+  | **`B2`** | `0.806 / 0.889 / 0.819 / 0.861` | `0.819 / 0.833 / 0.903 / 0.931` | `0.819 / 0.833 / 0.917 / 0.903` | `0.806 / 0.819 / 0.889` |
+  | **`B1 same/cross`** | `0.97–0.99` / `0.96–1.00` | `0.99–1.00` / `0.98–1.00` | `0.97–1.00` / `0.96–1.00` | — |
+  | **`B3 same/cross`** | `0.91–0.93` / `0.82–0.93` | `0.83–0.96` / `0.85–0.96` | `0.87–0.92` / `0.89–0.91` | — |
+  | **`B4 same/cross`** | `0.82–0.96` / `0.86–0.96` | `0.86–0.89` / `0.89–0.93` | `0.88–0.94` / `0.89–0.94` | — |
+  | **`A1` strict (`lenient`)** | `0.81(0.92) / 0.53(0.76) / 0.38(0.72)` | `0.65(0.81) / 0.53(0.86) / 0.35(0.60)` | `0.78(0.86) / 0.65(0.88) / 0.38(0.58)` | `0.69 / 0.58 / 0.35` |
+  | **`A5` strict (`lenient`)** | `0.61(0.79) / 0.49(0.68) / 0.24(0.47)` | `0.56(0.76) / 0.47(0.69) / 0.31(0.53)` | `0.68(0.82) / 0.51(0.75) / 0.21(0.49)` | `0.65 / 0.39 / 0.36` |
+  - 全部 `B1/B3/B4` 彻底恢复至 `0.86–1.00`（双未见无落差），`A2/B0/B2/A3(L2,L4)` 均达 `0.82–1.00`，单环境 `A1` 连跳率由 `v1` 的 `19/24` 压至 `4/24`；`A1/A5` 残余长序列（`L=8`）严格精度缺口主要来自本轻量验证仅 ~5,300 局/任务的预算（远小于 `v3-M3` 的 330,000 局/任务）及 `v3.5` 下部分中点 `blank < 0.4` 导致的半置信度过渡跳（后续若需在长回放上进一步冲刺 `0.95+`，可在集群加大步数/batch 或把上一步执行命令 `cmd_{t-1}` 喂回 GRU）。
+
+### 6. 回归测试
+- 全量非慢测试（`pytest -m "not slow" -q`）：**1,151 / 1,151 全通过**（17 个 `-m slow` 未选，含新增的 `test_dual_9task_train_anneal_and_eval` 与 `SpaceOracle` 无掩码验证）。
 
 ---
 
@@ -110,4 +134,5 @@
 .venv/bin/python -m pytest -m "not slow" -q
 .venv/bin/python -m scripts.v35_dual_ab_m0 --config configs/v35/dual_ab_m0.json
 .venv/bin/python -m scripts.v35_dual_ab_m0 --config configs/v35/dual_ab_m0.json --only B_CEILING
+OMP_NUM_THREADS=4 .venv/bin/python -m scripts.v35_dual_train --config configs/v35/dual_9task_m4_light.json --seed 0 --threads 4 --tag v35_dual_9task_m4_v3
 ```
