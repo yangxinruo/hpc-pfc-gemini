@@ -256,3 +256,94 @@ def test_dual_9task_train_anneal_and_eval(tmp_path):
     mb3 = merge_routes([b3], model.cortex.E.detach().cpu().numpy(), token_dim=TOKEN_DIM_DUAL)
     ro3 = rollout(model, pfc, mb3, labels=True, cp=c.controller)
     assert all(not hasattr(orc, "off_trace") for orc in ro3.oracles.oracles)
+    assert any("A1 lenient" in ln for ln in lines)
+
+
+def test_context_oracle_pending_trace_and_probe_configs():
+    """Verify pending_trace distinguishes missed-jump retries from normal low-blank arrivals, rule_weights shifts
+    sampling proportions, and all 3 Hoffman2 probe configs parse cleanly."""
+    from pathlib import Path
+
+    from hpcpfc_lab.model.mec import JUMP, STAY
+    from hpcpfc_lab.model.pfc import PFCOut, onehot_logits
+    from hpcpfc_lab.tasks.route_dual_train import DualTrainParams, draw_batch, load_dual_train_config
+
+    cfg = preset_config("v3.5")
+    model = build_model(cfg, seed=0)
+    E = model.cortex.E.detach().cpu().numpy()
+    rp, ctx_p = RouteParams(), ContextParams(overlap="random")
+    cp = ControllerParams(rejoin="direct")
+
+    b = make_context_batch("A1", 4, 0, 8, make_rng(0, 992), cfg.n_items, rp, ctx_p, E=E)
+    b.token = to_dual_token(b.token)
+    mb = merge_routes([b], E, token_dim=TOKEN_DIM_DUAL)
+
+    # 1. Pure on-track ContextOracle never enters pending_trace
+    orc_clean = ContextOracle(b, model, cp)
+    with torch.no_grad():
+        ro_clean = rollout(model, RouteOraclePFC(model, orc_clean), mb, labels=True, cp=cp)
+    assert not ro_clean.oracles.oracles[0].pending_trace.any()
+
+    # 2. Skipping the first post-start arrival JUMP triggers pending_trace on the retry step
+    class SkipOnceArrivalPFC:
+        n_neurons = 0
+
+        def __init__(self, inner):
+            self.inner = inner
+            self.skipped = np.zeros(b.B, dtype=bool)
+
+        def __call__(self, st, inp):
+            out = self.inner(st, inp)
+            if inp.t <= b.t_act:
+                return out
+            cmd = out.cmd_logits.argmax(dim=-1).cpu().numpy()
+            hit = (~self.skipped) & (cmd == JUMP)
+            if hit.any():
+                self.skipped |= hit
+                cmd_new = np.where(hit, STAY, cmd)
+                return PFCOut(
+                    onehot_logits(torch.as_tensor(cmd_new, device=st.g.device), out.cmd_logits.shape[-1],
+                                  dtype=st.g.dtype),
+                    out.cue_logits, out.y, out.z,
+                )
+            return out
+
+        def observe(self, t, out):
+            self.inner.observe(t, out)
+
+    orc_skip = ContextOracle(b, model, cp)
+    with torch.no_grad():
+        ro_skip = rollout(model, SkipOnceArrivalPFC(RouteOraclePFC(model, orc_skip)), mb, labels=True, cp=cp)
+    pt = ro_skip.oracles.oracles[0].pending_trace
+    assert pt.any(axis=0).all()
+
+    # 3. rule_weights validation and weighted sampling in draw_batch()
+    with pytest.raises(ValueError, match="unknown rule"):
+        DualTrainParams(rule_weights={"NO_SUCH_RULE": 1.0})
+    with pytest.raises(ValueError, match="finite and > 0"):
+        DualTrainParams(rule_weights={"A1": 0.0})
+
+    raw_w = {
+        "preset": "v3.5",
+        "train": {
+            "rules": ["A1", "B0"],
+            "rule_weights": {"A1": 19.0, "B0": 1.0},
+            "lengths": [2],
+            "batch": 40,
+        },
+    }
+    cw = load_dual_train_config(raw_w)
+    mb_w = draw_batch(model, cw, make_rng(0, 993))
+    n_a1 = sum(g.B for g in mb_w.groups if g.rule == "A1")
+    assert n_a1 >= 32
+
+    # 4. All three Hoffman2 3-way probe configs load cleanly with expected differentiating knobs
+    cfg_dir = Path(__file__).resolve().parents[1] / "configs" / "v35"
+    p1 = load_dual_train_config(cfg_dir / "dual_9task_m4_probe_p1_unif_pend.json")
+    p2 = load_dual_train_config(cfg_dir / "dual_9task_m4_probe_p2_wgt_pend.json")
+    p3 = load_dual_train_config(cfg_dir / "dual_9task_m4_probe_p3_unif_nomask.json")
+    for p in (p1, p2, p3):
+        assert p.train.batch == 48 and p.train.lr == 5e-4 and p.curriculum.max_steps == 8000 and p.anneal.steps == 1500
+    assert p1.train.rule_weights is None and p1.train.min_jump_blank == 0.05 and p1.train.min_jump_blank_pending_only
+    assert p2.train.rule_weights is not None and p2.train.rule_weights["A1"] == 2.0 and p2.train.min_jump_blank == 0.05
+    assert p3.train.rule_weights is None and p3.train.min_jump_blank is None

@@ -75,6 +75,7 @@ class ContextOracle:
         self._off_run = np.zeros(B, dtype=np.int64)
         self.off_trace = np.zeros((batch.T, B), dtype=np.int64)
         self.early_trace = np.zeros((batch.T, B), dtype=bool)
+        self.pending_trace = np.zeros((batch.T, B), dtype=bool)
 
     def _nearest(self, x) -> np.ndarray:
         return self.model.cortex.nearest(x, self.E).cpu().numpy()
@@ -138,6 +139,7 @@ class ContextOracle:
                 )
             self._off_run = np.where(self.off, self._off_run + 1, 0)
             self.off_trace[t] = self._off_run
+            self.pending_trace[t] = (self.pending >= 0) & (self.stage == WALK) & ~self.off
         self.lab_cmd, self.lab_cue = cmd.copy(), cue.copy()
         return Labels(cmd=cmd, cue=cue, cue_used=used, answer=answer)
 

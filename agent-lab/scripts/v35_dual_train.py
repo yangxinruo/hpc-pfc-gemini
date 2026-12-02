@@ -47,9 +47,14 @@ def main():
     ap.add_argument("--anneal-steps", type=int, default=None, help="override anneal.steps")
     ap.add_argument("--anneal-lr-scale", type=float, default=None, help="override anneal.lr_scale")
     ap.add_argument("--lr", type=float, default=None, help="override train.lr")
+    ap.add_argument("--lr-warmup", type=int, default=None, help="override train.lr_warmup")
+    ap.add_argument("--min-jump-blank", default=None,
+                    help="override train.min_jump_blank (float in (0, 1), or 'none'/'null')")
     ap.add_argument("--eval-every", type=int, default=None, help="override eval.every")
     ap.add_argument("--eval-n", type=int, default=None, help="override eval.n")
     ap.add_argument("--final-n", type=int, default=None, help="override eval.final_n")
+    ap.add_argument("--checkpoint-every", type=int, default=None, help="override run.checkpoint_every")
+    ap.add_argument("--keep-every", type=int, default=None, help="override run.keep_every (0 disables)")
     ap.add_argument("--batch", type=int, default=None, help="override train.batch")
     ap.add_argument("--hours", type=float, default=None, help="pause at a step boundary after this many hours")
     ap.add_argument("--threads", type=int, default=4, help="torch threads")
@@ -70,14 +75,20 @@ def main():
             ("anneal", "steps"): args.anneal_steps,
             ("anneal", "lr_scale"): args.anneal_lr_scale,
             ("train", "lr"): args.lr,
+            ("train", "lr_warmup"): args.lr_warmup,
             ("eval", "every"): args.eval_every,
             ("eval", "n"): args.eval_n,
             ("eval", "final_n"): args.final_n,
+            ("run", "checkpoint_every"): args.checkpoint_every,
+            ("run", "keep_every"): (None if args.keep_every == 0 else args.keep_every),
             ("train", "batch"): args.batch,
         }
         for (block, key), v in overrides.items():
-            if v is not None:
+            if v is not None or (key == "keep_every" and args.keep_every == 0):
                 raw.setdefault(block, {})[key] = v
+        if args.min_jump_blank is not None:
+            low = args.min_jump_blank.strip().lower()
+            raw.setdefault("train", {})["min_jump_blank"] = None if low in ("none", "null") else float(low)
         seed = int(raw["seeds"][0] if args.seed is None else args.seed)
     c = load_dual_train_config(raw)
 
