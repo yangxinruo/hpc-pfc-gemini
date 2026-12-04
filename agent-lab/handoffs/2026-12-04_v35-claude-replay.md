@@ -107,7 +107,7 @@
 - Hoffman2：run `runs/hpc-pfc/20261204-041723_v35-replay-cont`（commit 46ba5f1，env 8e7a8f52281e，和 Gemini 的相同），
   起点权重上传为 `data/hpc-pfc/v35-dual-p2-final/20261202-132951_v35_dual_p2_wgt_pend_s0`。
   array 0 = ctl（tag `claude_replay_cont_ctl`），1 = early（tag `claude_replay_cont_early`）；2 核、13G、14 h，`--chain 2`；
-  jobs 4033017（第一段）、4033018（第二段，第一段没跑完时续跑）。按 Gemini 的 P2（8.6 GB 峰值，约 8 s/步含评估）估计约 9–10 h。
+  jobs 4033017（第一段）、4033018（第二段，第一段没跑完时续跑）。04:18 开始；实测 9.6 s/步（ctl，Xeon Gold 6342）和 10.4 s/步（early，Xeon E5-2650 v4），约 11–12 h；两组 step 0 的评估相同。
 
 ## 续训对照的结果
 
