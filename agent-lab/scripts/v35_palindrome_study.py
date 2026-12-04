@@ -1,6 +1,7 @@
 """Ceiling, supervised training and closed-loop verification of the Check K palindrome program."""
 
 import argparse
+from dataclasses import replace
 import hashlib
 import json
 from pathlib import Path
@@ -58,6 +59,7 @@ def main():
     parser.add_argument("--checkpoint", type=Path)
     parser.add_argument("--run", type=Path, help="Resume a run directory")
     parser.add_argument("--detach", action="store_true")
+    parser.add_argument("--eval-sigma", type=float, help="Override GRU noise during evaluation")
     args = parser.parse_args()
     torch.set_num_threads(1)
     source = args.checkpoint.resolve() if args.checkpoint else None
@@ -69,6 +71,8 @@ def main():
             digest = hashlib.file_digest(f, "sha256").hexdigest()
     if args.run is None:
         cfg = json.loads(args.config.read_text())
+        if args.eval_sigma is not None:
+            cfg["eval_sigma"] = args.eval_sigma
         folder = new_run_dir(f"v35_palindrome_{args.mode}")
         write_run_meta(folder, cfg, cfg["model_seed"], extra=dict(mode=args.mode, checkpoint=str(source),
                        checkpoint_sha256=digest, torch_version=torch.__version__))
@@ -95,6 +99,7 @@ def main():
         if args.mode == "train":
             train(folder, model, pfc, cfg, args.run is not None, examples=teacher_data(model, cfg))
         pfc.eval()
+        pfc.cfg = replace(pfc.cfg, noise_sigma=cfg.get("eval_sigma", cfg["train_sigma"]))
     evaluate(model, pfc, cfg, folder)
     (folder / "complete.json").write_text(json.dumps({"mode": args.mode, "complete": True}))
 

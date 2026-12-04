@@ -1,0 +1,9 @@
+{
+  "variant": "compiled_counter_palindrome",
+  "model_seed": 0, "train_seed": null, "train_origins": [],
+  "gap": 8, "constant_units": 24, "threshold_gain": 16, "gate_bias": 24,
+  "blank_strict": false, "train_sigma": 0.05,
+  "bits": 4, "eval_seed": 352702, "trials_per_origin": 1, "eval_batch": 24,
+  "pal_eval_widths": [3, 4, 5, 6],
+  "eval_origins": [[0,32],[2,38],[0,46],[2,54]]
+}

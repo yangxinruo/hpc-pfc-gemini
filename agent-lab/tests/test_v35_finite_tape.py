@@ -26,3 +26,20 @@ def test_native_accept_reject_and_raw_tape(width, numbers):
     for i,r in enumerate(rows):
         assert np.count_nonzero(trace[:, i, 2] != 102) == 1
         assert r["final_tape"] == expected_tape(word(r["number"], width), 100)
+
+
+def test_one_compiled_native_gru_runs_both_tables():
+    from hpcpfc_lab.model.pfc import GRUPFC
+    from hpcpfc_lab.tasks.v35_counter import execute, score_execution
+    from hpcpfc_lab.tasks.v35_tape_compiler import compile_pfc
+
+    cfg = dict(gap=8, bits=3, step_budget=256, constant_units=24, gate_bias=24, threshold_gain=16)
+    model = build_model(preset_config("v3.5", pfc_write=True, noise_sigma=0), 0)
+    pfc = GRUPFC(model.cfg, model.cortex.E, 15, 0)
+    graph = compile_pfc(pfc, cfg)
+    assert graph["transition_nodes"] + graph["transit_nodes"] == 85
+    origins = [(0, 32), (2, 46)]
+    run = execute(model, pfc, origins, 0, cfg)
+    assert all(r["full_ok"] and r["first"] is None for r in score_execution(run, 0, cfg, 100))
+    rows, _ = evaluate_batch(model, pfc, origins, [1, 5], 3, 8, 256)
+    assert all(r["strict"] for r in rows)

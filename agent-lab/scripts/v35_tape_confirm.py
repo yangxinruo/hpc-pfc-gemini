@@ -60,9 +60,12 @@ def main():
     parser.add_argument("--config", type=Path, default=Path("configs/v35/tape_confirm.json"))
     parser.add_argument("--bits", type=int, help="Evaluate only one configured width")
     parser.add_argument("--edit", action="store_true")
+    parser.add_argument("--sigmas", type=float, nargs="+")
     args = parser.parse_args()
     torch.set_num_threads(1)
     spec = json.loads(args.config.read_text())
+    if args.sigmas is not None:
+        spec["sigmas"] = args.sigmas
     trained = json.loads((args.checkpoint.parent / "run_meta.json").read_text())["config"]
     with args.checkpoint.open("rb") as f:
         sha = hashlib.file_digest(f, "sha256").hexdigest()
@@ -71,6 +74,7 @@ def main():
     cfg = dict(trained, eval_origins=spec["origins"], sigmas=spec["sigmas"],
                eval_seed=spec["eval_seed"], trials_per_origin=spec["trials_per_origin"])
     if args.edit:
+        cfg["step_budget"] = len(reference(0, cfg["bits"], cfg["gap"])[0]) + spec["timeout_slack"]
         folder = new_run_dir("v35_counter_memory_edit")
         write_run_meta(folder, cfg, cfg["model_seed"], extra=extra)
         rows = edit_memory(model, pfc, cfg, spec)
