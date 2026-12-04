@@ -139,7 +139,8 @@ def plot(folder, rows, walk_rows, cfg):
     b.set(ylim=(-4,104), xticks=loads, xlabel="Number of nodes stored", ylabel="Entire walk correct (%)",
           title="B   Model selects each next branch")
     b.grid(axis="y", alpha=.2)
-    b.legend(frameon=False, fontsize=8, loc="lower left")
+    b.legend(frameon=True, facecolor="white", edgecolor="none", fontsize=8,
+             loc="upper right", bbox_to_anchor=(1, .89))
     fig.savefig(folder / "capacity.pdf")
     fig.savefig(folder / "capacity.png", dpi=190)
     plt.close(fig)
