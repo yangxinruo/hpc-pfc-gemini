@@ -9,11 +9,63 @@ import torch
 
 from hpcpfc_lab.model.build import build_model
 from hpcpfc_lab.model.config import preset_config
+from hpcpfc_lab.model.mec import STAY
 from hpcpfc_lab.model.v3_m0_check import V3M0Params
 from hpcpfc_lab.model.v3_m0_step_check import counter_machine, decode_pos, tape_path
 from hpcpfc_lab.model.v35_m0_check import _read_tape_v35, _run_tm_with_nu
 from hpcpfc_lab.paths import new_run_dir, write_run_meta
 from hpcpfc_lab.tasks.v35_counter import integer_tape, straight_path
+
+
+def rescore(folder):
+    """Independently reconstruct checkpoint times and scores from frozen run observations."""
+    cfg = json.loads((folder / "run_meta.json").read_text())["config"]
+    rows = json.loads((folder / "trials.json").read_text())
+    bits, gap = cfg["bits"], cfg["gap"]
+    begin = preset_config("v3.5").n_items
+    total = 0
+    for cell in json.loads((folder / "summary.json").read_text()):
+        start, off, sigma = cell["start"], cell["no_write"], cell["sigma"]
+        archive = folder / f"trace_sigma{sigma}_start{start}_off{int(off)}.npz"
+        observed = [r for r in rows if (r["start"], r["no_write"], r["sigma"]) == (start, off, sigma)]
+        with np.load(archive) as a:
+            batch = len(a["paths"])
+            assert batch == cell["n"] == len(observed)
+            trace, paths = a["trace"], a["paths"]
+            # On reaching n, the changed bit count is one plus the index of its lowest set bit.
+            values = range(start + 1, 2 ** bits)
+            times = np.cumsum([2 * gap * (n & -n).bit_length() for n in values], dtype=int)
+            stop_time = (int(times[-1]) if len(times) else 0) + bits * gap + 1
+            by_tick = dict(zip(a["checkpoint_ticks"], zip(a["checkpoint_tapes"], a["checkpoint_heads"])))
+            final_tapes, final_heads = a["final_tapes"], a["final_heads"]
+            totals = []
+            for i, row in enumerate(observed):
+                stop = np.flatnonzero(trace[:, i, 2])
+                halt = int(stop[0]) + 1 if len(stop) else None
+                per_increment = []
+                for tick, value in zip(times, values):
+                    ok = tick in by_tick and (halt is None or halt > tick)
+                    if ok:
+                        words, heads = by_tick[tick]
+                        ok = (words[i].tolist() == integer_tape(value, bits, begin, begin+1).tolist()
+                              and np.array_equal(heads[i], paths[i, 1]))
+                    per_increment.append(bool(ok))
+                tape_ok = final_tapes[i].tolist() == [begin, *([0] * bits), begin + 1]
+                halt_ok = (halt == stop_time and trace[halt-1, i, :2].tolist() == [STAY, -1]
+                           and np.array_equal(trace[halt-1, i, 3:], paths[i, -1])
+                           and np.array_equal(final_heads[i], paths[i, -1]))
+                joint = bool(tape_ok and halt_ok)
+                assert (row["trial"], row["halt"], row["checkpoint_ok"]) == (i, halt, per_increment)
+                assert row["tape_ok"] == tape_ok and row["halt_ok"] == halt_ok
+                assert row["terminal_ok"] == joint and row["full_ok"] == (joint and all(per_increment))
+                if off:
+                    assert (trace[:, i, 1] == -1).all()
+                totals.append((joint, joint and all(per_increment)))
+            assert list(np.sum(totals, axis=0)) == [cell["terminal_ok"], cell["full_ok"]]
+            total += batch
+    expected = 2 * len(cfg["starts"]) * len(cfg["sigmas"]) * len(cfg["eval_origins"]) * cfg["trials_per_origin"]
+    assert total == len(rows) == expected
+    print(f"Verified all integer checkpoints and tape/halt scores for {total} trials in {folder}")
 
 
 @torch.no_grad()
@@ -51,7 +103,10 @@ def audit(model, path, gap, bits, start):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--config", type=Path, default=Path("configs/v35/counter.json"))
+    parser.add_argument("--rescore", type=Path, help="Verify a frozen evaluation folder using its raw probes")
     args = parser.parse_args()
+    if args.rescore is not None:
+        return rescore(args.rescore)
     config = json.loads(args.config.read_text())
     torch.set_num_threads(1)
     folder = new_run_dir("v35_counter_script")
