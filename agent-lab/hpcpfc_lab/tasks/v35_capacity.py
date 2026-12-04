@@ -20,7 +20,7 @@ from hpcpfc_lab.model.pfc import GRUPFC, IdlePFC
 from hpcpfc_lab.model.step import StepInput, step
 
 
-def nested_model(spec, seed, copies, contexts, block_size):
+def nested_model(spec, seed, copies, contexts, block_size, extra_gain_offset=0):
     """Add independent log-normal gain blocks while keeping the native reference block.
 
     Each block uses the native gain generator with disjoint environment IDs.
@@ -31,7 +31,8 @@ def nested_model(spec, seed, copies, contexts, block_size):
         return model
     reference = build_model(replace(spec, ca1_copies=block_size), seed)
     for context in range(contexts):
-        blocks = [reference.env_gain(torch.tensor([context + offset * contexts]), 1)
+        blocks = [reference.env_gain(torch.tensor([context + offset * contexts
+                                                   + (extra_gain_offset if offset else 0)]), 1)
                   .reshape(model.n_h, block_size)
                   for offset in range((copies + block_size - 1) // block_size)]
         model._gain_cache[context] = torch.cat(blocks, dim=1)[:, :copies].reshape(-1)
@@ -41,7 +42,8 @@ def nested_model(spec, seed, copies, contexts, block_size):
 def make_model(cfg, copies):
     spec = preset_config("v3.5", phasor_side=cfg["arena_side"], n_items=cfg["n_symbols"],
                          n_z=cfg["hidden"])
-    return nested_model(spec, cfg["hpc_seed"], copies, cfg["n_contexts"], cfg["train_copies"])
+    return nested_model(spec, cfg["hpc_seed"], copies, cfg["n_contexts"], cfg["train_copies"],
+                        cfg.get("extra_gain_offset", 0))
 
 
 @dataclass
