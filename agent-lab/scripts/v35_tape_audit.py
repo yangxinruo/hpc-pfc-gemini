@@ -90,6 +90,13 @@ def main():
     parser.add_argument("folders", type=Path, nargs="+")
     args = parser.parse_args()
     for folder in args.folders:
+        if (folder / "widths.json").exists():
+            widths = json.loads((folder / "widths.json").read_text())
+            done = json.loads((folder / "complete.json").read_text())
+            assert set(widths) == {str(w) for w in done["widths"]}
+            for path in widths.values():
+                rescore(Path(path))
+            continue
         if next(folder.glob("trace_native_L*.npz"), None) or next(folder.glob("trace_teacher_L*.npz"), None):
             audit_palindrome(folder)
         else:
