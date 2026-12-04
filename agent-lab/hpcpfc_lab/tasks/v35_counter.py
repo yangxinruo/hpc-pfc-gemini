@@ -73,15 +73,22 @@ def query_input(model, batch):
 
 @torch.no_grad()
 def prepare_tapes(model, origins, start, bits, gap):
+    begin = model.cfg.n_items
+    symbols = integer_tape(start, bits, begin, begin + 1)
+    return prepare_words(model, origins, np.tile(symbols, (len(origins), 1)), gap, head=1)
+
+
+@torch.no_grad()
+def prepare_words(model, origins, words, gap, head):
+    """Preload one symbol row per trial, then position the head for autonomous execution."""
+    bits = words.shape[1] - 2
     paths = np.stack([straight_path(origin, bits, gap) for origin in origins])
     if paths.min() < 0 or paths.max() >= model.mec.lattice.side:
         raise ValueError("tape outside model lattice")
-    begin = model.cfg.n_items
-    symbols = integer_tape(start, bits, begin, begin + 1)
     state = model.init_state(paths[:, 0])
-    for c, item in enumerate(symbols):
+    for c, item in enumerate(words.T):
         state, _ = _visit_env(model, state, paths[:, c], item)
-    state, _ = _visit_env(model, state, paths[:, 1], -1, write=False)
+    state, _ = _visit_env(model, state, paths[:, head], -1, write=False)
     return state, paths
 
 
@@ -125,11 +132,11 @@ class StopFinished:
 
 
 @torch.no_grad()
-def execute(model, pfc, origins, start, cfg, no_write=False):
+def execute(model, pfc, origins, start, cfg, no_write=False, prepared=None):
     """Autonomous physical steps. Reference checkpoints only schedule read-only probes."""
     bits, gap = cfg["bits"], cfg["gap"]
     batch = len(origins)
-    state, paths = prepare_tapes(model, origins, start, bits, gap)
+    state, paths = prepare_tapes(model, origins, start, bits, gap) if prepared is None else prepared
     probe = make_probe(model, paths)
     _, checks = reference(start, bits, gap)
     snapshots = {}
