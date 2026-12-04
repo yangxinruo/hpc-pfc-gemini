@@ -84,7 +84,7 @@ def main():
     for bits in widths:
         starts = list(range(2 ** bits)) if bits == spec["exhaustive_width"] else [0, 2 ** (bits - 1) - 1, 2 ** bits - 1]
         cfg.update(bits=bits, starts=starts, step_budget=len(reference(0, bits, cfg["gap"])[0]) + spec["timeout_slack"])
-        folder = new_run_dir(f"v35_counter_confirm_L{bits}")
+        folder = new_run_dir(f"v35_counter_confirm_L{bits}_{trained['variant']}_s{trained['train_seed']}")
         write_run_meta(folder, cfg, cfg["model_seed"], extra=extra)
         print(folder, flush=True)
         evaluate(folder, model, pfc, cfg)

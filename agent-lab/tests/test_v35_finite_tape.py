@@ -1,0 +1,28 @@
+"""Program, memory, and stop conventions on native finite tapes."""
+
+import numpy as np
+import pytest
+
+from hpcpfc_lab.model.build import build_model
+from hpcpfc_lab.model.config import preset_config
+from hpcpfc_lab.tasks.v35_palindrome import A, B, MARK, expected_tape, evaluate_batch, plan, word
+
+
+def test_pair_marking_and_check_k_agree():
+    assert expected_tape([A, B, A], 100) == [100, MARK, MARK, MARK, 101]
+    assert expected_tape([A, A, B, A], 100) == [100, MARK, MARK, B, MARK, 101]
+    for width in range(1, 7):
+        for n in range(2 ** width):
+            w = word(n, width)
+            assert plan(w, 100, 8).actions[-1, 2] == 100 + (w == w[::-1])
+
+
+@pytest.mark.parametrize("width,numbers", [(3, [0, 1, 5]), (4, [6, 7, 15])])
+def test_native_accept_reject_and_raw_tape(width, numbers):
+    model = build_model(preset_config("v3.5", pfc_write=True, blank_strict=True), 0)
+    origins = [(0, 32), (2, 38), (0, 46)]
+    rows, trace = evaluate_batch(model, None, origins, numbers, width, 8, 512)
+    assert all(r["strict"] for r in rows)
+    for i,r in enumerate(rows):
+        assert np.count_nonzero(trace[:, i, 2] != 102) == 1
+        assert r["final_tape"] == expected_tape(word(r["number"], width), 100)

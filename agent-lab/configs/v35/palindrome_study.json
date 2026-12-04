@@ -1,0 +1,20 @@
+{
+  "pal_train_widths": [3, 4],
+  "pal_eval_widths": [3, 4, 5, 6],
+  "train_origins": [[2,2],[10,2],[2,10],[10,10],[2,18],[10,18],[2,26],[10,26],[3,5],[6,12],[4,23],[8,29],[0,4],[13,7],[5,16],[9,27]],
+  "eval_origins": [[0,32],[2,38],[0,46],[2,54]],
+  "trials_per_origin": 1,
+  "model_seed": 0,
+  "train_seed": 352701,
+  "eval_seed": 352702,
+  "gap": 8,
+  "blank_strict": true,
+  "train_sigma": 0.05,
+  "train_steps": 750,
+  "batch": 20,
+  "eval_batch": 24,
+  "lr": 0.001,
+  "grad_clip": 1.0,
+  "write_loss_weight": 1.0,
+  "checkpoint_every": 100
+}
