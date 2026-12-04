@@ -72,6 +72,8 @@ def main():
             digest = hashlib.file_digest(f, "sha256").hexdigest()
     if args.run is None:
         cfg = json.loads(args.config.read_text())
+        if "origins" in cfg:
+            cfg["eval_origins"] = cfg["origins"]
         if args.mode == "evaluate":
             source_meta = source.parent / "run_meta.json"
             if source_meta.exists():

@@ -5,6 +5,8 @@ from dataclasses import replace
 import hashlib
 import json
 from pathlib import Path
+import subprocess
+import sys
 
 import numpy as np
 import torch
@@ -62,6 +64,8 @@ def main():
     parser.add_argument("--bits", type=int, help="Evaluate only one configured width")
     parser.add_argument("--edit", action="store_true")
     parser.add_argument("--sigmas", type=float, nargs="+")
+    parser.add_argument("--detach", action="store_true")
+    parser.add_argument("--suite", type=Path, help="Save an index of completed widths for this run")
     args = parser.parse_args()
     torch.set_num_threads(1)
     spec = json.loads(args.config.read_text())
@@ -71,10 +75,27 @@ def main():
     with args.checkpoint.open("rb") as f:
         sha = hashlib.file_digest(f, "sha256").hexdigest()
     extra = dict(checkpoint=str(args.checkpoint.resolve()), checkpoint_sha256=sha, protocol=spec)
+    if args.detach:
+        suite = new_run_dir(f"v35_tape_suite_{trained['variant']}")
+        write_run_meta(suite, spec, trained["model_seed"], extra=extra)
+        cmd = [sys.executable, "-m", "scripts.v35_tape_confirm", "--config", str(args.config.resolve()),
+               "--checkpoint", str(args.checkpoint.resolve()), "--suite", str(suite)]
+        if args.sigmas is not None:
+            cmd += ["--sigmas", *map(str, args.sigmas)]
+        if args.bits is not None:
+            cmd += ["--bits", str(args.bits)]
+        if args.edit:
+            parser.error("detach is only used for width suites")
+        with (suite / "run.log").open("a") as log:
+            subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT,
+                             start_new_session=True)
+        print(suite, flush=True)
+        return
     model, pfc = init_model(trained, args.checkpoint)
     cfg = dict(trained, eval_origins=spec["origins"], sigmas=spec["sigmas"],
                eval_seed=spec["eval_seed"], trials_per_origin=spec["trials_per_origin"])
     cfg["dual_terminal"] = spec.get("dual_terminal", trained.get("dual_terminal", False))
+    cfg["gate_conditions"] = spec.get("gate_conditions", [False, True])
     if args.edit:
         cfg["step_budget"] = len(reference(0, cfg["bits"], cfg["gap"])[0]) + spec["timeout_slack"]
         folder = new_run_dir("v35_counter_memory_edit")
@@ -87,13 +108,20 @@ def main():
             print(arm, sum(r["full_ok"] for r in eligible), "/", len(eligible), flush=True)
         return
     widths = spec["bits"] if args.bits is None else [args.bits]
+    index = {}
     for bits in widths:
-        starts = list(range(2 ** bits)) if bits == spec["exhaustive_width"] else [0, 2 ** (bits - 1) - 1, 2 ** bits - 1]
+        exhaustive = spec.get("exhaustive_widths", [spec.get("exhaustive_width")])
+        starts = list(range(2 ** bits)) if bits in exhaustive else [0, 2 ** (bits - 1) - 1, 2 ** bits - 1]
         cfg.update(bits=bits, starts=starts, step_budget=len(reference(0, bits, cfg["gap"])[0]) + spec["timeout_slack"])
         folder = new_run_dir(f"v35_counter_confirm_L{bits}_{trained['variant']}_s{trained['train_seed']}")
         write_run_meta(folder, cfg, cfg["model_seed"], extra=extra)
         print(folder, flush=True)
         evaluate(folder, model, pfc, cfg)
+        if args.suite is not None:
+            index[bits] = str(folder)
+            (args.suite / "widths.json").write_text(json.dumps(index, indent=2))
+    if args.suite is not None:
+        (args.suite / "complete.json").write_text(json.dumps({"widths": widths}))
 
 
 if __name__ == "__main__":

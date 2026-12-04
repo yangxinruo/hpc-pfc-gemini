@@ -139,7 +139,7 @@ def evaluate(folder, model, pfc, cfg):
     for sigma in cfg["sigmas"]:
         pfc.cfg = replace(pfc.cfg, noise_sigma=sigma)
         for start in cfg["starts"]:
-            for no_write in (False, True):
+            for no_write in cfg.get("gate_conditions", (False, True)):
                 # Identical batch layout and Gaussian stream across starts, weights and lesions.
                 torch.manual_seed(cfg["eval_seed"])
                 run = execute(model, pfc, origins, start, cfg, no_write)

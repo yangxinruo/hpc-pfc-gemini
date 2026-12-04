@@ -65,7 +65,8 @@ def rescore(folder):
                 totals.append((joint, joint and all(per_increment)))
             assert list(np.sum(totals, axis=0)) == [cell["terminal_ok"], cell["full_ok"]]
             total += batch
-    expected = 2 * len(cfg["starts"]) * len(cfg["sigmas"]) * len(cfg["eval_origins"]) * cfg["trials_per_origin"]
+    n_conditions = len(cfg.get("gate_conditions", (False, True)))
+    expected = n_conditions * len(cfg["starts"]) * len(cfg["sigmas"]) * len(cfg["eval_origins"]) * cfg["trials_per_origin"]
     assert total == len(rows) == expected
     print(f"Verified all integer checkpoints and tape/halt scores for {total} trials in {folder}")
 
