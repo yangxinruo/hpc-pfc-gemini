@@ -119,12 +119,20 @@ def evaluate(folder, model, pfc, cfg):
                 run = execute(model, pfc, origins, start, cfg, no_write)
                 rows = score_execution(run, start, cfg, model.cfg.n_items)
                 info = dict(sigma=sigma, start=start, no_write=no_write)
-                trials.extend(dict(**info, trial=i, **{k:v for k,v in row.items() if k != "start"})
-                              for i, row in enumerate(rows))
+                trials.extend({**info, "trial": i, **row} for i, row in enumerate(rows))
                 cell = dict(**info, **summarize(rows))
                 summary.append(cell)
-                np.savez_compressed(folder / f"trace_sigma{sigma}_start{start}_off{int(no_write)}.npz",
-                                    trace=run["trace"], paths=run["paths"])
+                snapshots = run["snapshots"]
+                ticks = sorted(snapshots)
+                tapes = [snapshots[t][0] for t in ticks]
+                heads = [snapshots[t][1] for t in ticks]
+                np.savez_compressed(
+                    folder / f"trace_sigma{sigma}_start{start}_off{int(no_write)}.npz",
+                    trace=run["trace"], paths=run["paths"], checkpoint_ticks=np.asarray(ticks, dtype=int),
+                    checkpoint_tapes=np.asarray(tapes, dtype=int).reshape(-1, *run["tape"].shape),
+                    checkpoint_heads=np.asarray(heads, dtype=int).reshape(-1, *run["head"].shape),
+                    final_tapes=run["tape"], final_heads=run["head"],
+                )
                 print(f"sigma={sigma} start={start} off={no_write} "
                       f"full={cell['full_ok']}/{len(rows)} terminal={cell['terminal_ok']} "
                       f"first_increment={cell['first_increment_ok']}", flush=True)
