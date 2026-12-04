@@ -62,3 +62,22 @@ def test_public_stream_and_native_policy_parity():
         z = out.z
         actual.append(out.y[:, :cfg["n_symbols"]])
     torch.testing.assert_close(torch.stack(actual[2:]), policy(events.public, events.hpc))
+
+
+def test_walk_uses_its_report_to_select_the_next_node():
+    from scripts.v35_capacity_walk import walk
+
+    cfg = dict(CFG, test_per_length=4)
+    model = make_model(cfg, 8)
+    ep = draw(cfg, 12, "test")
+    events = encode(model, ep, cfg["n_contexts"])
+    policy = RecallPolicy(model, cfg, pure=True)
+    for port in (0, 3):
+        def report(z):
+            logits = z.new_zeros(len(z), 4)
+            logits[:, port] = 1.0
+            return logits
+        policy.report = report
+        nodes, reported = walk(policy, events, 4, 0)
+        np.testing.assert_array_equal(nodes, np.tile([0, 4 + port, 8 + port], (4, 1)))
+        assert (reported == port).all()

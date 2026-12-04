@@ -154,7 +154,7 @@ class RecallPolicy(nn.Module):
             self.answer = native.U_y
         self.beta = spec.head_beta
 
-    def forward(self, public, hpc=None, sigma=0.0):
+    def inputs(self, public, hpc=None):
         token, sensory = public.split((self.token_dim, self.n_s), dim=-1)
         inputs = [token, self.percept(sensory)]
         if self.pure:
@@ -162,13 +162,23 @@ class RecallPolicy(nn.Module):
                 raise ValueError("Pure GRU only accepts public observations")
         else:
             inputs.extend((self.recall(hpc[:, :, :self.n_s]), hpc[:, :, self.n_s:]))
-        x = torch.cat(inputs, dim=-1)
+        return torch.cat(inputs, dim=-1)
+
+    def advance(self, x, z, sigma):
+        z = self.cell(x, z)
+        if sigma:
+            z = z + sigma * torch.randn_like(z)
+        return z
+
+    def report(self, states):
+        return self.beta * self.answer(states) @ self.alphabet.T
+
+    def forward(self, public, hpc=None, sigma=0.0):
+        x = self.inputs(public, hpc)
         z = x.new_zeros(x.shape[1], self.cell.hidden_size)
         states = []
         for tick, row in enumerate(x.unbind()):
-            z = self.cell(row, z)
-            if sigma:
-                z = z + sigma * torch.randn_like(z)
+            z = self.advance(row, z, sigma)
             if tick >= len(x) // 2:
                 states.append(z)
-        return self.beta * self.answer(torch.stack(states)) @ self.alphabet.T
+        return self.report(torch.stack(states))
