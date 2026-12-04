@@ -8,6 +8,12 @@ Stage B two-environment spatial tasks (tasks.route_context_space, TOKEN_DIM_DUAL
   - stratified evaluation over train, test_env, test_region, test_items, and test_env_region, splitting Stage B by
     same_env vs cross_env (and non-shortcut / me_empty) and Stage A by site classes (and B2 diff_scope), plus an
     optional zero-shot shared_items > 0 duplicate-item probe in final_eval().
+
+Training-label option relabel_early_jump (Claude, dual-env replay, 2026-12-04; off by default): the step of an early
+aligning jump that ContextOracle accepts as the arrival (early_trace) is labelled with the jump PFC executed (command
+JUMP, cue = that landmark, cue used) instead of the controller's walk label, and enters the loss. This is the early half
+of the original repo's relabel_timing (c2', hpc_pfc b8f1a9e, ControllerParams.relabel_timing). It replaces
+mask_early_jump (the two are exclusive). The late half of c2', the pending mask and the off-track mask are unchanged.
 """
 
 from __future__ import annotations
@@ -93,9 +99,13 @@ class DualTrainParams(RouteTrainParams):
     mask_early_jump: bool = False
     min_jump_blank: float | None = None
     min_jump_blank_pending_only: bool = True
+    relabel_early_jump: bool = False
 
     def __post_init__(self):
         super().__post_init__()
+        if self.relabel_early_jump and self.mask_early_jump:
+            raise ValueError("relabel_early_jump and mask_early_jump are exclusive (the early step is either "
+                             "labelled with the executed jump or left out of the loss)")
         for r in self.rules:
             if r not in ALL_DUAL_RULES:
                 raise ValueError(f"unknown dual rule {r!r}; expected subset of {ALL_DUAL_RULES}")
@@ -566,12 +576,33 @@ def final_report(fe: dict, c: DualTrainConfig, raw: dict, seed: int, res: dict) 
 
 # ---- training loop --------------------------------------------------------------------------------------------------
 
+def relabel_early_jumps(ro) -> np.ndarray:
+    """In place on a labelled rollout: every step a ContextOracle took as an early aligning jump (early_trace) gets the
+    jump PFC executed there as its label (command JUMP, cue = the executed cue, cue used). Returns the (T, B) bool of
+    the relabelled steps. SpaceOracle groups (B1 / B3 / B4) have no early_trace and are unchanged (module docstring,
+    relabel_early_jump)."""
+    T, B = ro.lab_cmd.shape
+    done = np.zeros((T, B), dtype=bool)
+    if ro.oracles is None:
+        return done
+    for sl, orc in zip(ro.oracles.slices, ro.oracles.oracles):
+        early = getattr(orc, "early_trace", None)
+        if early is None:
+            continue
+        done[:orc.batch.T, sl] |= early
+    ro.lab_cmd[done] = JUMP
+    ro.lab_cue[done] = ro.cue[done]
+    ro.lab_cue_used[done] = True
+    return done
+
+
 def dual_train_step(model, pfc, opt: torch.optim.Optimizer, mb: RouteMixedBatch, tp: DualTrainParams,
                     cp: ControllerParams = ControllerParams(), force: np.ndarray | None = None) -> dict:
     """One optimizer step on mb, optionally masking ContextOracle off-track JUMP spam (max_off_jump_run), accepted
-    early-jump steps (mask_early_jump), and post-start pending JUMP labels on landmark centers (min_jump_blank).
-    SpaceOracle (B1/B3/B4) is never masked."""
-    if tp.max_off_jump_run is None and not tp.mask_early_jump and tp.min_jump_blank is None:
+    early-jump steps (mask_early_jump) or labelling them with the executed jump (relabel_early_jump), and post-start
+    pending JUMP labels on landmark centers (min_jump_blank). SpaceOracle (B1/B3/B4) is never masked or relabelled."""
+    if (tp.max_off_jump_run is None and not tp.mask_early_jump and tp.min_jump_blank is None
+            and not tp.relabel_early_jump):
         return train_step(model, pfc, opt, mb, tp, cp, force)
 
     t0 = time.perf_counter()
@@ -579,6 +610,8 @@ def dual_train_step(model, pfc, opt: torch.optim.Optimizer, mb: RouteMixedBatch,
     ro = rollout(model, gradient_pfc(pfc, tp.hpc_grad), mb, labels=True, cp=cp, hard=tp.hpc_grad == "none",
                  force=force)
     t1 = time.perf_counter()
+    if tp.relabel_early_jump:
+        relabel_early_jumps(ro)
     m = loss_masks(ro, mb)
     T, B = ro.lab_cmd.shape
     spam = np.zeros((T, B), dtype=bool)
@@ -766,6 +799,6 @@ def config_summary(c: DualTrainConfig) -> str:
             f"m_e {c.model.context_gain_sd}, tau_nu {c.model.rls_novelty_tau}, cqg {c.model.content_query_gain}, "
             f"batch {tp.batch}, lr {tp.lr} (warmup {tp.lr_warmup}), force {tp.force_start}->{tp.force_steps}, "
             f"walk_thr {c.controller.walk_blank_threshold}, off_cap {tp.max_off_jump_run}, "
-            f"mask_early {tp.mask_early_jump}, min_j_blk {mjb}; "
+            f"mask_early {tp.mask_early_jump}, relabel_early {tp.relabel_early_jump}, min_j_blk {mjb}; "
             f"stop {cp.criterion} x {cp.patience} + {cp.consolidate_steps}, max {cp.max_steps}, "
             f"anneal {ap.steps} x {ap.lr_scale}; eval every {ep.every}, n {ep.n}, final_n {ep.final_n}")
