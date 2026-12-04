@@ -154,13 +154,48 @@ def summarize(rows):
     return out
 
 
-def evaluate(args):
-    path = args.pack
+def read_key(path):
     manifest = json.loads((path/"manifest.json").read_text())
     for name, checksum in manifest["files"].items():
         if bank.hash_file(path/name) != checksum:
             raise ValueError(f"Pack digest mismatch: {name}")
     questions = [json.loads(line) for line in (path/"questions.jsonl").read_text().splitlines()]
+    return manifest, questions
+
+
+def rescore(args):
+    """Score ID-keyed answers from any model, without deserializing its weights."""
+    _, key = read_key(args.pack)
+    selected = [q for q in key if eligible(q, args.kind)]
+    predictions = {}
+    for line in args.predictions.read_text().splitlines():
+        r = json.loads(line)
+        if r["id"] in predictions:
+            raise ValueError(f"Duplicate prediction ID: {r['id']}")
+        v = r["prediction"]
+        if not isinstance(v, list) or not all(type(x) is int for x in v):
+            raise ValueError(f"Expected an ordered list of integer answer IDs: {r['id']}")
+        predictions[r["id"]] = v
+    if set(predictions) != {q["id"] for q in selected}:
+        raise ValueError("Missing or extra question IDs for the selected assessment")
+    cells, pairs = defaultdict(list), defaultdict(list)
+    for q in selected:
+        ok = predictions[q["id"]] == q["answer"]
+        cell = "/".join(str(q[k]) for k in ("suite", "rule", "pairing", "scope")) + f"/L{q['L']}"
+        cells[cell].append(ok)
+        if q["suite"] == "paired":
+            pairs[q["scene"]].append((q, ok))
+    for rs in pairs.values():
+        q = rs[0][0]
+        if len(rs) != 2 or {r["scope"] for r, _ in rs} != {"any","this"}:
+            raise ValueError(f"Incomplete pair: {q['scene']}")
+        cells[f"paired/{q['rule']}/all/both_correct/L{q['L']}"].append(all(ok for _, ok in rs))
+    print(json.dumps({k: dict(correct=sum(v), n=len(v)) for k,v in cells.items()}, indent=2))
+
+
+def evaluate(args):
+    path = args.pack
+    manifest, questions = read_key(path)
     selected = [q for q in questions if eligible(q, args.kind)]
     if args.scripted:
         selected = [q for q in selected if q["suite"] == "paired"]
@@ -207,6 +242,10 @@ def main():
     ev.add_argument("--output", type=Path, required=True, help="New output directory under an existing parent")
     ev.add_argument("--batch", type=int, default=8)
     ev.add_argument("--scripted", action="store_true", help="Calibrate all paired questions with the scope oracle")
+    sc = sub.add_parser("score", help="Score a complete JSONL submission of {id, prediction} rows")
+    sc.add_argument("--pack", type=Path, required=True)
+    sc.add_argument("--kind", choices=("nine", "scope"), required=True)
+    sc.add_argument("--predictions", type=Path, required=True)
     args = parser.parse_args()
     torch.set_num_threads(2)
     if args.action == "build":
@@ -217,6 +256,8 @@ def main():
         write_run_meta(path, json.loads(args.config.read_text()), bank.SEED)
         manifest = bank.make_pack(path, c, model.cortex.E.detach().numpy())
         print(f"{manifest['scenes']} scenes; {manifest['questions']} questions", flush=True)
+    elif args.action == "score":
+        rescore(args)
     else:
         if args.batch < 1 or (args.scripted and args.kind != "scope"):
             parser.error("Use a positive batch size and --kind scope for --scripted")

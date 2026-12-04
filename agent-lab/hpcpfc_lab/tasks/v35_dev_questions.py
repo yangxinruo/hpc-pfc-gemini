@@ -181,6 +181,10 @@ def make_pack(path, config, E):
                 # Decouple the delay cycle from B0's six-position site-class cycle.
                 delay = delays[(i + i // 6 if suite == "paired" and rule == "B0" else i) % len(delays)]
                 g = draw(config, E, suite, rule, L, pairing, delay, i, rng)
+                if rule == "B2":
+                    # The native generator may redraw its final route after initializing the unused delay walk.
+                    last_route = g.route2 if hasattr(g, "route2") else g.route
+                    g = replace(g, walk=last_route[:, -1:].copy())
                 scene = scene_record(g)
                 fingerprint = digest(scene)
                 if fingerprint in seen:
