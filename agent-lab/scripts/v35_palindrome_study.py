@@ -15,6 +15,7 @@ from hpcpfc_lab.model.build import build_model
 from hpcpfc_lab.model.config import preset_config
 from hpcpfc_lab.paths import new_run_dir, write_run_meta
 from hpcpfc_lab.tasks.route_write import NoWritePFC
+from hpcpfc_lab.tasks.v35_counter import teacher_examples
 from hpcpfc_lab.tasks.v35_palindrome import evaluate_batch, plan, teacher_data, word
 from scripts.v35_counter_train import init_model, train
 
@@ -54,7 +55,7 @@ def evaluate(model, pfc, cfg, folder):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("mode", choices=("ceiling", "train", "evaluate"))
+    parser.add_argument("mode", choices=("ceiling", "train", "joint_train", "evaluate"))
     parser.add_argument("--config", type=Path, default=Path("configs/v35/palindrome_study.json"))
     parser.add_argument("--checkpoint", type=Path)
     parser.add_argument("--run", type=Path, help="Resume a run directory")
@@ -96,8 +97,11 @@ def main():
         pfc = None
     else:
         model, pfc = init_model(cfg, source)
-        if args.mode == "train":
-            train(folder, model, pfc, cfg, args.run is not None, examples=teacher_data(model, cfg))
+        if args.mode in ("train", "joint_train"):
+            examples = teacher_data(model, cfg)
+            if args.mode == "joint_train":
+                examples.extend(teacher_examples(model, cfg))
+            train(folder, model, pfc, cfg, args.run is not None, examples=examples)
         pfc.eval()
         pfc.cfg = replace(pfc.cfg, noise_sigma=cfg.get("eval_sigma", cfg["train_sigma"]))
     evaluate(model, pfc, cfg, folder)

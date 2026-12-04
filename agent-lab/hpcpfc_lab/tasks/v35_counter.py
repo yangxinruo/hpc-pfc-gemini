@@ -144,19 +144,25 @@ def execute(model, pfc, origins, start, cfg, no_write=False, prepared=None):
     inp = query_input(model, batch)
     end = model.cfg.n_items + 1
     trace = []
+    reports = []
     for tick in range(1, cfg["step_budget"] + 1):
         pos = decode_pos(model, state.g)
         state, out = step(model, policy, state, inp)
         cmd = out.cmd.argmax(1).numpy()
         write = np.where(out.wrote.numpy(), out.cue.argmax(1).numpy(), -1)
-        halt = (out.y.argmax(1) == end) & ~policy.finished
+        answer = out.y.argmax(1)
+        terminal = answer == end
+        if cfg.get("dual_terminal"):
+            terminal |= answer == end - 1
+        halt = terminal & ~policy.finished
+        reports.append(answer.numpy())
         trace.append(np.column_stack((cmd, write, halt.numpy(), pos)))
         policy.finished |= halt
         if tick in checks:
             snapshots[tick] = (probe(state), decode_pos(model, state.g))
         if policy.finished.all():
             break
-    return dict(trace=np.array(trace), snapshots=snapshots, tape=probe(state),
+    return dict(trace=np.array(trace), reports=np.array(reports), snapshots=snapshots, tape=probe(state),
                 head=decode_pos(model, state.g), paths=paths)
 
 
@@ -190,7 +196,11 @@ def score_execution(run, start, cfg, begin):
             checkpoints.append(bool(ok))
         tape_ok = np.array_equal(run["tape"][i], final_word)
         halt_ok = (halt == len(actions) and observed[-1, 0] == STAY and observed[-1, 1] == -1
+                   and run["reports"][halt-1, i] == begin + 1
                    and np.array_equal(observed[-1, 3:], path[-1]) and np.array_equal(run["head"][i], path[-1]))
+        if first is None and halt == len(actions) and run["reports"][halt-1, i] != begin + 1:
+            first = dict(tick=halt, xy=observed[-1, 3:].tolist(), dx_from_lsb=int(observed[-1, 3]-path[1,0]),
+                         expected_report=begin + 1, actual_report=int(run["reports"][halt-1, i]))
         joint = bool(tape_ok and halt_ok)
         rows.append(dict(start=start, origin=path[0].tolist(), ticks=len(observed), halt=halt,
                          expected_ticks=len(actions), writes=int(np.sum(observed[:, 1] >= 0)),

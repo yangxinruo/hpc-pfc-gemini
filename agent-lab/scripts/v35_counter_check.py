@@ -32,6 +32,7 @@ def rescore(folder):
             batch = len(a["paths"])
             assert batch == cell["n"] == len(observed)
             trace, paths = a["trace"], a["paths"]
+            reports = a["reports"] if "reports" in a else None
             # On reaching n, the changed bit count is one plus the index of its lowest set bit.
             values = range(start + 1, 2 ** bits)
             times = np.cumsum([2 * gap * (n & -n).bit_length() for n in values], dtype=int)
@@ -52,6 +53,7 @@ def rescore(folder):
                     per_increment.append(bool(ok))
                 tape_ok = final_tapes[i].tolist() == [begin, *([0] * bits), begin + 1]
                 halt_ok = (halt == stop_time and trace[halt-1, i, :2].tolist() == [STAY, -1]
+                           and (reports is None or reports[halt-1, i] == begin + 1)
                            and np.array_equal(trace[halt-1, i, 3:], paths[i, -1])
                            and np.array_equal(final_heads[i], paths[i, -1]))
                 joint = bool(tape_ok and halt_ok)

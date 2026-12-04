@@ -154,7 +154,8 @@ def evaluate(folder, model, pfc, cfg):
                 heads = [snapshots[t][1] for t in ticks]
                 np.savez_compressed(
                     folder / f"trace_sigma{sigma}_start{start}_off{int(no_write)}.npz",
-                    trace=run["trace"], paths=run["paths"], checkpoint_ticks=np.asarray(ticks, dtype=int),
+                    trace=run["trace"], reports=run["reports"], paths=run["paths"],
+                    checkpoint_ticks=np.asarray(ticks, dtype=int),
                     checkpoint_tapes=np.asarray(tapes, dtype=int).reshape(-1, *run["tape"].shape),
                     checkpoint_heads=np.asarray(heads, dtype=int).reshape(-1, *run["head"].shape),
                     final_tapes=run["tape"], final_heads=run["head"],

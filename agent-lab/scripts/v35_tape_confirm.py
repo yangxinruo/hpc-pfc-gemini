@@ -34,8 +34,9 @@ def edit_memory(model, pfc, cfg, spec):
     for a in prefix:
         state, out = step(model, pfc, state, inp)
         w = np.where(out.wrote.numpy(), out.cue.argmax(1).numpy(), -1)
-        exact &= ((out.cmd.argmax(1).numpy() == a.cmd) & (w == a.write)
-                  & (out.y.argmax(1).numpy() != begin + 1))
+        report = out.y.argmax(1).numpy()
+        continuing = ~np.isin(report, [begin, begin+1]) if cfg.get("dual_terminal") else report != begin+1
+        exact &= (out.cmd.argmax(1).numpy() == a.cmd) & (w == a.write) & continuing
     exact &= (probe(state) == integer_tape(1, bits, begin, begin + 1)).all(1)
     noise_state = torch.get_rng_state()
     rows = []
@@ -73,6 +74,7 @@ def main():
     model, pfc = init_model(trained, args.checkpoint)
     cfg = dict(trained, eval_origins=spec["origins"], sigmas=spec["sigmas"],
                eval_seed=spec["eval_seed"], trials_per_origin=spec["trials_per_origin"])
+    cfg["dual_terminal"] = spec.get("dual_terminal", trained.get("dual_terminal", False))
     if args.edit:
         cfg["step_budget"] = len(reference(0, cfg["bits"], cfg["gap"])[0]) + spec["timeout_slack"]
         folder = new_run_dir("v35_counter_memory_edit")

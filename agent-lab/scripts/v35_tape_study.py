@@ -6,10 +6,13 @@ import hashlib
 import json
 from pathlib import Path
 
+import numpy as np
 import torch
 
+from hpcpfc_lab.model.step import step
+from hpcpfc_lab.model.v3_m0_step_check import ScriptPFC, decode_pos
 from hpcpfc_lab.paths import new_run_dir, write_run_meta
-from hpcpfc_lab.tasks.v35_counter import execute, score_execution
+from hpcpfc_lab.tasks.v35_counter import execute, prepare_tapes, query_input, reference, score_execution
 from scripts.v35_counter_train import init_model, summarize
 
 
@@ -45,6 +48,29 @@ def diagnose(model, pfc, cfg, folder):
     (folder / "diagnosis.json").write_text(json.dumps(rows, indent=2))
 
 
+@torch.no_grad()
+def boundary_readouts(model, cfg):
+    origins = cfg["train_origins"] + cfg["eval_origins"]
+    batch = len(origins)
+    inp = query_input(model, batch)
+    teacher = ScriptPFC(model)
+    rows = []
+    for start in (0, 2 ** cfg["bits"] - 1):
+        st, _ = prepare_tapes(model, origins, start, cfg["bits"], cfg["gap"])
+        actions, _ = reference(start, cfg["bits"], cfg["gap"], increments=1)
+        for tick, a in enumerate(actions, 1):
+            pos = decode_pos(model, st.g)
+            ids = model.cortex.nearest(st.x_rec)
+            strength = st.mem.read(st.ca1_a, torch.zeros_like(st.x_rec)).s
+            strict = model._blank_strict(strength)
+            rows.extend(dict(start=start, tick=tick, origin=o, xy=pos[i].tolist(), symbol=int(ids[i]),
+                             blank=float(st.blank[i]), strict=float(strict[i]), mismatch=float(st.n[i]))
+                        for i,o in enumerate(origins))
+            teacher.set(np.full(batch,a.cmd), np.full(batch,max(0,a.write)), np.full(batch,a.write >= 0))
+            st, _ = step(model, teacher, st, inp)
+    return rows
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--checkpoint", type=Path, required=True)
@@ -60,6 +86,7 @@ def main():
     print(folder, flush=True)
     model, pfc = init_model(cfg, args.checkpoint)
     diagnose(model, pfc, cfg, folder)
+    (folder / "boundary_readouts.json").write_text(json.dumps(boundary_readouts(model, cfg)))
 
 
 if __name__ == "__main__":

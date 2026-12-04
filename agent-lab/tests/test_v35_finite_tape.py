@@ -43,3 +43,28 @@ def test_one_compiled_native_gru_runs_both_tables():
     assert all(r["full_ok"] and r["first"] is None for r in score_execution(run, 0, cfg, 100))
     rows, _ = evaluate_batch(model, pfc, origins, [1, 5], 3, 8, 256)
     assert all(r["strict"] for r in rows)
+
+
+def test_shared_stop_decoder_rejects_wrong_terminal_on_counter():
+    from dataclasses import replace
+    import torch
+
+    from hpcpfc_lab.model.pfc import GRUPFC, onehot_logits
+    from hpcpfc_lab.tasks.v35_counter import execute, score_execution
+    from hpcpfc_lab.tasks.v35_tape_compiler import compile_pfc
+
+    cfg = dict(gap=8, bits=3, step_budget=80, constant_units=24, gate_bias=24,
+               threshold_gain=16, dual_terminal=True)
+    model = build_model(preset_config("v3.5", pfc_write=True, noise_sigma=0), 0)
+    pfc = GRUPFC(model.cfg, model.cortex.E, 15, 0)
+    compile_pfc(pfc, cfg)
+    def reject_on_halt(st, inp):
+        out = pfc(st, inp)
+        answer = out.y.argmax(1)
+        answer = torch.where(answer == 101, 100, answer)
+        return replace(out, y=onehot_logits(answer, 103))
+
+    run = execute(model, reject_on_halt, [(2, 34)], 7, cfg)
+    row, = score_execution(run, 7, cfg, 100)
+    assert row["tape_ok"] and not row["halt_ok"] and not row["full_ok"]
+    assert row["first"]["actual_report"] == 100
