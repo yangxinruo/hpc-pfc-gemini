@@ -72,6 +72,11 @@ def main():
             digest = hashlib.file_digest(f, "sha256").hexdigest()
     if args.run is None:
         cfg = json.loads(args.config.read_text())
+        if args.mode == "evaluate":
+            source_meta = source.parent / "run_meta.json"
+            if source_meta.exists():
+                source_cfg = json.loads(source_meta.read_text())["config"]
+                cfg["blank_strict"] = source_cfg.get("blank_strict", False)
         if args.eval_sigma is not None:
             cfg["eval_sigma"] = args.eval_sigma
         folder = new_run_dir(f"v35_palindrome_{args.mode}")
