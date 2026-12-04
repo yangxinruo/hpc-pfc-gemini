@@ -66,6 +66,14 @@ def imitation_loss(model, pfc, examples, cfg):
 
 
 def train(folder, model, pfc, cfg, resume):
+    if cfg.get("ignore_exit1"):
+        # Preserve all native inputs and outputs; remove only the GRU's dependence on r.
+        begin_r = pfc.token_dim + 2 * model.cfg.d_read
+        mask = torch.ones_like(pfc.gru.weight_ih)
+        mask[:, begin_r:begin_r + model.cfg.d_r] = 0
+        with torch.no_grad():
+            pfc.gru.weight_ih.mul_(mask)
+        pfc.gru.weight_ih.register_hook(lambda grad: grad * mask)
     examples = teacher_examples(model, cfg)
     rng = np.random.default_rng(cfg["train_seed"])
     torch.manual_seed(cfg["train_seed"])
