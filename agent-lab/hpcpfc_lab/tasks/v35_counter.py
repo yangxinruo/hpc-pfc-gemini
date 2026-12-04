@@ -203,6 +203,10 @@ def score_execution(run, start, cfg, begin):
 READOUTS = ("x_perc", "x_rec", "r", "n", "blank", "v_in", "v_out")
 
 
+def readout_names(model):
+    return READOUTS + (("blank_strict",) if model.cfg.blank_strict else ())
+
+
 @torch.no_grad()
 def teacher_examples(model, cfg):
     """Collect intact native readouts from clean two-increment teacher trajectories."""
@@ -217,7 +221,7 @@ def teacher_examples(model, cfg):
         teacher = ScriptPFC(model)
         for a in actions:
             signals.append(torch.cat([getattr(state, field).reshape(len(origins), -1)
-                                      for field in READOUTS], 1))
+                                      for field in readout_names(model)], 1))
             labels.append([a.cmd, int(a.write >= 0), max(0, a.write), begin + (1 if a.halt else 2)])
             teacher.set(np.full(len(origins), a.cmd), np.full(len(origins), max(0, a.write)),
                         np.full(len(origins), a.write >= 0))

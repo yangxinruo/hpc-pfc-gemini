@@ -1,0 +1,10 @@
+{
+  "origins": [[0,32],[2,32],[0,38],[2,38],[0,46],[2,46],[0,54],[2,54]],
+  "bits": [3, 4, 5, 6],
+  "exhaustive_width": 4,
+  "sigmas": [0.05],
+  "trials_per_origin": 2,
+  "eval_seed": 352603,
+  "timeout_slack": 32,
+  "intervention_seed": 352604
+}

@@ -21,17 +21,33 @@ from hpcpfc_lab.model.pfc import GRUPFC
 from hpcpfc_lab.paths import new_run_dir, write_run_meta
 from hpcpfc_lab.tasks.m2_train import load_params, save_checkpoint
 from hpcpfc_lab.tasks.route_write import TOKEN_DIM_WRITE
+from hpcpfc_lab.tasks.train import trainable
 from hpcpfc_lab.tasks.v35_counter import (
-    READOUTS, execute, query_input, score_execution, teacher_examples,
+    execute, query_input, readout_names, score_execution, teacher_examples,
 )
 
 
 def init_model(cfg, checkpoint):
-    spec = preset_config("v3.5", pfc_write=True, noise_sigma=cfg["train_sigma"])
+    spec = preset_config("v3.5", pfc_write=True, noise_sigma=cfg["train_sigma"],
+                         blank_strict=cfg.get("blank_strict", False))
     model = build_model(spec, cfg["model_seed"])
     pfc = GRUPFC(spec, model.cortex.E, TOKEN_DIM_WRITE, 0)
     model.exit1.requires_grad_(False)
-    load_params(checkpoint, model, pfc)
+    if spec.blank_strict:
+        params = torch.load(checkpoint, weights_only=False)["params"]
+        name = "pfc.gru.weight_ih"
+        if params[name].shape[1] + 1 == pfc.gru.weight_ih.shape[1]:
+            params[name] = F.pad(params[name], (0, 1))
+        targets = dict(trainable(model, pfc))
+        if params.keys() != targets.keys():
+            raise ValueError("strict readout requires the same model and PFC parameter names")
+        with torch.no_grad():
+            for name, target in targets.items():
+                if target.shape != params[name].shape:
+                    raise ValueError(f"incompatible shape for {name}")
+                target.copy_(params[name])
+    else:
+        load_params(checkpoint, model, pfc)
     return model, pfc
 
 
@@ -46,26 +62,27 @@ def imitation_loss(model, pfc, examples, cfg):
     raw = pad_sequence([s for s, _ in examples])
     targets = pad_sequence([y for _, y in examples], padding_value=-1)
     ns = model.n_s
-    fields = dict(zip(READOUTS, raw.split([ns, ns, model.cfg.d_r, 1, 1, 2, 2], dim=2), strict=True))
+    widths = [ns, ns, model.cfg.d_r, 1, 1, 2, 2] + ([1] if model.cfg.blank_strict else [])
+    fields = dict(zip(readout_names(model), raw.split(widths, dim=2), strict=True))
     inp = query_input(model, batch)
     st = SimpleNamespace(g=raw[0, :, :0], z=None)
     logits = []
     for t in range(len(raw)):
         for name, sequence in fields.items():
             signal = sequence[t]
-            setattr(st, name, signal[:, 0] if name in ("n", "blank") else signal)
+            setattr(st, name, signal[:, 0] if name in ("n", "blank", "blank_strict") else signal)
         out = pfc(st, inp)
         st.z = out.z
         logits.append((out.cmd_logits, out.w_logits, out.cue_logits, out.y))
     valid = targets[:, :, 0] >= 0
     cmd, gate, cue, y = (torch.stack(part)[valid] for part in zip(*logits))
     c, w, q, answer = targets[valid].unbind(1)
-    halt = answer == model.cfg.n_items + 1
+    halt = answer != model.cfg.n_items + 2
     return (balanced_ce(cmd, c, halt) + cfg["write_loss_weight"] * balanced_ce(gate, w, w.bool())
             + balanced_ce(cue, q, w.bool()) + balanced_ce(y, answer, halt))
 
 
-def train(folder, model, pfc, cfg, resume):
+def train(folder, model, pfc, cfg, resume, examples=None):
     if cfg.get("ignore_exit1"):
         # Preserve all native inputs and outputs; remove only the GRU's dependence on r.
         begin_r = pfc.token_dim + 2 * model.cfg.d_read
@@ -74,7 +91,8 @@ def train(folder, model, pfc, cfg, resume):
         with torch.no_grad():
             pfc.gru.weight_ih.mul_(mask)
         pfc.gru.weight_ih.register_hook(lambda grad: grad * mask)
-    examples = teacher_examples(model, cfg)
+    if examples is None:
+        examples = teacher_examples(model, cfg)
     rng = np.random.default_rng(cfg["train_seed"])
     torch.manual_seed(cfg["train_seed"])
     opt = torch.optim.Adam(pfc.parameters(), lr=cfg["lr"])
@@ -155,6 +173,7 @@ def main():
     parser.add_argument("--config", type=Path, default=Path("configs/v35/counter.json"))
     parser.add_argument("--run", type=Path, help="Resume an existing run using its recorded config")
     parser.add_argument("--detach", action="store_true")
+    parser.add_argument("--train-seed", type=int, help="Override the optimizer minibatch and GRU noise seed")
     args = parser.parse_args()
     torch.set_num_threads(1)
     source = args.checkpoint.resolve()
@@ -162,6 +181,8 @@ def main():
         fingerprint = hashlib.file_digest(handle, "sha256").hexdigest()
     if args.run is None:
         cfg = json.loads(args.config.read_text())
+        if args.train_seed is not None:
+            cfg["train_seed"] = args.train_seed
         folder = new_run_dir(f"v35_counter_{args.mode}")
         write_run_meta(folder, cfg, cfg["model_seed"], extra=dict(mode=args.mode, checkpoint=str(source),
                        checkpoint_sha256=fingerprint, torch_version=torch.__version__))
