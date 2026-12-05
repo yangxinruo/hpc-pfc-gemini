@@ -1,0 +1,16 @@
+{
+  "variant": "pfc_selected_node_edge",
+  "n_symbols": 16, "edge_types": 2, "n_contexts": 32,
+  "arena_side": 12, "hidden": 128, "hpc_seed": 0,
+  "train_copies": 8, "copies": [4, 8, 16, 32],
+  "train_loads": [6, 8, 12], "test_loads": [8, 16, 24, 32],
+  "train_hops": [1, 2, 3, 4], "test_hops": [1, 2, 4, 6, 8, 10],
+  "primary_load": 24, "primary_hops": 4,
+  "train_sites": [[5,5],[5,7],[7,5],[7,7]],
+  "test_sites": [[4,6],[6,6],[8,6],[6,8]],
+  "train_seed": 147830, "test_seed": 582739, "seeds": [107, 217, 307],
+  "graphs_per_train_load": 1024, "test_graphs": 128, "chunk": 32,
+  "batch": 48, "updates": 3600, "save_every": 300,
+  "lr": 0.002, "grad_clip": 1.0,
+  "train_sigma": 0.05, "test_sigma": 0.05, "extra_ticks": 2
+}
