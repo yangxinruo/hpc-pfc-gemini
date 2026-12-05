@@ -30,16 +30,22 @@
 
 首轮模型在 6、8、10 跳的所有测试条件下整题成绩均为零。在 24 条边、6 跳、R=32 时，三个种子各自的 128 题均提前停机，通常只走 3 跳。第一跳正确的题数分别为 88、108、63。与此同时，同样的图与指令，脚本在 R=32 可以走对 127/128 条完整的 6 跳路径。单纯扩充 CA1 足以改善图负载泛化，首轮 PFC 保持长指令和控制停机的能力仍有限。
 
-看到首轮结果后做了等预算续训。两组由同一 seed 107 的 3,600 步检查点及优化器状态出发，维持 R=8 和原训练图分布，再训练 6,000 次。唯一设定差异是抽取的训练查询为 1–4 跳或 1–8 跳。两组评估使用另一批逐数组匹配的新图、起点和边指令。表中每格为 24 条边、128 张图的整题正确数。
+看到首轮结果后先做了 seed 107 的等预算续训，再将原设置用于预先指定的另两个训练种子 217、307。每个种子的短、长课程均由该种子同一份 3,600 步检查点出发，恢复优化器和随机数状态，维持 R=8 和原训练图分布，各续训 6,000 次。唯一设定差异是训练时抽取的查询长度为 1–4 跳或 1–8 跳。保留 seed 107 原有运行。三个种子共享同一批留出图及查询，HPC 初始化也相同。测试逐数组核对了题单和位置，逐文件核对了首轮和冻结检查点的指纹。6 跳和 8 跳是本次复核前指定的两个比较。
 
-| 测试跳数 | 续训仅见 1–4 跳，R=32 | 续训见 1–8 跳，R=8 | 同一长课程权重，R=32 | 长课程纯 GRU |
-|---:|---:|---:|---:|---:|
-| 4 | 126 | 65 | 124 | 0 |
-| 6 | 0 | 47 | 125 | 0 |
-| 8 | 0 | 35 | 81 | 0 |
-| 10 | 0 | 0 | 0 | 0 |
+下表是每组在 **24 条边、128 张图、σ=0.05** 时的整题正确数。两个容量使用同一份课程结束时的 PFC 权重和逐题配对的噪声。
 
-长课程 R=32 时，8 跳有 127/128 题按时停止，只有 81/128 题整条路径全对；10 跳则全部提前停止。此项只有一个训练种子。它表明在该种子上延长查询训练能改善多跳执行，也标出了当前长度泛化的边界。[短课程核分](/Users/yangxinruo/Dev/runs/hpc_pfc/lab/20261204-163857_v35_internal_traversal_report/scores.json) · [长课程核分](/Users/yangxinruo/Dev/runs/hpc_pfc/lab/20261204-163912_v35_internal_traversal_report/scores.json)
+| 跳数 | PFC 种子 | 短课程 R=8 → R=32 | 长课程 R=8 → R=32 | 长课程扩容后新增正确 | 长课程扩容后由对变错 |
+|---:|---:|---|---|---:|---:|
+| 6 | 107 | 0 → 0 | 47 → 125 | 78 | 0 |
+| 6 | 217 | 0 → 0 | 47 → 121 | 74 | 0 |
+| 6 | 307 | 0 → 0 | 47 → 124 | 77 | 0 |
+| 8 | 107 | 0 → 0 | 35 → 81 | 46 | 0 |
+| 8 | 217 | 0 → 0 | 37 → 99 | 62 | 0 |
+| 8 | 307 | 0 → 0 | 37 → 104 | 67 | 0 |
+
+长课程下，6 跳平均从 **36.7% 升至 96.4%**，配对增益 **+59.6 个百分点**（95% 区间 +51.3 至 +67.7）。8 跳从 **28.4% 升至 74.0%**，配对增益 **+45.6 个百分点**（+39.1 至 +52.3）。区间用 10,000 次按留出位置分层的图级 bootstrap 估计，每次抽样保留同一张图的两档容量和三个种子，只反映试题抽样误差。8 跳扩容后的正确数跨种子为 81–104，离散程度大于 6 跳的 121–125。纯 GRU 和关闭海马读回的 PFC 在表中两种课程及两种路径长度均为 0/128。[三种子全条件原始预测核分、各控制组及配对区间](/Users/yangxinruo/Dev/runs/hpc_pfc/lab/20261204-181713_v35_internal_curriculum_report/scores.json)
+
+短课程 R=32 的 6 跳和 8 跳题，在每个种子上都全部提前停止。长课程 R=32 的 6 跳题三个种子都 128/128 按时停机，8 跳题分别有 127、123、128 题按时停机，仍有若干题输出路径错误。长课程训练范围外的 10 跳，在 R=32 分别做对 0、8、0 题。本次复核支持学过路径深度下的图负载泛化，跨种子没有观察到可靠的 10 跳执行。[运行配置、六组运行目录及冻结检查点指纹](/Users/yangxinruo/Dev/runs/hpc_pfc/lab/20261204-181713_v35_internal_curriculum_report/run_meta.json)
 
 ## 在回答前改写一条海马绑定
 
@@ -54,7 +60,7 @@
 
 ## 复核入口
 
-在本 worktree 的 `agent-lab/` 下，从 ceiling 打印的输出目录设置 `RUN`。以下命令顺序覆盖无训练校验、三种子训练、冻结评估和审计。两次 extension 会分别打印自己的运行目录，可对各目录再运行 report。
+在本 worktree 的 `agent-lab/` 下，将 `RUN` 设为 ceiling 打印的输出目录。以下命令覆盖无训练校验、三种子训练、冻结评估和审计。extension 的每次运行都会打印一个独立目录。
 
 ```bash
 .venv/bin/python -m scripts.v35_internal_traversal ceiling
@@ -63,10 +69,26 @@ for seed in 107 217 307; do
 done
 .venv/bin/python -m scripts.v35_internal_traversal evaluate --run "$RUN"
 .venv/bin/python -m scripts.v35_internal_report --run "$RUN"
-.venv/bin/python -m scripts.v35_internal_extension short --source "$RUN"
-.venv/bin/python -m scripts.v35_internal_extension long --source "$RUN"
+for seed in 107 217 307; do
+    for course in short long; do
+        .venv/bin/python -m scripts.v35_internal_extension "$course" --source "$RUN" --seed "$seed"
+    done
+done
 .venv/bin/python -m scripts.v35_internal_edit --run "$RUN"
 .venv/bin/python -m pytest
 ```
 
 默认测试 1,166 项通过，17 项慢测按仓库默认设置排除。已核对由本 worktree 的 `agent-lab/.venv/bin/python` 启动，`hpcpfc_lab.__file__` 位于本 worktree 的 `agent-lab/hpcpfc_lab/`。随机题单、所有容量的预测、六个首轮检查点、指纹与配置均归档在运行目录。[原始运行目录](/Users/yangxinruo/Dev/runs/hpc_pfc/lab/20261204-163452_v35_internal_traversal) · [实验配置](../configs/v35/internal_traversal.json) · [控制器与记忆接口](../hpcpfc_lab/tasks/v35_internal_traversal.py)
+
+跨种子复核用提交 `e7c52bc` 扩展原入口的种子选项，`54fa8cc` 汇总六组冻结运行。本次重跑了内部遍历和容量的 5 项相关测试，全部通过，并独立从逐时刻输出重建了表中的 12 对容量比较（两种课程 × 三个种子 × 两种跳数）。要从原始归档重算本表和全条件区间，可执行以下命令。
+
+```bash
+runs_root="${HPC_PFC_RUNS:-$HOME/Dev/runs/hpc_pfc}/lab"
+.venv/bin/python -m scripts.v35_internal_curriculum_report \
+    "$runs_root/20261204-163738_v35_internal_short" \
+    "$runs_root/20261204-163741_v35_internal_long" \
+    "$runs_root/20261204-181527_v35_internal_short_s217" \
+    "$runs_root/20261204-181530_v35_internal_long_s217" \
+    "$runs_root/20261204-181533_v35_internal_short_s307" \
+    "$runs_root/20261204-181537_v35_internal_long_s307"
+```
