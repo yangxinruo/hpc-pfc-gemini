@@ -1,0 +1,10 @@
+{
+  "origins": [[1,35],[3,41],[1,49],[3,57]],
+  "bits": [1,2,3,4,5,6],
+  "exhaustive_widths": [1,2,3,4,5,6],
+  "pal_eval_widths": [1,2,3,4,5,6],
+  "model_seed": 0, "gap": 8, "train_sigma": 0.05, "eval_batch": 24,
+  "dual_terminal": true, "gate_conditions": [false],
+  "sigmas": [0,0.05], "trials_per_origin": 1, "eval_seed": 352707,
+  "timeout_slack": 32
+}

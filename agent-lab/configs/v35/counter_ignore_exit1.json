@@ -1,0 +1,23 @@
+{
+  "variant": "counter_ignore_exit1",
+  "bits": 4,
+  "gap": 8,
+  "script_seeds": [0, 1, 2],
+  "model_seed": 0,
+  "train_seed": 35041,
+  "eval_seed": 35042,
+  "starts": [0, 7, 15],
+  "sigmas": [0.0, 0.05],
+  "train_sigma": 0.05,
+  "train_origins": [[2, 2], [10, 2], [2, 10], [10, 10], [2, 18], [10, 18], [2, 26], [10, 26]],
+  "eval_origins": [[2, 34], [10, 34], [2, 42], [10, 42], [2, 50], [10, 50], [2, 58], [10, 58]],
+  "trials_per_origin": 4,
+  "step_budget": 512,
+  "train_steps": 450,
+  "batch": 24,
+  "lr": 0.001,
+  "grad_clip": 1.0,
+  "write_loss_weight": 1.0,
+  "checkpoint_every": 50,
+  "ignore_exit1": true
+}
