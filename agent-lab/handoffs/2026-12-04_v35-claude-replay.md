@@ -115,7 +115,10 @@
 - Hoffman2：两组 04:18 开始，训练 4000 步（3000 + 1000 退火），ctl 9.6 s/步、early 10.4 s/步（early 训练 40046 s）。
   两组 step 0 的周期评估逐位相同（同一起点、同一 batch）。权重取回本机
   `~/ClusterResults/hpc-pfc/20261204-041723_v35-replay-cont/outputs/lab/20261204-04182{2,3}_claude_replay_cont_{ctl,early}_s0/`
-  （promote 和完整取回见本节末）。
+  （全部 promote 到 `results/hpc-pfc/20261204-041723_v35-replay-cont`，50 MB，已取回同名本机目录，附 `SUMMARY.md`；
+  scratch 上的 run 目录没删）。实际用量：ctl 10:38 h、8.74 GB；early 11:28 h、8.60 GB。
+  Hoffman2 里自带的最终评估（每格 48 题，五个切分）方向相同，例如 test_env A1 L8 / L12：0.847 / 0.674 → 0.882 / 0.806，
+  A5：0.757 / 0.674 → 0.854 / 0.792。
 - 开发题复评（原封不动的题包，`scripts.v35_common_dev evaluate --kind nine`，每格 24 题）：
   run `~/Dev/runs/hpc_pfc/lab/20261204-152910_v35_replay_cont_{ctl,early}_devnine`；逐题对比 `20261204-153154_v35_replay_compare`
   （compare.json 里有每格的新增答对 / 新增答错题号）；图 `20261204-153156_v35_replay_cont_figs/cont.png`。
