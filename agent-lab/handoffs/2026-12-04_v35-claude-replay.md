@@ -197,6 +197,20 @@ ref=$HOME/Dev/projects/hpc_pfc_gemini/scratch/hoffman2_staging/20261202-132206_v
 .venv/bin/python -m scripts.v35_relabel_early_check
 ```
 
+## seed 1、2（2026-12-06 提交，进行中）
+
+- 用户 12-06 选了"先训起点"，放在 Hoffman2 上。commit 3c956d2（`scripts/hoffman2/replay_chain_job.sh`：dual_job.sh 加上
+  sweep 文件名和 `run:<TAG>` 起点；本机用极小步数试过：起点没训完时第二段直接报错退出，训完后第二段能读到起点的 final.pt）。
+- Hoffman2 run `runs/hpc-pfc/20261206-043449_v35-replay-seeds`（env 8e7a8f52281e）：
+  - 第一段 `job_base.sh`：P2 的 config 原样（`dual_9task_m4_probe_p2_wgt_pend.json`），seed 1、2，从
+    `data/hpc-pfc/v3-m4-x32-all` 的 v3-M4 加宽起点训，tag `claude_p2_base`；2 核、13G、24 h，`--chain 2`，jobs 4313347 / 4313348。
+  - 第二段 `job_cont.sh`：每个种子两组（ctl / early，和 seed 0 同样的 config），起点是本 run 里同种子的 `claude_p2_base`；
+    14 h，`--chain 2`，`--after afterok:4313348`，jobs 4313375 / 4313376。
+  - 预计：起点约 28 h（9500 步 × 约 10 s，加评估，分两段），续训约 11–12 h，合计约 40 h（不算排队）。
+- P2 的停止规则（0.93 × 3 + 500）照旧，所以起点的步数可能因种子不同（seed 0 跑满了 8000 + 1500）。
+- 跨种子时开发题的 BEGIN/END/FLOOR 来自 seed 0 的出题（题包原样）。结果出来后先看首尾错误有没有明显增加，
+  再按任务书决定要不要做"只换回该种子三个标记向量"的对照。
+
 ## 建议的下一步
 
 - 按任务书扩到三个训练种子。注意：seed 1、2 没有双环境 P2 的权重（Gemini 的三组都是 seed 0），而种子同时决定 HPC 的
