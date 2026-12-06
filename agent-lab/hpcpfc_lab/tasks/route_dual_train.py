@@ -86,6 +86,11 @@ ALL_DUAL_RULES = ALL_CONTEXT_RULES + SPACE_RULES
 
 # ---- configuration --------------------------------------------------------------------------------------------------
 
+# How draw_batch picks (L, k) for an A3 training episode:
+#   per_L    L uniform over the training lengths, then k ~ U(1, L) (the original rule; k = 7, 8 are rare)
+#   k_first  k ~ U(1, max training length), then L uniform over the training lengths >= k (A3 diagnosis 2026-12-06)
+A3_K_SAMPLINGS = ("per_L", "k_first")
+
 @dataclass(frozen=True)
 class DualTrainParams(RouteTrainParams):
     """RouteTrainParams extended for all 9 dual-env Stage A + Stage B tasks."""
@@ -100,9 +105,12 @@ class DualTrainParams(RouteTrainParams):
     min_jump_blank: float | None = None
     min_jump_blank_pending_only: bool = True
     relabel_early_jump: bool = False
+    a3_k_sampling: str = "per_L"
 
     def __post_init__(self):
         super().__post_init__()
+        if self.a3_k_sampling not in A3_K_SAMPLINGS:
+            raise ValueError(f"unknown a3_k_sampling {self.a3_k_sampling!r}; expected one of {A3_K_SAMPLINGS}")
         if self.relabel_early_jump and self.mask_early_jump:
             raise ValueError("relabel_early_jump and mask_early_jump are exclusive (the early step is either "
                              "labelled with the executed jump or left out of the loss)")
@@ -258,7 +266,8 @@ def dual_rule_slots(rules: tuple, scopes: tuple) -> list[tuple[str, str]]:
 def draw_batch(model, c: DualTrainConfig, rng: np.random.Generator,
                lengths: tuple | None = None) -> RouteMixedBatch:
     """Sample a mixed batch of size train.batch across (rule, scope) slots (uniform or weighted by rule_weights),
-    with uniform L and delay."""
+    with uniform L and delay. A3 episodes draw (L, k) per train.a3_k_sampling (A3_K_SAMPLINGS); with the default
+    'per_L' the random stream is the same as before the option existed."""
     tp, rp, sp, cp = c.train, c.route, c.space, c.context
     slots = dual_rule_slots(tp.rules, tp.scopes)
     use_L = tp.lengths if lengths is None else lengths
@@ -269,18 +278,24 @@ def draw_batch(model, c: DualTrainConfig, rng: np.random.Generator,
         weights = np.array([float(tp.rule_weights.get(r, 1.0)) for r, _ in slots], dtype=np.float64)
         probs = weights / weights.sum()
         slot_indices = [int(idx) for idx in rng.choice(len(slots), size=int(tp.batch), p=probs)]
-    draws: dict[tuple[str, str, int, int], int] = {}
+    draws: dict[tuple[str, str, int, int, int | None], int] = {}
     for s_idx in slot_indices:
         rule, sc = slots[s_idx]
-        L = int(use_L[int(rng.integers(len(use_L)))])
+        if rule == "A3" and tp.a3_k_sampling == "k_first":
+            k = int(rng.integers(1, max(use_L) + 1))
+            ok = [L for L in use_L if L >= k]
+            L = int(ok[int(rng.integers(len(ok)))])
+        else:
+            k = None                                   # per_L: make_context_batch draws k ~ U(1, L)
+            L = int(use_L[int(rng.integers(len(use_L)))])
         d_list = dual_rule_delays(rp, sp, rule)
         delay = int(d_list[int(rng.integers(len(d_list)))])
-        key = (rule, sc, L, delay)
+        key = (rule, sc, L, delay, k)
         draws[key] = draws.get(key, 0) + 1
 
     E_np = model.cortex.E.detach().cpu().numpy()
     groups = []
-    for (rule, sc, L, delay), n in draws.items():
+    for (rule, sc, L, delay, k), n in draws.items():
         if rule in SPACE_RULES:
             b = make_context_space_batch(
                 rule, L, delay, int(n), rng, model.cfg.n_items, rp, sp, cp,
@@ -294,6 +309,7 @@ def draw_batch(model, c: DualTrainConfig, rng: np.random.Generator,
             b = make_context_batch(
                 rule, L, delay, int(n), rng, model.cfg.n_items, rp, cp,
                 region=tp.region, items=tp.items, env_set=tp.env_set, scope=sc, E=E_np, n_diff=n_diff,
+                k_range=None if k is None else (k, k),
             )
             b.token = to_dual_token(b.token)
         assert b.token.shape[-1] == TOKEN_DIM_DUAL
@@ -799,6 +815,7 @@ def config_summary(c: DualTrainConfig) -> str:
             f"m_e {c.model.context_gain_sd}, tau_nu {c.model.rls_novelty_tau}, cqg {c.model.content_query_gain}, "
             f"batch {tp.batch}, lr {tp.lr} (warmup {tp.lr_warmup}), force {tp.force_start}->{tp.force_steps}, "
             f"walk_thr {c.controller.walk_blank_threshold}, off_cap {tp.max_off_jump_run}, "
-            f"mask_early {tp.mask_early_jump}, relabel_early {tp.relabel_early_jump}, min_j_blk {mjb}; "
+            f"mask_early {tp.mask_early_jump}, relabel_early {tp.relabel_early_jump}, min_j_blk {mjb}, "
+            f"a3_k {tp.a3_k_sampling}; "
             f"stop {cp.criterion} x {cp.patience} + {cp.consolidate_steps}, max {cp.max_steps}, "
             f"anneal {ap.steps} x {ap.lr_scale}; eval every {ep.every}, n {ep.n}, final_n {ep.final_n}")
