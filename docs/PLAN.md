@@ -34,6 +34,8 @@
 
 ## 当前阶段
 
+- **2026-12-06 · V3.5 双环境长程回放（Claude，第一轮，branch `claude/v35-claude-replay-cdf155`）。** 在 Gemini 的双环境九任务模型（P2 seed 0）上，A1/A5 失分主要来自"重复跳"：PFC 提前一步跳到下一个 landmark，训练里这一步的标签被遮掉，之后它常在下一步再跳一次同一个 landmark，回放多出一项。只把这一步标成执行的那一跳（`relabel_early_jump`），从同一起点同预算续训：开发题双环境 A1+A5（L4–12）从 113/144 到 130/144（同题配对 +25/−8，p 0.005），B0–B4 不变。Hoffman2 自带评估里 L8 的 A1/A5 约 0.85–0.88、A3 约 0.78，仍低于 0.9；A3 的错是计数/停止，不是这条机制。seed 1、2 在 Hoffman2 上复现中。下一步（用户 12-06 同意）：A3 诊断 → 晚跳标签对照 → `cmd_{t-1}` → L16/L24 长程测试。[handoff](../agent-lab/handoffs/2026-12-04_v35-claude-replay.md)
+
 - **v4.0 框架下已完成**（2026-10-02 至 10-06，见附录和 `agent-lab/handoffs/`）：numpy 重写的 Vector-HaSH（1D、2D）、CA1 比较层、T0 的不训练检查、T1 的手工 ceiling、
   训练的 PFC（GRU）在 T1 各形式上到 ceiling、I-command 与 I-query 的比较（多房间训练后 I-query 也能迁移，I-command 的优势是效率）。T2a 没有开始。
 - **2026-11-01 改定框架**：审核模型规格 v1.0 后定为 v1.1（见下面"方向"和 `decisions.md` 2026-11-01）。T2a 不再做（需要 context，推后到做 b1 时）。
