@@ -14,7 +14,7 @@ Prints and writes (new run directory, summary.json + decisions.json):
              of stopped and not-stopped episodes, and on steps where landmarks and jumps disagree.
   labels     (dual episodes of --natural) the controller's labels on the steps around its stop, used or masked under
              the run's training masks, and the labels after PFC walks past the k-th landmark.
-  k_train    the training distribution of k (config lengths, k ~ U(1, L)) and the --natural draw.
+  k_train    the training distribution of k (config lengths and train.a3_k_sampling) and the --natural draw.
 """
 from __future__ import annotations
 
@@ -406,15 +406,29 @@ def labels_around_stop(eps: list[dict], relabel_early: bool) -> dict:
 
 # ---- k distribution -------------------------------------------------------------------------------------------------
 
-def k_train(eps: list[dict], lengths) -> dict:
+def k_train(eps: list[dict], lengths, sampling: str = "per_L", natural_sampling: str = "per_L") -> dict:
+    """Analytic share of k (and of k = L) among A3 training episodes under the checkpoint's train.a3_k_sampling, and
+    the k actually drawn in the --natural trace (drawn with natural_sampling)."""
     p = defaultdict(float)
-    for L in lengths:
-        for k in range(1, L + 1):
-            p[k] += 1.0 / len(lengths) / L
+    p_eq = {}
+    if sampling == "per_L":                        # L uniform, then k ~ U(1, L)
+        for L in lengths:
+            for k in range(1, L + 1):
+                p[k] += 1.0 / len(lengths) / L
+            p_eq[L] = 1.0 / len(lengths) / L
+    elif sampling == "k_first":                    # k ~ U(1, max L), then L uniform over lengths >= k
+        k_max = max(lengths)
+        for k in range(1, k_max + 1):
+            p[k] = 1.0 / k_max
+        for L in lengths:
+            p_eq[L] = 1.0 / k_max / sum(1 for x in lengths if x >= L)
+    else:
+        raise ValueError(f"unknown a3_k_sampling {sampling!r}")
     emp = Counter(ep["k"] for ep in eps)
     kl = Counter((ep["k"], ep["L"]) for ep in eps if ep["k"] == ep["L"])
-    return dict(analytic={str(k): round(v, 4) for k, v in sorted(p.items())},
-                analytic_k_eq_L={str(L): round(1.0 / len(lengths) / L, 4) for L in lengths},
+    return dict(sampling=sampling, natural_sampling=natural_sampling,
+                analytic={str(k): round(v, 4) for k, v in sorted(p.items())},
+                analytic_k_eq_L={str(L): round(v, 4) for L, v in p_eq.items()},
                 drawn={str(k): v for k, v in sorted(emp.items())}, drawn_n=len(eps),
                 drawn_k_eq_L={f"{k}": v for (k, _), v in sorted(kl.items())})
 
@@ -472,7 +486,9 @@ def main():
         meta = json.loads((args.natural / "run_meta.json").read_text())
         ck_meta = json.loads((Path(meta["config"]["run"]) / "run_meta.json").read_text())
         lengths = ck_meta["config"]["train"]["lengths"]
-        summary["k_train"] = k_train(src["natural"], lengths)
+        sampling = ck_meta["config"]["train"].get("a3_k_sampling", "per_L")
+        summary["k_train"] = k_train(src["natural"], lengths, sampling,
+                                     meta["config"].get("a3_k_sampling") or sampling)
         print_block("training distribution of k", summary["k_train"])
         relabel = bool(meta.get("train_masks", {}).get("relabel_early_jump", False))
         summary["labels"] = labels_around_stop(src["natural"], relabel)

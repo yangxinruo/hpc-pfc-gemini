@@ -19,6 +19,7 @@ from hpcpfc_lab.analysis.plotstyle import GRID, INK, INK2, SERIES, setup
 from hpcpfc_lab.paths import new_run_dir, write_run_meta
 
 MARKERS = ("o", "s", "^", "D")
+SAMPLING_NAME = {"per_L": "L uniform, k ~ U(1, L)", "k_first": "k ~ U(1, 8), L ≥ k"}
 
 
 def load(path: Path):
@@ -55,21 +56,34 @@ def fig_errors(plt, runs, out):
         ax.plot(k, p, marker=MARKERS[i], color=SERIES[i], label=lab, lw=1.6 if i == 0 else 1.2,
                 alpha=1.0 if i == 0 else 0.8)
     k, p, _ = acc_by_k(main_s, "natural")
-    ax.plot(k, p, ls=":", color=SERIES[0], marker="o", mfc="none", label=f"{labels[0]}, training distribution")
+    kt0 = main_s["k_train"]
+    own = kt0.get("natural_sampling", "per_L") == kt0.get("sampling", "per_L")
+    ax.plot(k, p, ls=":", color=SERIES[0], marker="o", mfc="none",
+            label=f"{labels[0]}, {'own training draws' if own else SAMPLING_NAME[kt0['natural_sampling']] + ' draws'}")
     shade_untrained(ax)
     ax.set(xlabel="k", ylabel="A3 correct", ylim=(-0.03, 1.03), xticks=range(1, 13),
            title="A. A3 correct by k (dual, fresh draws)")
     ax.legend(loc="lower left")
 
-    # B: training frequency of k
+    # B: training frequency of k, one bar series per distinct A3 sampling among the runs
     ax = axs[1]
-    kt = main_s["k_train"]["analytic"]
-    kk = np.array([int(x) for x in kt])
-    ax.bar(kk, [kt[str(x)] for x in kk], color=SERIES[0], width=0.7)
-    for x in kk:
-        ax.text(x, kt[str(x)] + 0.005, f"{100 * kt[str(x)]:.1f}", ha="center", fontsize=7, color=INK2)
-    ax.set(xlabel="k", ylabel="share of A3 training episodes", xticks=range(1, 9),
-           title="B. k in training (L ∈ {2,3,4,6,8}, k ~ U(1, L))")
+    by_s = {}
+    for lab in labels:
+        kt = runs[lab][0]["k_train"]
+        by_s.setdefault(kt.get("sampling", "per_L"), ([], kt["analytic"]))[0].append(lab)
+    w = 0.8 / len(by_s)
+    for j, (smp, (labs, kt)) in enumerate(by_s.items()):
+        kk = np.array([int(x) for x in kt])
+        col = SERIES[labels.index(labs[0])]
+        ax.bar(kk + (j - (len(by_s) - 1) / 2) * w, [kt[str(x)] for x in kk], color=col, width=w,
+               label=f"{', '.join(labs)}: {SAMPLING_NAME[smp]}")
+        for x in kk:
+            if x >= 7:
+                ax.text(x + (j - (len(by_s) - 1) / 2) * w, kt[str(x)] + 0.005, f"{100 * kt[str(x)]:.1f}",
+                        ha="center", fontsize=7, color=INK2)
+    ax.set(xlabel="k", ylabel="share of A3 training episodes", xticks=range(1, 9), ylim=(0, 0.37),
+           title="B. k in A3 training (L ∈ {2,3,4,6,8})")
+    ax.legend(loc="upper right", fontsize=7)
 
     # C: P(stay) at the k-th landmark (d = 0) and at the one before (d = -1), k < L vs k = L, pooled fresh draws
     ax = axs[2]
