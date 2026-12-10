@@ -1,0 +1,259 @@
+{
+  "_doc": "Claude dual-env replay, A3 (L, k) sampling control, round 3 (user's choice 2026-12-10, after round 2 landed between the pre-registered thresholds): continue each round-2 arm from its own final.pt (20261206-152548_claude_a3k_kuni_s0) for the same budget again with a fresh Adam: 3000 steps at lr 5e-4 (warmup 300), then 1000 annealed steps at lr x 0.1, stop rule off. Config as round 2 (kuni: a3_k_sampling k_first) plus train.batch_stream 1: a training batch stream not used before (round 2's ctl2 replayed the early arm's seed-0 batches exactly; stream 1 gives both arms fresh questions). Both arms share stream 1, so their batches agree until the first A3 episode. This file: kuni.",
+  "preset": "v3.5",
+  "model": {
+    "blank_strict": false
+  },
+  "route": {
+    "site_gap": 8,
+    "site_origin": 2,
+    "n_sites": 8,
+    "regions": {
+      "train": [
+        0,
+        4
+      ],
+      "test": [
+        4,
+        8
+      ]
+    },
+    "lengths": [
+      2,
+      3,
+      4,
+      6,
+      8,
+      12
+    ],
+    "delays": [
+      0,
+      5,
+      20
+    ],
+    "b0_segments": [
+      1,
+      2,
+      3
+    ],
+    "item_sets": {
+      "train": [
+        0,
+        100
+      ],
+      "test": [
+        80,
+        100
+      ]
+    },
+    "resample_sets": [
+      "train"
+    ],
+    "query_slack": 8,
+    "k_scale": 12,
+    "b2_far_frac": 0.5,
+    "read_radius": 2,
+    "max_redraw": 1000
+  },
+  "space": {
+    "me_segments": [
+      0,
+      1,
+      2,
+      3
+    ],
+    "max_redraw": 1000
+  },
+  "context": {
+    "env_sets": {
+      "train": [
+        0,
+        16
+      ],
+      "test": [
+        16,
+        32
+      ]
+    },
+    "overlap": "random",
+    "b2_diff_scope_frac": 0.5,
+    "shared_items": 0,
+    "max_redraw": 100
+  },
+  "controller": {
+    "blank_threshold": 0.5,
+    "walk_blank_threshold": null,
+    "heading_min": 0.5,
+    "lost_after": 6,
+    "rejoin": "direct"
+  },
+  "init": {
+    "_doc": "the job passes --init-run (INIT_REL) to the uploaded round-2 run; this entry is the local fallback",
+    "runs": {
+      "0": "20261206-152548_claude_a3k_kuni_s0"
+    },
+    "checkpoint": "final.pt"
+  },
+  "exit1": {
+    "pretrained": "lab/20261115-214705_v3_m4_exit1/exit1_x32.pt",
+    "rms": 1.0,
+    "freeze": true
+  },
+  "train": {
+    "rules": [
+      "A1",
+      "A2",
+      "A3",
+      "A5",
+      "B0",
+      "B2",
+      "B1",
+      "B3",
+      "B4"
+    ],
+    "rule_weights": {
+      "A1": 2.0,
+      "A5": 2.0,
+      "A3": 2.0,
+      "B2": 1.5,
+      "B3": 1.2,
+      "B4": 1.2,
+      "A2": 0.5,
+      "B0": 0.5,
+      "B1": 0.5
+    },
+    "scopes": [
+      "any"
+    ],
+    "space_pairing": "mixed",
+    "lengths": [
+      2,
+      3,
+      4,
+      6,
+      8
+    ],
+    "region": "train",
+    "items": "train",
+    "env_set": "train",
+    "batch": 48,
+    "lr": 0.0005,
+    "grad_clip": 1.0,
+    "lambda_aux": 1.0,
+    "lr_warmup": 300,
+    "hpc_grad": "answer_open",
+    "force_start": 0.0,
+    "force_steps": 0,
+    "max_off_jump_run": 0,
+    "mask_early_jump": false,
+    "min_jump_blank": 0.05,
+    "min_jump_blank_pending_only": true,
+    "relabel_early_jump": true,
+    "a3_k_sampling": "k_first",
+    "batch_stream": 1
+  },
+  "curriculum": {
+    "levels": [
+      [
+        2,
+        3,
+        4,
+        6,
+        8
+      ]
+    ],
+    "criterion": 1.01,
+    "patience": 3,
+    "consolidate_steps": 500,
+    "max_steps": 3000,
+    "require_pass_at_stop": true,
+    "_doc": "criterion above 1 so the stop rule never passes: both arms run the same fixed budget"
+  },
+  "anneal": {
+    "steps": 1000,
+    "lr_scale": 0.1
+  },
+  "eval": {
+    "lengths": [
+      2,
+      4,
+      8,
+      12
+    ],
+    "periodic_lengths": [
+      2,
+      4,
+      8
+    ],
+    "splits": {
+      "train": {
+        "region": "train",
+        "items": "train",
+        "env_set": "train"
+      },
+      "test_env": {
+        "region": "train",
+        "items": "train",
+        "env_set": "test"
+      },
+      "test_region": {
+        "region": "test",
+        "items": "train",
+        "env_set": "train"
+      },
+      "test_items": {
+        "region": "train",
+        "items": "test",
+        "env_set": "train"
+      },
+      "test_env_region": {
+        "region": "test",
+        "items": "train",
+        "env_set": "test"
+      }
+    },
+    "periodic_splits": [
+      "train",
+      "test_env"
+    ],
+    "curriculum_split": "train",
+    "space_pairings": [
+      "same_env",
+      "cross_env"
+    ],
+    "probe_shared_items": 2,
+    "probe_splits": [
+      "train",
+      "test_env"
+    ],
+    "probe_lengths": [
+      2,
+      4,
+      8
+    ],
+    "every": 250,
+    "n": 32,
+    "final_n": 48,
+    "batch_max": 48
+  },
+  "run": {
+    "checkpoint_every": 250,
+    "log_every": 50,
+    "keep_every": 1000
+  },
+  "learned": {
+    "criterion": 0.9,
+    "lengths": [
+      2,
+      4,
+      8
+    ],
+    "splits": [
+      "train",
+      "test_env"
+    ]
+  },
+  "seeds": [
+    0
+  ]
+}

@@ -106,9 +106,12 @@ class DualTrainParams(RouteTrainParams):
     min_jump_blank_pending_only: bool = True
     relabel_early_jump: bool = False
     a3_k_sampling: str = "per_L"
+    batch_stream: int = 0
 
     def __post_init__(self):
         super().__post_init__()
+        if int(self.batch_stream) < 0:
+            raise ValueError(f"batch_stream must be >= 0, got {self.batch_stream}")
         if self.a3_k_sampling not in A3_K_SAMPLINGS:
             raise ValueError(f"unknown a3_k_sampling {self.a3_k_sampling!r}; expected one of {A3_K_SAMPLINGS}")
         if self.relabel_early_jump and self.mask_early_jump:
@@ -681,6 +684,14 @@ def dual_train_step(model, pfc, opt: torch.optim.Optimizer, mb: RouteMixedBatch,
             "own_episode_acc": sc.get("own_episode_acc", sc["episode_acc"])}
 
 
+def train_rng(seed: int, tp: DualTrainParams) -> np.random.Generator:
+    """Random stream of the training batches. batch_stream 0 is the original stream of this seed; another value gives
+    a disjoint stream, e.g. so that a continuation from a checkpoint does not replay the batches it was trained on."""
+    if int(tp.batch_stream) == 0:
+        return make_rng(seed, TRAIN_KEY, STREAM)
+    return make_rng(seed, TRAIN_KEY, STREAM, int(tp.batch_stream))
+
+
 def train(model, pfc, c: DualTrainConfig, seed: int, run_dir: Path, resume: bool = False, log=print,
           hours: float | None = None) -> dict:
     tp, cp, ap, ep, rp = c.train, c.curriculum, c.anneal, c.eval, c.run
@@ -699,7 +710,7 @@ def train(model, pfc, c: DualTrainConfig, seed: int, run_dir: Path, resume: bool
     run_dir = Path(run_dir)
     ck_dir = run_dir / "checkpoints"
     opt = make_optimizer(model, pfc, tp)
-    rng = make_rng(seed, TRAIN_KEY, STREAM)
+    rng = train_rng(seed, tp)
     cstate, history, evals, step = CurriculumState(), new_history(), [], 0
     stop_rule, anneal_from = None, None
     if resume:
@@ -816,6 +827,6 @@ def config_summary(c: DualTrainConfig) -> str:
             f"batch {tp.batch}, lr {tp.lr} (warmup {tp.lr_warmup}), force {tp.force_start}->{tp.force_steps}, "
             f"walk_thr {c.controller.walk_blank_threshold}, off_cap {tp.max_off_jump_run}, "
             f"mask_early {tp.mask_early_jump}, relabel_early {tp.relabel_early_jump}, min_j_blk {mjb}, "
-            f"a3_k {tp.a3_k_sampling}; "
+            f"a3_k {tp.a3_k_sampling}, batch_stream {tp.batch_stream}; "
             f"stop {cp.criterion} x {cp.patience} + {cp.consolidate_steps}, max {cp.max_steps}, "
             f"anneal {ap.steps} x {ap.lr_scale}; eval every {ep.every}, n {ep.n}, final_n {ep.final_n}")

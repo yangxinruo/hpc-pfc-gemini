@@ -1,5 +1,6 @@
 """DualTrainParams.a3_k_sampling: the default keeps draw_batch's random stream; 'k_first' draws k ~ U(1, max L) first,
-then L among the training lengths >= k (A3 diagnosis, 2026-12-06)."""
+then L among the training lengths >= k (A3 diagnosis, 2026-12-06). DualTrainParams.batch_stream: 0 keeps the
+training stream of the seed, another value gives a disjoint one (2026-12-10)."""
 from __future__ import annotations
 
 from collections import Counter
@@ -9,7 +10,8 @@ import pytest
 
 from hpcpfc_lab.model.build import build_model
 from hpcpfc_lab.model.config import preset_config
-from hpcpfc_lab.tasks.route_dual_train import DualTrainParams, draw_batch, load_dual_train_config
+from hpcpfc_lab.tasks.route_dual_train import (STREAM, TRAIN_KEY, DualTrainParams, draw_batch,
+                                               load_dual_train_config, train_rng)
 from hpcpfc_lab.tasks.seq import make_rng
 
 LENGTHS = [2, 3, 4, 6, 8]
@@ -78,3 +80,16 @@ def test_k_first_draws_k_uniform_then_L_at_least_k(model):
     base = draw_batch(model, config(["A3"], 640), make_rng(0, 13))
     k_base = np.concatenate([g.k for g in base.groups])
     assert (k_base >= 7).mean() < 0.1
+
+
+def test_batch_stream():
+    assert DualTrainParams().batch_stream == 0
+    with pytest.raises(ValueError, match="batch_stream"):
+        DualTrainParams(batch_stream=-1)
+    base = make_rng(0, TRAIN_KEY, STREAM).integers(0, 2**62, size=8)
+    assert np.array_equal(train_rng(0, DualTrainParams()).integers(0, 2**62, size=8), base)
+    s1 = train_rng(0, DualTrainParams(batch_stream=1)).integers(0, 2**62, size=8)
+    s2 = train_rng(0, DualTrainParams(batch_stream=2)).integers(0, 2**62, size=8)
+    assert not np.array_equal(s1, base) and not np.array_equal(s1, s2)
+    assert np.array_equal(s1, train_rng(0, DualTrainParams(batch_stream=1)).integers(0, 2**62, size=8))
+    assert config(["A3"], 4, batch_stream=1).train.batch_stream == 1
