@@ -12,9 +12,10 @@ from zipfile import ZipFile
 import numpy as np
 import torch
 
+import hpcpfc_lab
 from hpcpfc_lab.model.build import build_model
 from hpcpfc_lab.model.mec import JUMP, STAY
-from hpcpfc_lab.paths import new_run_dir, write_run_meta
+from hpcpfc_lab.paths import git_state, new_run_dir, write_run_meta
 from hpcpfc_lab.tasks import route_context_train as ct, route_dual_train as dual
 from hpcpfc_lab.tasks import v35_dev_questions as bank
 from hpcpfc_lab.tasks.m2_train import load_params
@@ -49,10 +50,10 @@ def episode_noise(pfc, seeds, steps):
 
 def reference(kind, run):
     meta = json.loads((run / "run_meta.json").read_text())
-    raw, seed = meta["config"], meta["seed"]
+    raw, seed = json.loads(json.dumps(meta["config"])), meta["seed"]
     if kind == "scope":
         # The archived Step 2 run predates the change of preset default to prior.
-        raw["model"].setdefault("content_query_gain", "off")
+        raw.setdefault("model", {}).setdefault("content_query_gain", "off")
         c = ct.load_context_train_config(raw)
         model = build_model(c.model, seed)
         pfc = ct.make_context_pfc(model, seed)
@@ -63,7 +64,9 @@ def reference(kind, run):
     ck = run / "checkpoints/final.pt"
     load_params(ck, model, pfc)
     return model.eval(), pfc.eval(), c, dict(checkpoint=str(ck), sha256=bank.hash_file(ck),
-                                             model_config=asdict(c.model), seed=seed)
+                                             model_config=asdict(c.model), seed=seed,
+                                             hpcpfc_lab_file=hpcpfc_lab.__file__,
+                                             code_commit=git_state()["commit"])
 
 
 def eligible(q, kind):
@@ -83,8 +86,33 @@ def read_prediction(g, tr, row, answer_step):
     return [int(tr.pred[answer_step, row])]
 
 
-def run_pack(z, questions, kind, model, pfc, c, scripted=False, native=False):
+def _bind_model_markers(g, model):
+    """Keep frozen scene object embeddings [:n_items] and bind BEGIN/END/FLOOR markers [n_items:] to model.cortex.E.
+
+    This is a no-op when the checkpoint shares the pack's marker rows (e.g., seed 0), while allowing non-zero seed
+    checkpoints to be evaluated with their own trained BEGIN/END/FLOOR embeddings.
+    """
+    if g.E is None:
+        return g
+    E_new = g.E.copy()
+    n_items = g.n_items
+    markers = model.cortex.E[n_items:].detach().cpu().numpy()
+    if E_new.shape[1] != n_items + markers.shape[0]:
+        raise ValueError(
+            f"Marker count mismatch: scene has {E_new.shape[1] - n_items}, model has {markers.shape[0]}"
+        )
+    E_new[:, n_items:] = markers
+    if hasattr(g, "_E_tensor"):
+        return replace(g, E=E_new, _E_tensor=None)
+    return replace(g, E=E_new)
+
+
+def run_pack(z, questions, kind, model, pfc, c, scripted=False, native=False, marker_source="pack"):
+    if marker_source not in ("pack", "checkpoint"):
+        raise ValueError(f"Unsupported marker_source: {marker_source!r}")
     groups = [bank.load_question(z, q) for q in questions]
+    if marker_source == "checkpoint":
+        groups = [_bind_model_markers(g, model) for g in groups]
     if kind == "nine":
         groups = [replace(g, token=to_dual_token(g.token)) for g in groups]
     mb = merge_routes(groups, token_dim=pfc.token_dim)
@@ -199,9 +227,11 @@ def evaluate(args):
     selected = [q for q in questions if eligible(q, args.kind)]
     if args.scripted:
         selected = [q for q in selected if q["suite"] == "paired"]
+    marker_source = getattr(args, "marker_source", "pack")
     model, pfc, c, ref = reference(args.kind, args.run)
     ref.update(pack_digest=bank.hash_file(path/"manifest.json"), kind=args.kind, scripted=args.scripted,
-               torch=torch.__version__, protocol=manifest["version"], batch_size=args.batch)
+               marker_source=marker_source, torch=torch.__version__, protocol=manifest["version"],
+               batch_size=args.batch)
     if args.output.exists():
         raise FileExistsError(args.output)
     with tempfile.TemporaryDirectory(dir=args.output.parent) as temp, ZipFile(path/"scenes.zip") as z:
@@ -213,11 +243,11 @@ def evaluate(args):
         batches = (block for _, stream in groupby(selected, key=lambda q: (q["suite"], q["rule"], q["L"], q["pairing"]))
                    for block in iter(lambda: list(islice(stream, args.batch)), []))
         for block in batches:
-            got = run_pack(z, block, args.kind, model, pfc, c, args.scripted)
+            got = run_pack(z, block, args.kind, model, pfc, c, args.scripted, marker_source=marker_source)
             for j, q in enumerate(block):
                 check = (q["suite"], q["rule"], q["pairing"], q["scope"])
                 if not args.scripted and check not in calibrated:
-                    alone = run_pack(z, [q], args.kind, model, pfc, c, native=True)[0]
+                    alone = run_pack(z, [q], args.kind, model, pfc, c, native=True, marker_source=marker_source)[0]
                     if got[j] != alone:
                         raise RuntimeError(f"Native single-episode replay differs: {q['id']}")
                     calibrated.add(check)
@@ -242,6 +272,12 @@ def main():
     ev.add_argument("--output", type=Path, required=True, help="New output directory under an existing parent")
     ev.add_argument("--batch", type=int, default=8)
     ev.add_argument("--scripted", action="store_true", help="Calibrate all paired questions with the scope oracle")
+    ev.add_argument(
+        "--marker-source",
+        choices=("pack", "checkpoint"),
+        default="pack",
+        help="Marker embeddings for BEGIN/END/FLOOR: frozen pack rows ('pack', default) or model.cortex.E ('checkpoint')",
+    )
     sc = sub.add_parser("score", help="Score a complete JSONL submission of {id, prediction} rows")
     sc.add_argument("--pack", type=Path, required=True)
     sc.add_argument("--kind", choices=("nine", "scope"), required=True)
