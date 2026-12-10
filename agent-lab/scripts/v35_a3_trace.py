@@ -98,7 +98,8 @@ def from_pack(args, model, pfc, c, check: bool) -> list[dict]:
 
 
 def from_natural(args, model, pfc, c) -> list[dict]:
-    tp = replace(c.train, rules=("A3",), rule_weights=None, batch=args.batch)
+    over = {} if args.a3_k_sampling is None else {"a3_k_sampling": args.a3_k_sampling}
+    tp = replace(c.train, rules=("A3",), rule_weights=None, batch=args.batch, **over)
     ca = replace(c, train=tp)
     rng = make_rng(args.seed, 9, 35, 3)
     torch.manual_seed(args.seed)
@@ -177,6 +178,9 @@ def main():
     ap.add_argument("--split", choices=("train", "test"), default="test", help="balanced only")
     ap.add_argument("--n-per-cell", type=int, default=24, help="balanced: episodes per (L, k)")
     ap.add_argument("--batches", type=int, default=10, help="natural: number of batches")
+    ap.add_argument("--a3-k-sampling", default=None, choices=dual.A3_K_SAMPLINGS,
+                    help="natural: override train.a3_k_sampling (default: the checkpoint's own), e.g. per_L to give "
+                         "arms trained with different samplings the same questions")
     ap.add_argument("--batch", type=int, default=96, help="natural: batch size; balanced: episodes per rollout")
     ap.add_argument("--seed", type=int, default=0, help="task and GRU-noise seed of the fresh draws")
     ap.add_argument("--threads", type=int, default=4)
