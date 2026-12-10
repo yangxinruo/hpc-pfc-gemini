@@ -259,3 +259,39 @@ configs/v35/ctx_step2_both_m3.json v35_ctx_step2_both_m3 2
 ```
 
 pilot：`--array=0,4`、`--time=00:45:00`、`EXTRA_ARGS="--max-steps 30 --anneal-steps 10 --eval-every 30"`（保留完整 `final_n=64` 实测峰值内存与每步时间）。
+
+## v3.5 双环境全 9 任务长回放探针（`dual_job.sh`）
+
+入口是 `scripts.v35_dual_train`，作业脚本是 `dual_job.sh`（沿用 `ctx_job.sh` 的无显式 `exit 0` 风格，适合 `--chain` 续跑）：每个 array task 跑一个 run，`sweep.txt` 一行一个 `CONFIG TAG SEED [INIT_REL]`。
+
+起点是单环境 `v3-M4`（`20261116-022141_v3_m4_x32_all_s{0,1,2}`），复用 data 区已有的 `v3-m4-exit1/exit1_x32.pt`；首次运行前先把 `v3-M4` 的 `run_meta.json` 与 `checkpoints/final.pt` 放到 `data/hpc-pfc/v3-m4-x32-all/`：
+
+```bash
+R=/opt/homebrew/bin/rsync
+for S in 20261116-022141_v3_m4_x32_all_s0 20261116-073949_v3_m4_x32_all_s1 20261116-134747_v3_m4_x32_all_s2; do
+    mkdir -p /tmp/v3-m4-x32-all/$S/checkpoints
+    cp ~/Dev/projects/hpc_pfc_gemini/scratch/runs/lab/$S/run_meta.json /tmp/v3-m4-x32-all/$S/
+    cp ~/Dev/projects/hpc_pfc_gemini/scratch/runs/lab/$S/checkpoints/final.pt /tmp/v3-m4-x32-all/$S/checkpoints/
+done
+$R -a /tmp/v3-m4-x32-all/ h2agent:data/hpc-pfc/v3-m4-x32-all/
+```
+
+`job.conf`：
+
+```bash
+INIT_DATA=v3-m4-x32-all
+EXIT1_DATA=v3-m4-exit1
+EXIT1_NAME=20261115-214705_v3_m4_exit1
+EXTRA_ARGS=""
+MARGIN_SEC=3600
+```
+
+3-way 并行探针 `sweep.txt`（`seed 0`，`batch=48, lr=5e-4, warmup=300, max_steps=8000, anneal=1500`）：
+
+```text
+configs/v35/dual_9task_m4_probe_p1_unif_pend.json v35_dual_p1_unif_pend 0
+configs/v35/dual_9task_m4_probe_p2_wgt_pend.json v35_dual_p2_wgt_pend 0
+configs/v35/dual_9task_m4_probe_p3_unif_nomask.json v35_dual_p3_unif_nomask 0
+```
+
+pilot（必须保留完整 `final_n=48` 以实测真实峰值内存和每步耗时）：`--array=0-2`（或 `0-0`）、`--time=00:45:00`、`EXTRA_ARGS="--max-steps 30 --anneal-steps 10 --eval-every 30"`。正式跑建议 `--time=24:00:00 --chain 2`，取回后用 `python -m scripts.v35_dual_diagnose <run_dirs...> --rollout-diag` 一键汇总评估曲线、在轨错误分类与 `cmd_{t-1}` 对照触发判据。

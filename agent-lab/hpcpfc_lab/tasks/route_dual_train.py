@@ -88,9 +88,11 @@ class DualTrainParams(RouteTrainParams):
     scopes: tuple = ("any",)
     env_set: str = "train"
     space_pairing: str = "mixed"
+    rule_weights: dict[str, float] | None = None
     max_off_jump_run: int | None = None
     mask_early_jump: bool = False
     min_jump_blank: float | None = None
+    min_jump_blank_pending_only: bool = True
 
     def __post_init__(self):
         super().__post_init__()
@@ -104,6 +106,12 @@ class DualTrainParams(RouteTrainParams):
             raise ValueError("need at least one scope")
         if self.space_pairing not in PAIRINGS:
             raise ValueError(f"unknown space_pairing {self.space_pairing!r}; expected one of {PAIRINGS}")
+        if self.rule_weights is not None:
+            for r, w in self.rule_weights.items():
+                if r not in ALL_DUAL_RULES:
+                    raise ValueError(f"unknown rule {r!r} in rule_weights; expected subset of {ALL_DUAL_RULES}")
+                if not np.isfinite(float(w)) or float(w) <= 0.0:
+                    raise ValueError(f"rule_weights[{r!r}] must be finite and > 0, got {w}")
         if self.max_off_jump_run is not None and self.max_off_jump_run < 0:
             raise ValueError(f"max_off_jump_run must be >= 0 or None, got {self.max_off_jump_run}")
         if self.min_jump_blank is not None and not (0.0 < self.min_jump_blank < 1.0):
@@ -115,6 +123,10 @@ class DualTrainParams(RouteTrainParams):
         for k in ("rules", "lengths", "scopes"):
             if k in kw:
                 kw[k] = tuple(kw[k])
+        if kw.get("rule_weights") is not None:
+            kw["rule_weights"] = {
+                str(k): float(v) for k, v in kw["rule_weights"].items() if not str(k).startswith("_")
+            }
         return cls(**kw)
 
 
@@ -235,14 +247,21 @@ def dual_rule_slots(rules: tuple, scopes: tuple) -> list[tuple[str, str]]:
 
 def draw_batch(model, c: DualTrainConfig, rng: np.random.Generator,
                lengths: tuple | None = None) -> RouteMixedBatch:
-    """Sample a mixed batch of size train.batch with equal weight per (rule, scope), uniform L and delay."""
+    """Sample a mixed batch of size train.batch across (rule, scope) slots (uniform or weighted by rule_weights),
+    with uniform L and delay."""
     tp, rp, sp, cp = c.train, c.route, c.space, c.context
     slots = dual_rule_slots(tp.rules, tp.scopes)
     use_L = tp.lengths if lengths is None else lengths
-    # Sample each episode's (rule, scope) uniformly, then L and delay uniformly
+    # Sample each episode's (rule, scope) uniformly (or via rule_weights), then L and delay uniformly
+    if tp.rule_weights is None:
+        slot_indices = [int(rng.integers(len(slots))) for _ in range(int(tp.batch))]
+    else:
+        weights = np.array([float(tp.rule_weights.get(r, 1.0)) for r, _ in slots], dtype=np.float64)
+        probs = weights / weights.sum()
+        slot_indices = [int(idx) for idx in rng.choice(len(slots), size=int(tp.batch), p=probs)]
     draws: dict[tuple[str, str, int, int], int] = {}
-    for _ in range(int(tp.batch)):
-        rule, sc = slots[int(rng.integers(len(slots)))]
+    for s_idx in slot_indices:
+        rule, sc = slots[s_idx]
         L = int(use_L[int(rng.integers(len(use_L)))])
         d_list = dual_rule_delays(rp, sp, rule)
         delay = int(d_list[int(rng.integers(len(d_list)))])
@@ -480,6 +499,7 @@ def format_eval(ev: dict, c: DualTrainConfig, lengths=None) -> list[str]:
     rows, ep = ev["rows"], c.eval
     use_L = ep.lengths if lengths is None else lengths
     acc = pooled_dual(rows)
+    lenient = pooled_dual(rows, "lenient", "n")
     plain = pooled_dual(rows, "correct_plain", "n_plain")
     cell = lambda v: f"{v:7.3f}" if v is not None else f"{'-':>7s}"
     slots = dual_rule_slots(c.train.rules, c.train.scopes)
@@ -494,6 +514,10 @@ def format_eval(ev: dict, c: DualTrainConfig, lengths=None) -> list[str]:
                     continue
                 tag = f"{split} {_cond_tag(rule, sc, pair, multi_scope)}"
                 lines.append(f"{tag:>30s}" + "".join(cell(v) for v in vals))
+                if rule in REPLAY_RULES:
+                    lvals = [lenient.get((split, rule, sc, pair, L)) for L in use_L]
+                    if any(v is not None for v in lvals):
+                        lines.append(f"{tag + ' lenient':>30s}" + "".join(cell(v) for v in lvals))
                 if rule in ("B3", "B4"):
                     pvals = [plain.get((split, rule, sc, pair, L)) for L in use_L]
                     if any(v is not None for v in pvals):
@@ -573,9 +597,10 @@ def dual_train_step(model, pfc, opt: torch.optim.Optimizer, mb: RouteMixedBatch,
             if tp.min_jump_blank is not None:
                 t_lo, t_hi = orc.batch.t_act + 1, orc.batch.T
                 if t_lo < t_hi:
-                    spam[t_lo:t_hi, sl] |= (
-                        (ro.lab_cmd[t_lo:t_hi, sl] == JUMP) & (blk_in[t_lo:t_hi, sl] < tp.min_jump_blank)
-                    )
+                    low_blk = (ro.lab_cmd[t_lo:t_hi, sl] == JUMP) & (blk_in[t_lo:t_hi, sl] < tp.min_jump_blank)
+                    if tp.min_jump_blank_pending_only and hasattr(orc, "pending_trace"):
+                        low_blk &= orc.pending_trace[t_lo:t_hi]
+                    spam[t_lo:t_hi, sl] |= low_blk
 
     ep = episode_losses(ro, mb)
     zero = ro.y.sum() * 0
@@ -733,11 +758,14 @@ def train(model, pfc, c: DualTrainConfig, seed: int, run_dir: Path, resume: bool
 
 def config_summary(c: DualTrainConfig) -> str:
     tp, cp, ap, ep = c.train, c.curriculum, c.anneal, c.eval
-    return (f"rules {list(tp.rules)}, scopes {list(tp.scopes)}, space_pairing {tp.space_pairing}, "
+    rw = "uniform" if tp.rule_weights is None else tp.rule_weights
+    mjb = (f"{tp.min_jump_blank}({'pending' if tp.min_jump_blank_pending_only else 'all'})"
+           if tp.min_jump_blank is not None else "None")
+    return (f"rules {list(tp.rules)}, weights {rw}, scopes {list(tp.scopes)}, space_pairing {tp.space_pairing}, "
             f"L {list(tp.lengths)}, overlap {c.context.overlap}, shared_items {c.context.shared_items}, "
             f"m_e {c.model.context_gain_sd}, tau_nu {c.model.rls_novelty_tau}, cqg {c.model.content_query_gain}, "
             f"batch {tp.batch}, lr {tp.lr} (warmup {tp.lr_warmup}), force {tp.force_start}->{tp.force_steps}, "
             f"walk_thr {c.controller.walk_blank_threshold}, off_cap {tp.max_off_jump_run}, "
-            f"mask_early {tp.mask_early_jump}, min_j_blk {tp.min_jump_blank}; "
+            f"mask_early {tp.mask_early_jump}, min_j_blk {mjb}; "
             f"stop {cp.criterion} x {cp.patience} + {cp.consolidate_steps}, max {cp.max_steps}, "
             f"anneal {ap.steps} x {ap.lr_scale}; eval every {ep.every}, n {ep.n}, final_n {ep.final_n}")
