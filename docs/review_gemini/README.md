@@ -18,6 +18,7 @@
 | [02_scientific_evaluation.md](./02_scientific_evaluation.md) | 核心问题 6 子问题拆解、可行性框架 6 条标准打分、优缺点分类、与已有工作对比、当前“能说 vs 不能说”边界 | 第 2 轮（结合已有结果的全面科学评估） |
 | [03_roadmap_and_recommendations.md](./03_roadmap_and_recommendations.md) | 是否沿 v3.5 推进的战略判断、最能提升科学价值的 5 件事、乐观/悲观信号、暂缓事项，以及贴合当前“可行性验证优先”定位的三阶段执行路线图 | 第 3–4 轮（advisor 建议与可行性落地计划） |
 | [04_content_query_gain_and_dual_ab.md](./04_content_query_gain_and_dual_ab.md) | `content_query_gain = "prior"` 设为 `v3.5` 默认值的数学与 M0 对比依据，以及双环境完整阶段 A（A1/A3/A5 + 重名物体）与阶段 B（B1/B3/B4 同/跨环境）解锁分析 | 阶段 II 延展（`gemini/v35-dual-ab`） |
+| [05_stage3_and_ca1_readout_design.md](./05_stage3_and_ca1_readout_design.md) | 阶段 III 科学收口优先级（P0–P5）与零返工并行切分，以及 `CA1 → PFC` 双通道出口（方案 1A vs 1B `context_code="vector"`）与去双阈值熟悉度/失配读出设计 | 阶段 III 规划与接口设计（2026-12-03） |
 
 ---
 
