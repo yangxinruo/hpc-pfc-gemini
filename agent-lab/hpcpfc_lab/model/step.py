@@ -49,6 +49,9 @@ slot layer's place, the same order within a step (_step_fields). CA1's activity 
     write  percept write W <- W + (x_perc - W k) k^T (nothing changes on a match); where it creates a memory
            (s <= tau_write before it) the entry heading is written too
     r      = P h                                               exit 1 reads CA1's activity, which is h here
+
+v3.5.1 adds two same-step deep-to-superficial identities to v3.5's RLS pathway. LEC relays only the embedded
+PFC cue. MEC relays the normalized jump candidate before fallback and command selection. Neither stores state.
 """
 
 from __future__ import annotations
@@ -103,6 +106,8 @@ class HPCModel(nn.Module):
             self.mec = MEC(sc.grid, fixed.wta_scale, dtype)
             self.ca3 = CA3(sc.W_pg, sc.W_gp, cfg.theta, dtype)
         self.cortex = Cortex(E, cfg.beta_clean, dtype)
+        self.lec_cue_relay = nn.Identity() if cfg.lec_cue_relay else None
+        self.mec_target_relay = nn.Identity() if cfg.mec_target_relay else None
         self.exit1 = nn.Linear(n_h, cfg.d_r, bias=False, dtype=dtype)
         gen = torch.Generator().manual_seed(int(seed))
         with torch.no_grad():
@@ -557,10 +562,11 @@ def _step_fields(model: HPCModel, pfc, st: State, inp: StepInput, relaxed: bool 
                 base_env = inp.env if inp.env is not None else torch.zeros_like(env_pfc)
                 eff_env = torch.where(pfc_ctx_mask, env_pfc, base_env)
 
-    # 2. S, superficial layer
+    # 2. LEC: perception enters superficially. The deep recall readout stays separate from the PFC cue.
     seen = inp.obs >= 0
     x_perc = cortex.perc(inp.obs, inp.E)
-    x_cue = cortex.cue(cue, inp.E)
+    cue_deep = cortex.cue(cue, inp.E)
+    x_cue = model.lec_cue_relay(cue_deep) if model.lec_cue_relay is not None else cue_deep
     has_move = inp.move >= 0
     mem = st.mem
 
@@ -634,7 +640,9 @@ def _step_fields(model: HPCModel, pfc, st: State, inp: StepInput, relaxed: bool 
                 u_jump = (a_jump[:, 1:] / gain) @ model.ca1_W_gh.T
             else:
                 u_jump = mem.read_g(a_jump, model.ca1_W_gh)
-            target = mec.jump(u_jump)
+            # Only the decoded candidate crosses the MEC relay. The superficial grid owns fallback and motion.
+            candidate_deep = mec.jump(u_jump)
+            target = model.mec_target_relay(candidate_deep) if model.mec_target_relay is not None else candidate_deep
             g_jump = mec.jump((1.0 - a_jump[:, :1]) * target + a_jump[:, :1] * st.g)
             g = g_move + cmd[:, JUMP:JUMP + 1] * g_jump
         else:

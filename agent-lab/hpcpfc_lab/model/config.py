@@ -66,6 +66,8 @@ SWITCHES = {
     "content_query": (("w_columns", "reverse_rls"), ()),
     "content_query_gain": (("off", "prior", "ca3_gate", "ca3_pool", "mult"), ()),
     "pfc_write": ((False, True), ()),
+    "lec_cue_relay": ((False, True), ()),
+    "mec_target_relay": ((False, True), ()),
 }
 
 # Named defaults of each model version as changes to ModelConfig() (v3.2 spec section 1: v3.1 is a switch value of
@@ -92,6 +94,7 @@ PRESETS = {
              "content_query": "reverse_rls", "content_query_gain": "prior",
              "item_cleanup": "soft", "exit1_source": "ca3"},
 }
+PRESETS["v3.5.1"] = {**PRESETS["v3.5"], "lec_cue_relay": True, "mec_target_relay": True}
 
 
 def lattice_axis(spacing: float, offset: float, margin: float, side: int) -> np.ndarray:
@@ -200,6 +203,8 @@ class ModelConfig:
                       "ca3_gate", "ca3_pool", "mult": ablation / biological-approximation controls
     pfc_write:        True: the GRU has a write-gate head (spec section 6). PFC's write itself (step 2b) acts whenever
                       a controller gives a write gate, as in v3.3
+    lec_cue_relay:    Route only the embedded PFC cue through the LEC deep-to-superficial identity (v3.5.1).
+    mec_target_relay: Route the decoded jump candidate through the MEC deep-to-superficial identity before fallback.
 
     Place-cell CA3 (ca3_code = "lattice", v3.2 spec section 3; needs mec = "phasor" and memory "slots" or "fields"):
     ca3_code:         "random" (v2.0, v3.1, default): dense Gaussian W_hg, quantile threshold | "lattice": cell i has a
@@ -300,6 +305,8 @@ class ModelConfig:
     context_query: str = "current"
     field_conj_gain: float = 0.0
     pfc_write: bool = False
+    lec_cue_relay: bool = False
+    mec_target_relay: bool = False
 
     def __post_init__(self):
         object.__setattr__(self, "periods", tuple(int(p) for p in self.periods))
@@ -361,6 +368,8 @@ class ModelConfig:
             raise ValueError("context_source 'pfc' needs memory 'fields' and context 'gain' or 'paths'")
         if self.pfc_write and self.memory not in CA1_LAYERS:
             raise ValueError("pfc_write requires memory 'slots' or 'fields'")
+        if (self.lec_cue_relay or self.mec_target_relay) and self.memory != "fields":
+            raise ValueError("EC relays require memory 'fields'")
         if self.n_a < 1 or self.slot_key_nnz < 0:
             raise ValueError("need n_a >= 1 and slot_key_nnz >= 0")
         if min(self.slot_beta_h, self.slot_beta_x) <= 0 or self.slot_jump_gain_h < 0:
@@ -437,8 +446,7 @@ class ModelConfig:
 
 
 def preset_config(name: str, **changes) -> ModelConfig:
-    """The defaults of a model version (PRESETS: "v1.2", "v2.0", "v3.1", "v3.2", "v3.3", "v3.3-dense", "v3.4"), with
-    further changes on top."""
+    """Return a named model preset with optional overrides."""
     if name not in PRESETS:
         raise ValueError(f"unknown preset {name!r}; expected one of {tuple(PRESETS)}")
     return ModelConfig(**{**PRESETS[name], **changes})

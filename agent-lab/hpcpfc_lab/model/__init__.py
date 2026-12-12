@@ -7,6 +7,7 @@ v2-M0 (the v2.0 line, docs/PLAN.md "v2.0 探索线") adds the phasor MEC behind 
 v3-M0 (the v3.x line, docs/PLAN.md "v3.x 探索线") adds the CA1 slot layer (ModelConfig.memory), the place-cell CA3
 (ca3_code) and the headings stored on landmark cells (heading); the versions' defaults are config.PRESETS.
 v3.4-M0 (model spec v3.4 section 4) adds the CA1 fields layer (ModelConfig.memory = "fields") behind the same step().
+v3.5.1 adds independent LEC cue and MEC jump-target identity relays to v3.5's CA1 RLS model.
 
 Modules:
     config       ModelConfig and JSON loading

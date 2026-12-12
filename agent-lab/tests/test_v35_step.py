@@ -78,6 +78,60 @@ def test_v35_preset_counts_and_checkpoint_compatibility(model):
     assert t35 == t34
 
 
+def test_v351_relay_boundaries_and_checkpoint(model):
+    cfg = preset_config("v3.5.1")
+    assert cfg == model.cfg.replace(lec_cue_relay=True, mec_target_relay=True)
+    assert model.lec_cue_relay is None and model.mec_target_relay is None
+    for switch in ("lec_cue_relay", "mec_target_relay"):
+        with pytest.raises(ValueError, match="EC relays"):
+            preset_config("v3.3", **{switch: True})
+    m = build_model(cfg, model.seed)
+    m.load_state_dict(model.state_dict(), strict=True)
+    assert isinstance(m.lec_cue_relay, torch.nn.Identity)
+    assert isinstance(m.mec_target_relay, torch.nn.Identity)
+
+    # With no memory the candidate is zero, but the superficial grid falls back to the previous position.
+    candidates = []
+    m.mec_target_relay.register_forward_hook(lambda _, args, out: candidates.append(out))
+    empty = m.init_state([[10, 10]])
+    miss, _ = command(m, empty, [JUMP], [5])
+    assert len(candidates) == 1 and not candidates[0].any()
+    torch.testing.assert_close(miss.g, empty.g)
+
+    # Replace only the cue. A real observation still gets written, read back and used for comparison.
+    m.lec_cue_relay.register_forward_hook(lambda _, args, out: torch.zeros_like(out))
+    observed, _ = carry(m, empty, [STAY], [9])
+    assert len(candidates) == 1
+    assert torch.equal(observed.x_perc, m.cortex.E[9:10])
+    reread, outputs = command(m, observed, [STAY], [9])
+    assert not outputs[0][1].x_cue.any()
+    assert int(m.cortex.nearest(reread.x_rec)[0]) == 9
+    assert reread.n.item() == pytest.approx(1.0)
+
+
+def test_v351_jump_backward(model):
+    """A nonconstant grid readout must backpropagate through both identities to the original logits."""
+    m = build_model(preset_config("v3.5.1"), model.seed)
+    st, _ = carry(model, model.init_state([[10, 10]]), [STAY] + [PX] * 8, [5] + [-1] * 7 + [9])
+    relayed = []
+    for relay in (m.lec_cue_relay, m.mec_target_relay):
+        relay.register_forward_hook(lambda _, args, out: relayed.append(out))
+
+    def probe(net):
+        cmd = onehot_logits(torch.tensor([[JUMP]]), N_COMMANDS).requires_grad_()
+        cue = onehot_logits(torch.tensor([[5]]), net.cortex.n_vocab).requires_grad_()
+        jumped, _ = step(net, StubPFC(cmd, cue), st, StepInput.make(0, 1))
+        loss = (jumped.g * torch.arange(jumped.g.shape[-1], dtype=DT)).sum()
+        return jumped.g, torch.autograd.grad(loss, (cmd, cue, *relayed))
+
+    expected, baseline = probe(model)
+    actual, gradients = probe(m)
+    assert len(relayed) == 2 and torch.equal(expected, actual)
+    for grad in gradients:
+        assert torch.isfinite(grad).all() and grad.abs().max() > 0
+    assert all(torch.equal(a, b) for a, b in zip(baseline, gradients[:2]))
+
+
 def test_env_gain_stream_and_cosine(model):
     g0 = model.env_gain(torch.tensor([0]), 1)[0]
     g1 = model.env_gain(torch.tensor([1]), 1)[0]

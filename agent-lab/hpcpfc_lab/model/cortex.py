@@ -1,4 +1,6 @@
-"""Sensory layer S (spec 3.1): superficial layer in, deep layer out.
+"""Item codes (S in earlier specs, LEC in v3.5.1).
+
+In v3.5.1 cue() embeds the deep PFC cue. step() relays it to superficial LEC independently of perception and recall.
 
     x_perc = m E[o]          what is seen this step (m = 1 with an observation)
     x_cue  = E^T c           the item PFC cues (c is a one-hot over the V + 3 rows)
