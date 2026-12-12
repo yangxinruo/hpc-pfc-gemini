@@ -18,7 +18,7 @@ Modules:
     ca1          comparison: s_hat = W_sh h, e = x - s_hat, n = ||e||^2 / N_s
     ca1_slots    v3.x: the CA1 slot layer, a key-value memory with one cell per binding (and its two headings)
     ca1_fields   v3.4: the CA1 fields layer, one cell per CA3 cell, a memory bound to the cells active at a place
-    cortex       sensory layer S: superficial (x_perc, x_cue), deep (x_rec = clean(s_hat))
+    cortex       LEC item codes (earlier S): perception, cue embedding and cleanup. step routes the deep cue.
     fastweights  batched one-shot writes (online RLS, Hebbian), out of place, cleared per episode
     st           straight-through one-hot for commands and cues
     pfc          the GRU PFC (spec 3.7) and the stubs of M0 / M1 (given logits)

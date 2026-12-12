@@ -132,6 +132,26 @@ def test_v351_jump_backward(model):
     assert all(torch.equal(a, b) for a, b in zip(baseline, gradients[:2]))
 
 
+@pytest.mark.parametrize("write_grad", [False, True])
+def test_v351_cue_write_backward(write_grad):
+    """A cue written before motion must respect the existing write gradient switch."""
+    def write(version):
+        m = build_model(preset_config(version, pfc_write=True, write_grad=write_grad), 0)
+        cue = onehot_logits(torch.tensor([[5]]), m.cortex.n_vocab).requires_grad_()
+        pfc = StubPFC(onehot_logits(torch.tensor([[PX]]), N_COMMANDS), cue,
+                      w_logits=onehot_logits(torch.tensor([[1]]), 2))
+        st, out = step(m, pfc, m.init_state([[10, 10]]), StepInput.make(0, 1))
+        assert out.wrote.item() and torch.equal(st.mem.Y_x[:, 0], out.x_cue)
+        assert st.mem.Y_x.requires_grad == write_grad
+        if write_grad:
+            return torch.autograd.grad(st.mem.Y_x[..., 0].sum(), cue)[0]
+
+    baseline, actual = write("v3.5"), write("v3.5.1")
+    if write_grad:
+        assert torch.isfinite(actual).all() and actual.abs().max() > 0
+        assert torch.equal(actual, baseline)
+
+
 def test_env_gain_stream_and_cosine(model):
     g0 = model.env_gain(torch.tensor([0]), 1)[0]
     g1 = model.env_gain(torch.tensor([1]), 1)[0]
