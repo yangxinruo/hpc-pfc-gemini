@@ -1,10 +1,8 @@
-# 模型连接的解剖对照与建议（2026-12-11）
+# 模型连接的解剖对照与建议（v3.5.1，2026-12-12）
 
-> **这份文档是什么**
-> - 2026-12-11 Claude 和用户讨论的记录：对照解剖文献，逐条检查 v3.5（加上 Gemini 提的两个改动）里每条连接，并给出修改建议。起因是顾问对连接的意见（第 1 节）。
-> - **这不是规格。模型和代码都没有因此改动。** 规格仍以 `docs/model_spec_v3.5.md` 为准。
-> - **已定（用户 2026-12-11 原则同意）**：PFC 线索的解剖对应定为 **PFC → LEC V**，经 LEC 层内的 Vb → II/III 投射到 CA1。暂不改模型；需要改时按第 6.5–6.6 节的最小改法做（计算不变）。
-> - **其余都是建议，没有决定**：EC 分 2×2（第 7 节）、出口 1 改从 CA1 出的解剖理由（第 5 节）、把跳转解释为 MEC V 再进入的门控（第 7 节）、三档修改（第 7.2 节）。
+> 本文在 12-11 的 v3.5 连接审计上记录本次决定。实现细节见 [模型规格](model_spec_v3.5.md)。
+> - **已实现**　PFC 线索先到 LEC V，只有线索经恒等中继到浅层。CA1 解码出的候选位置先到 MEC V，经另一个恒等中继到浅层。二者都在当前时间步完成。
+> - **保留原状**　出口 1 仍读 CA3，环境增益和移动命令的作用方式不变。LEC → DG/CA3、MEC → CA1 的交叉通路以及对 PFC 门控位置的具体解释仍属备选。
 > - 用户自己的论证版笔记（面向写 paper）：Obsidian `01_Research/Active_Projects/hpc-pfc-model/连接结构审计 - EC 的对称方案与 PFC 到 LEC V - 2026-12-11 {Opus 5.5}.md`。事实和状态以本文档为准。
 >
 > **核对程度的记号**：✅ 读过全文（或全文的相关部分）；📄 只读过摘要；🔁 只从综述转述；⚠️ 凭记忆或早先的记录，没有核对。
@@ -14,12 +12,10 @@
 ## 0. 一页总结
 
 1. **系统层面的拓扑没有和解剖冲突。** 有三条通路是对的：PFC 经 EC 深层和 nucleus reuniens（RE）作用于 HPC；HPC 经 CA1/下托直接投到 PFC；HPC 经 EC 深层回报给 PFC。
-2. **有两条连接放错了地方，都能在不改计算的前提下改掉。**
-   - PFC 线索进 EC II/III：应改为进 LEC V（第 6 节）。
-   - 出口 1 从 CA3 出：CA3 没有投到 PFC 的投射，应改从 CA1 出（第 5 节）。
+2. **PFC 线索已改经 LEC V。** 采用深层入口有示踪依据，浅层也有直接输入（第 6 节）。出口 1 仍读 CA3 的活动，若讨论长程解剖投射，需要说明这一计算简化（第 5 节）。
 3. **“MEC 只进 CA3、LEC 只进 CA1”是计算上的 key/value 分解，不是解剖。** 解剖上两条流都投到 DG/CA3 和 CA1，只是有拓扑偏好。它暴露的是 CA3 和 CA1 的区分很薄（CA3 没有循环，CA1 是 CA3 乘增益的拷贝）。paper 里应把 HPC 写成“地址来自 MEC、内容来自 LEC 的抽象 key-value 存储”，只在确有对应的地方使用亚区名。
 4. **PFC → MEC 的移动/跳转指令是核心机制，要写成假设。** 解剖上有支持（IL/PL → MEC V，RE → EC），但还没有直接的功能证据。
-5. **建议 EC 分成 2×2**（LEC / MEC × 浅层 II/III / 深层 V）。这样能同时回应顾问的“对称”和“PFC 投 LEC V”两条意见。大部分改动只是重新标注。
+5. **LEC 和 MEC 都区分浅层 II/III 与深层 V。** 对称的是两个层间接口。LEC 中继内容线索，MEC 中继候选位置。两侧保留各自的计算和海马投射简化。
 
 ---
 
@@ -43,10 +39,10 @@
 | 文献 | 要点 | 和模型的关系 | 核对 |
 |---|---|---|---|
 | Canto, Wouterlood & Witter 2008 | ① LEC 和 MEC 的每个区都投到 DG、CA3、CA2、CA1、下托：II 层 → DG/CA3/CA2，III 层 → CA1/下托。② CA1 上有拓扑：LEC → 远端 CA1、近端下托；MEC → 近端 CA1、远端下托。③ CA1/下托回到 EC 深层，拓扑互逆。④ 大多数皮层输入落在 I–III 层；IL、PL、扣带、RSC 例外，偏向深层（Fig 3：这几个区和 CA1/下托一起落在 V 层）。这一条只引用了 Jones & Witter 2007。⑤ EC 投向皮层主要来自 V 层，EC → IL 也有来自 II/III 层的。⑥ 深层 → 浅层的连接强，浅层 → 深层的弱。⑦ 除第 II 层外，LEC 和 MEC 的内部线路相似。⑧ 提出开放问题：前额和扣带的深层输入是否调控 HPC 输出往外的传递。⑨ RE 是 EC 的主要丘脑输入 | 第 V 层同时收到 PFC 输入和 HPC 输出 | ✅ |
-| Witter et al. 2017（综述） | IL、PL 投到 LEC 和 MEC 的 **V 层**，密度差不多；ACC 对 LEC V 更密；RSC 几乎只投 MEC V。OFC、嗅周、岛叶投 LEC 浅层。顶叶投 LEC/MEC 的 I 层和 V 层 | PFC → LEC V 的主要依据；也是 PFC → MEC V（跳转门控）的依据 | ✅ |
-| Ohara et al. 2018 | V 层分 Vb 和 Va：Vb 接收 HPC 输出，投到 Va（向外输出）和 II、III 层（回到 HPC 的输入）。LEC 和 MEC 都是这样 | PFC 落在 V 层的输入能经 Vb → II/III 到达 CA1 | 📄 |
-| Ohara et al. 2021 | Vb → Va 在 LEC 比 MEC 强 | 解释了为什么 EC → mPFC 主要来自 LEC（也就是 2026-11-07 不给 PFC 加 MEC 输入的理由） | ✅（eLife 页面） |
-| Kloosterman et al. 2003 | 刺激下托先兴奋 EC 深层，随后浅层出现电流汇；阻断深层反应，浅层反应也消失。说明 HPC 输出能经深层 → 浅层“再进入” HPC | 中继 Vb → II/III 在功能上存在；也说明它会把 HPC 输出送回浅层（第 6.6 节约定 2） | 📄 |
+| Witter et al. 2017（综述） | IL、PL 投到 LEC 和 MEC 的 **V 层**，密度差不多；ACC 对 LEC V 更密；RSC 几乎只投 MEC V。OFC、嗅周、岛叶投 LEC 浅层。顶叶投 LEC/MEC 的 I 层和 V 层 | 支持 PFC → EC 深层的投射，跳转门控属于模型假设 | ✅ |
+| [Ohara et al. 2018](https://doi.org/10.1016/j.celrep.2018.06.014) | 大鼠 LEC、MEC 均有 Vb 向 Va 和浅层的局部投射。IL 轴突在 V 层内偏向 Vb（Fig. S3），背侧 CA1 输出也偏向 Vb（Fig. 2） | 支持深层入口及再进入路径，未区分模型的线索和回忆通道 | ✅ |
+| [Ohara et al. 2021，Fig. 6](https://elifesciences.org/articles/67262/figures#fig6) | 小鼠中，Vb 对 III 和 II 层锥体细胞的连接较强，对 MEC II 星状细胞和 LEC II 扇形细胞较弱。Vb → Va 在 LEC 比背侧 MEC 强 | 浅层视为局部网络，不能据此指定直接重置 grid 的细胞 | ✅ |
+| Kloosterman et al. 2003 | 刺激下托先兴奋 EC 深层，随后浅层出现电流汇；阻断深层反应，浅层反应也消失。说明 HPC 输出能经深层 → 浅层“再进入” HPC | 支持深层到浅层的功能性再进入，未按 Vb 细胞类型分辨（第 6.6 节约定 2） | 📄 |
 | Lee, GoodSmith & Knierim 2020（= PMC8136469） | 两条平行环路：MEC → 近端 CA1 + 远端 CA3（空间语境、模式补全）；LEC → 远端 CA1 + DG/近端 CA3（内容、模式分离）。MEC 和 LEC 都投到 DG 和 CA3。注意：我们读原文时发现它 Fig 3 的图注把 CA1 的近端/远端写反了，正文、Fig 1 和 Canto 一致的是 MEC → 近端 CA1 | 顾问说的“对称”就是指这张图 | ✅ |
 | Sigurdsson & Duvarci 2016（综述） | 直接的 HPC → mPFC 几乎只来自腹侧/中间段的 CA1 和下托，而且单向；返回走 RE 和 LEC。Rajasethupathy 2015 报告的 ACC → CA3/CA1 有争议。vHPC → mPFC 在空间工作记忆的编码期是必需的（Spellman 2015） | 出口 1 应从 CA1 出；没有直接的 PFC → HPC | ✅ |
 | Dolleman-van der Weel et al. 2019（综述） | 没有直接的 mPFC → HC，RE 是主要的返回通路（HC → mPFC → RE → HC）。RE 只投 CA1 的 stratum lacunosum-moleculare 和下托，不投 DG/CA2/CA3，对腹侧 CA1 强约 10 倍。RE 和 EC III 输入落在同一段树突上，作用是阈下的调制，伴随前馈抑制。RE 也投 EC。Ito 2015：mPFC → RE → CA1 传递轨迹信息 | Gemini 提的 PFC → CA1 context 对应 mPFC → RE → CA1 | ✅ |
@@ -62,7 +58,7 @@ PFC → EC 分层的专门文献见第 6.2–6.3 节。
 
 ---
 
-## 3. v3.5 的逐条连接对照
+## 3. v3.5.1 的逐条连接对照
 
 状态的含义：
 - **有依据**：解剖上存在，作用方向也对得上；
@@ -72,19 +68,19 @@ PFC → EC 分层的专门文献见第 6.2–6.3 节。
 
 | # | 模型里的连接（代码） | 解剖对应 | 证据 | 状态 | 计算作用 |
 |---|---|---|---|---|---|
-| 1 | 观测 → S 浅层 `x_perc`（`cortex.perc`） | 感觉 → 嗅周 → LEC II/III | 嗅周 → EC 主要终止于 II、III 层（Burwell & Amaral 1998 📄） | 有依据（感觉皮层抽象掉） | 写入的内容、比较目标、R_p 读 |
+| 1 | 观测 → LEC 浅层 `x_perc`（`cortex.perc`） | 感觉 → 嗅周 → LEC II/III | 嗅周 → EC 主要终止于 II、III 层（Burwell & Amaral 1998 📄） | 有依据（感觉皮层抽象掉） | 写入的内容、比较目标、R_p 读 |
 | 2 | 环境编号 e → CA1 增益 `gamma[env]` | LEC III → 远端 CA1；LEC 也影响 CA3 的 rate remapping | Canto ✅；Lu 2013 📄 | 简化：来源应画成 LEC 浅层，而不是任务直接输入 CA1 | rate remapping |
-| 3 | PFC 线索 → S 浅层 `x_cue = E^T cue` | PFC 投 EC 主要落在 V 层 | 第 6 节 | 不对（已原则同意改为 LEC V） | 按内容查、比较目标、PFC 写入的内容 |
-| 4 | PFC 移动/跳转指令 → MEC（`cmd`、`mec.move`、jump） | IL/PL → MEC V（Witter 2017 ✅）；ACC/RSC → MEC V；RE → EC（Canto ✅、Dolleman ✅）。但 Jones & Witter 2007 的摘要说 IL/PL 主要投嗅周和 LEC（📄），两者有出入 | 只有解剖上的可能通路，没有功能证据 | 假设（核心机制） | 驱动想象中的路径积分和跳转 |
-| 5 | MEC → CA3，`W_hg` 固定 | MEC II → DG/CA3 | Canto ✅ | 简化：省掉 DG；CA3 没有循环 | 地址 |
+| 3 | PFC → LEC V（`cue_deep`）→ 浅层（`x_cue`） | 深层入口，Vb → III 等浅层通路 | 第 6 节 | 已实现，恒等和选择性转发是简化 | 按内容查、无观测时比较、可选 PFC 写入 |
+| 4 | PFC 移动/跳转指令 → MEC 位置更新 | IL → MEC V 等可能通路 | Ohara 2018 ✅，第 6 节 | 具体门控位点未知。代码在中继和回退之后选择跳转 | 驱动想象中的路径积分和跳转 |
+| 5 | MEC 浅层 → CA3，`W_hg` 固定 | MEC II → DG/CA3 | Canto ✅ | 简化：省掉 DG；CA3 没有循环 | 地址 |
 | 6 | CA3 → CA1，每个细胞复制 8 份乘增益 | Schaffer collateral | — | 简化：CA1 是 CA3 加增益的拷贝 | 环境相关的 key |
-| 7 | S 浅层 → CA1 远端：比较目标 `x`、写入内容、按内容查 `mem.recall(x_cue)` | LEC III → 远端 CA1 | Canto ✅；Lee 2020 ✅；Brun 2002 📄 | 写入和比较：有依据。按内容查：简化（经典的“线索 → 地址”是 LEC II → DG/CA3 的模式补全，v1.2 走的是这条） | value 一侧 |
-| 8 | CA1 → S 深层，快突触 `W`（RLS），`x_rec` | CA1/下托 → EC V | Canto ✅ | 连接有依据；可塑的位置是简化（一次性可塑性已知在 CA1 的输入一侧，Bittner 2017 📄） | 按位置读出内容 |
-| 9 | CA1 → MEC，`W_gh` 固定（跳转目标） | CA1/下托 → MEC V → （Vb → II/III）→ MEC 浅层 | Canto ✅；Ohara 2018 📄；Kloosterman 2003 📄 | 有依据，但应画成两段 | 把回忆出的位置写回 grid |
+| 7 | LEC 浅层 → CA1 远端：比较目标 `x`、写入内容、按内容查 `mem.recall(x_cue)` | LEC III → 远端 CA1 | Canto ✅；Lee 2020 ✅；Brun 2002 📄 | 写入和比较：有依据。按内容查：简化（经典的“线索 → 地址”是 LEC II → DG/CA3 的模式补全，v1.2 走的是这条） | value 一侧 |
+| 8 | CA1 → LEC 深层，快突触 `W`（RLS），`x_rec` | CA1/下托 → EC V | Canto ✅ | 连接有依据；可塑的位置是简化（一次性可塑性已知在 CA1 的输入一侧，Bittner 2017 📄） | 按位置读出内容 |
+| 9 | CA1 → MEC V（`W_gh`，归一化）→ MEC 浅层 | CA1/下托 → MEC V，Vb → 浅层网络 | Canto 2008、Ohara 2018/2021 ✅ | 已实现，转发候选位置是假设 | 回退、指令选择前提供跳转候选 |
 | 10 | CA3 → PFC，出口 1 `r = P_r h` | 无：HPC → mPFC 只来自 CA1 和近端下托 | Jay & Witter 1991 📄；Sigurdsson ✅ | 不对：应改从 CA1 出（Gemini 的 `exit1_source="ca1"`） | 位置/位移摘要 |
 | 11 | CA1 → PFC：`a0`（blank）、`n`、`v_in`、`v_out` | 腹侧/中间段 CA1、近端下托 → PL、内侧眶区 | Jay & Witter 1991 📄；Sigurdsson ✅ | 有依据。细节①：方向存在“CA1 → PFC 的快突触”上，等于可塑性在长程投射的末端；更干净的标法是 CA1 → 下托（快）+ 下托 → PFC（固定）。细节②：`n` 其实是在物体清理之后算的（第 6.7 节 A） | 熟悉度、失配、路线方向 |
-| 12 | S 浅层 → PFC，`R_p x_perc` | 感觉/嗅周 → PFC；EC → IL 也有来自 II/III 层的 | Canto ✅ | 有依据（当作“感觉 → PFC”） | 看到了什么 |
-| 13 | S 深层 → PFC，`R_r x_rec` | LEC V(a) → mPFC | Swanson & Köhler 1986 📄；Ohara 2021 ✅ | 有依据（最扎实的一条） | 想起了什么 |
+| 12 | LEC 浅层 → PFC，`R_p x_perc` | 感觉/嗅周 → PFC；EC → IL 也有来自 II/III 层的 | Canto ✅ | 有依据（当作“感觉 → PFC”） | 看到了什么 |
+| 13 | LEC 深层 → PFC，`R_r x_rec` | LEC V(a) → mPFC | Swanson & Köhler 1986 📄；Ohara 2021 ✅ | 有依据（最扎实的一条） | 想起了什么 |
 | 14 | 没有 MEC → PFC（decisions 2026-11-07） | MEC 到 mPFC 的直接投射弱；Vb → Va 在 MEC 较弱 | Ohara 2021 ✅；Kerr 2007 ⚠️ | 有依据 | — |
 | 15 | （Gemini 的提议，未进主线）PFC → CA1 的 context 输入 | mPFC → RE → CA1 lacunosum-moleculare | Dolleman ✅；Ito 2015 📄 | 有依据；RE 的作用是调制，乘法形式的增益比加法驱动更贴切 | 指定从哪个环境检索 |
 
@@ -94,7 +90,7 @@ PFC → EC 分层的专门文献见第 6.2–6.3 节。
 
 ## 4. 对顾问意见的回答
 
-### 4.1 对称化：建议 LEC 和 MEC 都分浅层和深层（2×2）
+### 4.1 LEC 和 MEC 都分浅层和深层（v3.5.1 已实现）
 
 理由有三：
 - LEC 一侧本来就在用浅层和深层（S 浅层、S 深层）；
@@ -103,16 +99,18 @@ PFC → EC 分层的专门文献见第 6.2–6.3 节。
 
 方案见第 7.1 节。
 
-### 4.2 PFC 应投 LEC5：同意（用户已原则同意），见第 6 节
+### 4.2 PFC 线索的入口
+
+v3.5.1 将线索的入口放在 LEC V，保留浅层到 CA1 的三种用途。具体证据和分层约定见第 6 节。
 
 ### 4.3 为什么 MEC → CA3、LEC → CA1
 
 如实的回答：这是**计算上的 key/value 分解，不是解剖上的选择**。
 
-- 地址（位置）从 MEC 经 CA3 来，内容从 LEC 经 EC III 进 CA1。这样“按位置读”和“按内容查”都是线性查表。
-- 解剖上两条流都投到 DG/CA3 和 CA1，只有拓扑上的偏好：CA1 上 LEC → 远端、MEC → 近端；CA3 上 LEC → 近端、MEC → 远端（Canto、Lee 2020）。
-- 历史上：v1.2 有 LEC → CA3（Vector-HaSH 的线索回忆，`h0 = ReLU(E s̃)` → scaffold 纠错）。v3.x 把按内容查挪到了 CA1（K^x = V^x），不对称就是从这里来的。
-- 最便宜也最有意义的对称化，是把 **LEC II → CA3 作为线索回忆的通路**加回来，相当于规格里已有的备选 `content_query="reverse_rls"` 放到 CA3 上。代价有两个：
+- 地址（位置）从 MEC 经 CA3 来，内容从 LEC 经 EC III 进 CA1。两种查询分别由位置 key 和内容线索发起。
+- 解剖上两条流都投到 DG/CA3 和 CA1，只有拓扑上的偏好：CA1 上 LEC → 远端、MEC → 近端；[Lee 2020](https://pmc.ncbi.nlm.nih.gov/articles/PMC8136469/) 讨论的 CA3 近远端加工流不能直接等同于 EC 轴突的排他性终止区。
+- 历史上：v1.2 有 LEC → CA3（Vector-HaSH 的线索回忆，`h0 = ReLU(E s̃)` → scaffold 纠错）。v3.x 把按内容查移到 CA1，早期用 `w_columns`，当前预设用带环境先验的反向 RLS。
+- 如果以后加入 **LEC II → CA3 作为线索回忆的通路**，可以研究把反向查询移到 CA3 的效果。需要处理两件事。
   - 要重跑跳转检查（检查 F）；
   - LEC → CA3 的输入只能在跳转那一步起作用，否则按位置读时 key 会被内容污染（类似 v1.2 的“补全开关”）。
 
@@ -170,6 +168,7 @@ Gemini 的设计和结果见 `docs/review_gemini/05_stage3_and_ca1_readout_desig
 |---|---|---|---|
 | Jones & Witter 2007 | 大鼠，PHA-L/BDA 顺行示踪 | 他们说的 “cingulate” 包括 IL、PL 和前扣带前部，这些区主要投到嗅周和 LEC；其余扣带投到 postrhinal、MEC、前下托和副下托；都不投海马结构本身。摘要说研究目的包括分层，但没写分层结果 | 📄（分层结论靠下两行的综述转述） |
 | Canto et al. 2008 | 综述（Witter 是作者之一） | IL、PL、扣带、RSC 的输入明显偏向 EC 深层，其他大多数皮层输入在 I–III 层。只引用了 Jones & Witter 2007 | ✅ |
+| [Ohara et al. 2018，Fig. S3](https://www.cell.com/article/S2211124718309094/pdf#page=15) | 大鼠 IL 顺行示踪（3 例） | LEC 和 MEC 第 V 层内，标记轴突偏向 Vb，LEC 较密。只支持这里取样的 IL，不能外推到所有 PL、ACC 或整个 PFC | ✅ |
 | Witter et al. 2017 | 综述 | IL、PL 投到 LEC 和 MEC 的 V 层，密度差不多；ACC 对 LEC V 更密；RSC 几乎只投 MEC V。引用 Wyss & Van Groen 1992、Vertes 2004、Jones & Witter 2007 | ✅ |
 | Apergis-Schoute, Pinto & Paré 2006 | 豚鼠，PHA-L 加电镜 | mPFC 轴突在 **LEC 主要落在深层，在嗅周主要落在浅层**；全是非对称（兴奋性）突触，约 70% 在非 GABA 能的 spine 上 | 📄 |
 | Insausti & Amaral 2008 | 猕猴，³H 氨基酸顺行示踪 | 多数皮层输入以浅层为主；以深层为主的例外是内侧额叶 area 25/14 和尾内侧 area 13（后者几乎全在 VI 层，部分在 V 层）。作者认为这类深层输入可能主要影响 HPC 向皮层的输出，而不是参与 perforant path 的输入 | ✅（部分全文；扣带和 RSC 的分层细节只有模型摘要，没核实） |
@@ -179,22 +178,20 @@ Gemini 的设计和结果见 `docs/review_gemini/05_stage3_and_ca1_readout_desig
 
 | 文献 | 结论 | 和“只投 V 层”的差别 | 核对 |
 |---|---|---|---|
-| Hisey et al. 2023 | 小鼠 vmPFC（IL 前部和内侧眶区）→ LEC：在 **L2/3 和 L5 都记录到单突触的谷氨酸能电流**；激活这条通路会按环境双向调节恐惧反应的强度 | 功能上浅层也直接接收 PFC 输入；读到的部分没说哪层更强 | ✅（读了方法和前半部分结果） |
+| Hisey et al. 2023 | 小鼠 vmPFC（IL 前部和内侧眶区）→ LEC：在 **L2/3 和 L5 都记录到单突触的谷氨酸能电流**；激活这条通路会按环境双向调节恐惧反应的强度 | 浅层也直接接收输入，不据此给层间强度排序 | ✅（[Fig. 4I–J](https://pmc.ncbi.nlm.nih.gov/articles/PMC10354215/)） |
 | Bunce et al. 2013 | 猕猴 area 32（ACC）→ area 28/35：**浅层 50.7%、深层 49.3%**；posterior OFC 类似（47% / 53%）。浅层主要接触 calretinin 中间神经元（去抑制，作者认为能帮信息进入海马）；深层主要接触 PV 中间神经元（作者认为是门控海马向皮层的输出） | 灵长类里 PFC 同时调控进入海马的输入和海马的输出 | ✅ |
 | Kondo & Witter 2014 | 大鼠 OFC（MO、VO、VLO、LO）→ 海马旁区：上层（I–III）比深层密 | OFC 和 mPFC 的分层相反 | 📄 |
 | Burwell & Amaral 1998；Sesack et al. 1989；Jayachandran et al. 2019 | 嗅周 → EC 主要终止于 II、III 层；PL 的主要投射目标包括嗅周；mPFC → 嗅周是序列记忆提取所必需的 | **间接通路 PFC → 嗅周 → LEC II/III 成立**，这是原设计实际依据的路线 | 📄 |
 | Vertes 2004 | PL 的主要投射目标里有 RE，摘要没有把 EC 列为主要目标 | mPFC → EC 的投射强度不如 mPFC → RE | 📄 |
 | Canto et al. 2008 的告诫 | EC 的线路很难当作“浅层、深层各自独立”来描述：深层经 Vb → II/III 回投浅层 | “输入落在深层”不等于“影响不到进入海马的输入” | ✅ |
 
-### 6.4 结论：怎么表述
+### 6.4 证据的边界
 
-- **写**：大鼠 mPFC（PL、IL、ACC）直接投到 EC 时以第 V 层为主（Jones & Witter 2007；Apergis-Schoute 2006；Witter 2017），经 LEC 层内的 Vb → II/III 投射影响进入 CA1 的输入（Ohara 2018；Kloosterman 2003）。
-- **同时写**：浅层也有直接输入（Hisey 2023；灵长类约一半，Bunce 2013）；还有一条经嗅周进浅层的间接通路（Apergis-Schoute 2006；Burwell & Amaral 1998；Jayachandran 2019）。
-- **不写**：“PFC 不投 LEC II/III”。
+[Canto 等的 Fig. 3](https://pmc.ncbi.nlm.nih.gov/articles/PMC2526269/figure/fig3/) 概括主要终止层。结合大鼠 IL 在 V 层内偏向 Vb 的示踪结果，模型选择经 LEC V 再到浅层的路线。小鼠 vmPFC 对 LEC 浅层也有直接输入，另有经嗅周进入浅层的间接路线。这里只选一条有效通路，保留这些生物学可能性。
 
-### 6.5 最小改法（计算不变；目前没有实施）
+### 6.5 LEC 线索中继（v3.5.1 已实现）
 
-**x_cue 在模型里只用在三处**（`agent-lab/hpcpfc_lab/model/step.py` 的 `_step_fields`，v3.5）：
+[`_step_fields`](../agent-lab/hpcpfc_lab/model/step.py) 中，浅层收到的 `x_cue` 有三种用途。
 
 | 用处 | 代码 | 需要线索到哪里 |
 |---|---|---|
@@ -202,41 +199,23 @@ Gemini 的设计和结果见 `docs/review_gemini/05_stage3_and_ca1_readout_desig
 | 没有观测时作比较目标 | `x = torch.where(seen, x_perc, x_cue)`（代码注释已写 "what EC3 carries"），然后 `x_rec, n = model._apply_cleanup(rd, x, ...)` | CA1 远端树突 |
 | 写门打开时作为写入的内容 | `mem.write(prev_a, x_cue, ...)` | CA1 远端树突 |
 
-PFC 自己不读 x_cue（`R_p` 只读 `x_perc`，`R_r` 只读 `x_rec`）。所以三处用处都要求线索到达 **LEC III → CA1 远端**。改成 PFC → LEC V 以后，问题只是“怎么从 LEC V 到 LEC III”。
+`R_p` 只读 `x_perc`，`R_r` 只读 `x_rec`。线索头本身不会通过这两个读出直接返回 PFC。
 
-**改法**：加一个固定的中继 Vb → III，取恒等。
+```text
+v3.5     PFC → LEC superficial → CA1
+v3.5.1   PFC → LEC V (cue_deep) → I_LEC → LEC superficial (x_cue) → CA1
 
+cue_deep = E.T @ cue
+x_cue = lec_cue_relay(cue_deep)
 ```
-现在：  PFC ──线索──▶ S 浅层 (EC II/III) ──▶ CA1 远端
-改后：  PFC ──线索──▶ LEC V(b) ──Vb→III，固定、恒等──▶ LEC III ──▶ CA1 远端
 
-x_cue^(III) = x_cue^(V) = E^T · cue
-```
-
-| 区域 | 输入 | 输出 |
-|---|---|---|
-| LEC II/III | 嗅周/感觉 → `x_perc`；LEC Vb → 中继过来的线索 | III → CA1 远端（比较目标、写入内容、按内容查）；`R_p` → PFC |
-| LEC V | CA1 → `x_rec`（快突触 W）；**PFC → `x_cue`** | Va → PFC（`R_r`）；Vb → III（只转发线索） |
-
-**中继为什么必须是恒等，不能是随机矩阵**：物体嵌入 E 每个 episode 重抽（`resample_items`）。LEC III 里的线索必须和知觉 `x_perc = E[o]` 用同一套编码，否则按内容查和比较都对不上。如果中继是随机正交矩阵 Q，Q Eᵀ·cue 和存进去的 E[o] 不在同一套编码里，PFC 也没法学着补偿，因为 E 每次都换。所以恒等的含义是：LEC V 和 LEC III 对同一个物体用同一种编码（或者说 Vb → III 的权重已经和物体编码对齐）。**这是一个要写明的假设。**
-
-**时间**：中继在同一步内完成。模型的一步是行为尺度，突触延迟只有毫秒级。
-
-**真要实施时需要改的地方**：
-- 规格第 1.1 节的图；
-- 第 2.10 节 PFC 输出表里线索的去向，从“S 浅层”改成“LEC V（经 Vb → III 到 CA1）”；
-- 第 3 节伪代码注释 `# 2. S, superficial layer`；
-- 代码只需改注释（`model/cortex.py`、`model/__init__.py` 里 "superficial (x_perc, x_cue)"），没有功能改动。
+**为什么选恒等。** 在 `resample_items` 条件下，物体编码每个 episode 重抽。单独旋转线索会破坏它与知觉和已写内容的对齐。恒等是保留现有编码的最简单约定，其他成对编码和解码也可保留对齐。这里把层间传递压缩到同一行为时间步内，未拟合突触延迟。
 
 ### 6.6 改了以后必须写明的三个约定
 
-1. **LEC V 里 `x_rec` 和 `x_cue` 是两个分开的通道**（两群细胞或两个子空间）。如果叠加成一个向量，会出两个问题：
-   - `R_r` 读到的是 x_rec + x_cue，PFC 会读回自己的线索，“想起来的”和“想找的”混在一起；
-   - 中继会把 x_rec 也送回 CA1 当比较目标，失配 n 永远接近 0，变成自己和自己比。
-
-   解剖上，Vb 接收 HPC 输出；PFC 输入落在 Va 还是 Vb 没查到；Canto Fig 3 画的是两者汇聚在同一层。所以“分开”是一个简化。
+1. **LEC V 的 `cue_deep` 和 `x_rec` 分开。** 前者来自 PFC，后者来自 CA1 内容读出。混合后，PFC 可能读到自己的线索，比较目标也可能被回忆污染。IL 和 CA1 轴突都可偏向 Vb，现有证据无法把两个计算通道指定给互斥的细胞群。
 2. **中继只转发线索，不转发 `x_rec`。** 解剖上 Vb → II/III 也会把 HPC 输出送回浅层，形成 EC–HPC 的再进入回路（Kloosterman 2003 📄）。模型不包括这个回路，要写明是简化。它可以留作以后的变体，比如循环检索或回放。
-3. **只在没有观测时，中继过来的线索才作为比较目标**（和现在的 `x = x_perc if obs else x_cue` 一样）。解释：有知觉输入时 LEC III 被知觉占着。
+3. **只在没有观测时，中继过来的线索才作为比较目标**（和现在的 `x = x_perc if obs else x_cue` 一样）。这是比较目标的选择规则，其他线索用途各自遵循原有门控。
 
 ### 6.7 可选的进一步调整（会改变计算或解释；都没有决定）
 
@@ -250,44 +229,41 @@ x_cue^(III) = x_cue^(V) = E^T · cue
 - **C. 中继走到 LEC II 再进 CA3。** 和第 7.2 节第 2 档的“LEC II → CA3 线索回忆”接得上，以后作为变体。
 - **D. 中继加一步延迟。** PFC 得提前一步发线索，会改变训练出来的策略。不建议。
 
-### 6.8 对现有工作的影响
+### 6.8 等价性与适用范围
 
-最小改法（第 6.5–6.6 节）的影响：
-- 不需要重训，现有 checkpoint 都有效；
-- 规格第 8 节的不训练检查 A–K 结果不变；
-- Gemini 的 CA1 出口实验和 raw_s 实验不受影响。
+两个 `nn.Identity` 均无参数、跨步状态或额外噪声。以 v3.5 为对照，分别启用 LEC、MEC 和两者，在冻结的 1,512 题上逐步比较，状态和输出最大绝对差都为 0。另用 126 题对照 v3.5 与 v3.5.1 的损失和裁剪前反向梯度，最大绝对差也为 0。详见[检查记录](../agent-lab/handoffs/2026-12-12_v351_ec_relays.md)。等价来自恒等构造，无法用任务成绩证明层间转发的生物学必要性。
 
 ---
 
-## 7. 建议：EC 分 2×2，以及三档修改（未决定）
+## 7. EC 的 2×2 分工与备选改动
 
-### 7.1 2×2 方案
+### 7.1 v3.5.1 的实际连接
 
-| 区域 | 输入 | 输出 | 模型里的量 |
+| 区域 | 输入 | 输出 | 量与状态 |
 |---|---|---|---|
-| LEC II/III | 感觉（嗅周）、环境 context；LEC Vb → II/III 带来的 PFC 线索 | III → 远端 CA1；II → DG/CA3（可选） | `x_perc`、比较目标 `x`、context c(e) |
-| LEC V | CA1/下托（快突触读回）；PFC（线索） | Va → PFC；Vb → II/III | `x_rec`、`x_cue` 从这里进入 |
-| MEC II/III | 真实移动 | II → CA3；III → 近端 CA1（可选） | `g` |
-| MEC V | CA1/下托（`W_gh`）；PFC（IL/PL → MEC V，Witter 2017；或经 ACC/RSC、RE）⚠️ | Vb → II/III，由 PFC 放行，即跳转 | `g_back` |
-| CA3 | MEC II（LEC II 可选） | CA1 | `h` |
-| CA1 | CA3、LEC III、MEC III（可选）、RE | LEC V（内容）、MEC V（位置）、PFC（直接） | `a`、`â` |
+| LEC II/III | 上游知觉、LEC V 线索 | 向 CA1 提供比较、写入和查询内容，向 PFC 报告知觉 | `x_perc`、`x_cue` |
+| LEC V | PFC 线索、CA1 内容回读 | 只将线索中继给浅层，只将补全后的回忆交给 `R_r` | `cue_deep`、`x_rec`，两路分开 |
+| MEC II/III | 深层候选、原位置、PFC 指令、真实移动 | 更新位置后驱动 CA3 | 唯一跨步 grid `g` |
+| MEC V | CA1 按内容检索出的活动经 `W_gh` 解码、按相位对归一化 | 经 `mec_target_relay` 原样送入浅层 | 临时 `candidate_deep`，无独立轨迹 |
+| CA3 | MEC 浅层 | CA1、位置出口 1 | `h` |
+| CA1 | CA3 与环境增益、LEC 浅层 | LEC V 内容、MEC V 候选位置的输入、PFC 读数 | `a`、`â`、RLS 记忆 |
 
-**跳转的新解释（假设）**：
-- CA1 把“回忆出的位置”经 `W_gh` 放进 MEC V；
-- PFC 的跳转指令决定要不要让它经 Vb → II 写进当前的 grid。
+**MEC 中继的位置。** 第一次归一化得到候选，随后才混合旧位置、再次归一化并选择是否跳转。用默认 `centres` 解码时，计算顺序如下。
 
-这给 Canto 的开放问题（PFC 的深层输入是否调控 HPC 输出的回传）一个具体的计算回答。可检验的预测：抑制 PFC → MEC 深层的输入，应专门损害需要“跳到某个记忆位置”的任务，而不影响顺着走。
+```python
+candidate_deep = mec.jump(W_gh @ a_jump[1:])  # pairwise normalization, single example
+target = mec_target_relay(candidate_deep)
+g_jump = mec.jump((1 - a_jump[0]) * target + a_jump[0] * g_prev)
+g = g_move + cmd[JUMP] * g_jump
+```
 
-### 7.2 三档修改
+空记忆时，候选为零，浅层回退到原位置。真实移动优先，整批都在真实移动时跳过候选计算。PFC 的指令选择发生在中继之后。Vb 向浅层网络的投射提供了解剖依据，具体哪些细胞实施门控、是否由 PFC 直接控制，仍是开放问题。尤其不能从这条模型路径推出 Vb 直接重置 MEC II 星状细胞。
 
-- **第 1 档：重新标注，计算不变。**
-  - S 改名为 LEC，EC 分 2×2；
-  - PFC 线索改进 LEC V（已原则同意）；
-  - 跳转画成 CA1 → MEC V → MEC II，由 PFC 放行；
-  - 出口 1 改从 CA1 出（需要按 Gemini 的实现切换，不是纯标注）；
-  - PFC → CA1 的 context 标成 mPFC → RE → CA1。
+### 7.2 已实施和待研究的改动
+
+- **第 1 档已实施的部分**包括 S 的 LEC 解释、深浅层分工、线索和候选中继。出口 1 改读 CA1、将 context 显式经 RE 传入 CA1 均未纳入 v3.5.1。
 - **第 2 档：写进文档作备选，需要时再实现。**
-  - LEC II → CA3 作为线索回忆通路：真正的对称化，顺带去掉 K^x = V^x 这个弱点，要重跑检查 F；
+  - LEC II → CA3 作为线索回忆通路：可检验加入这条交叉通路的贡献，需重跑检查 F；
   - MEC III → 近端 CA1：基本只是形式上的对称，对现有任务没有作用。
 - **第 3 档：和科学问题相关。**
   - PFC → RE → CA1 和推迟的 splitter / T 迷宫交替任务配对（`decisions.md` 已把 T 迷宫交替和 Ito 2015 对上）；
@@ -309,8 +285,7 @@ x_cue^(III) = x_cue^(V) = E^T · cue
 
 - Jones & Witter 2007 原文的图：IL、PL 各自在 EC 的分层（目前靠同组的两篇综述转述）；和 Witter 2017 “IL/PL 投 LEC V 和 MEC V 密度差不多”的说法是否一致。
 - Kinnavane et al. 2025：mPFC → LEC 的分层（只读过摘要）。
-- Hisey et al. 2023：L2/3 和 L5 哪层输入更强（Fig. 4J，没看到）。
-- PFC 输入落在 V 层的 Va 还是 Vb。
+- 不同物种及 PFC 亚区在 LEC/MEC 浅层、Va、Vb 的相对投射强度。大鼠 IL 有 Vb 偏好的证据，其他来源需分开核实。
 - Vertes 2004 全文里有没有 EC 的分层。
 - Kerr et al. 2007（只核对了题目和出处）；Lavenex & Amaral 2000（模型规格 v1.1 引用，没核对）；Hok 2005（只从 Grieves & Jeffery 转述）。
 - Lee et al. 2020 Fig 3 图注的近端/远端问题：是我们读原文时的判断，写 paper 时再确认一次。

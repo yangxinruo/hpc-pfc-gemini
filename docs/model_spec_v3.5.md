@@ -1,11 +1,8 @@
-# 模型规格 v3.5（完整版）：CA1 的 rate remapping、RLS 写入与物体补全
+# 模型规格 v3.5.1（完整版）｜EC 分层、CA1 的 rate remapping、RLS 写入与物体补全
 
-> **这篇是什么。** v3.5 的自洽实现规格：不读之前任何一篇，也能复现模型、任务和检查。
+> **当前版本（2026-12-12）**　`preset_config("v3.5.1")` 在 v3.5 上增加两个同一步完成的恒等中继。文件沿用原路径，`"v3.5"` 预设继续可用。
 > 内容整理自增量规格 v3.1–v3.5、任务规格 v2.0 / v2.1（Obsidian `hpc-pfc-model/`）和 repo 的 `lab/v3.4-m0` 代码（`fb7a5b8`，v3.4 已实现部分的约定）。
-> **这篇不做新的建模决定**；整理时不得不补的细节标"整理时补"。和增量规格冲突时，以增量规格里用户的决定为准。
->
-> - **状态（2026-11-24）。** v3.5 相对 v3.4 的四处改动和两处跟着变的地方（第 0 节的表）都**没有实现**。其余部分（MEC、CA3、v3.4 的 CA1 位置野层、PFC、任务、脚本控制器、训练代码）
->   在 `lab/v3.4-m0` 里已实现并检查过。
+> v3.5 和 v3.5.1 均已实现。第 4.2 节列出实际预设。第 5–9 节保留 11 月的任务设计、检查计划和当时的待定项，历史实验数值沿用其原参数。解剖依据与简化见 [连接对照](connectivity.md)。
 > - **标注。** **已定**：用户确认过。**agent 定**：Claude 的假设，可以换。**待定**：等用户定。⚠️：凭记忆的文献或没核实的生物学对应。
 > - **数的来源。** 标"repo"的数是在 repo 的 `step()` 上、3 个 seed 量的；标"临时"的来自不进 repo 的 numpy 脚本（单个 landmark，见第 11 节），只当估计。
 
@@ -16,13 +13,13 @@
 模型 = **PFC**（GRU 控制器）+ **海马**（MEC → CA3 → CA1 ↔ EC）。一个 episode 里，海马在 landmark 上一次写入"这里有什么"；查询时 PFC 发指令让海马的指针移动、按内容跳转，读回物体、空白、失配和存在 landmark 上的路线方向，再给出答案。
 
 1. **地址。** MEC 是 5 个模块的连续相位 grid（30 维）。CA3 是规则铺开的位置细胞（1156 个，每个位置约 12 个放电）。HPC 的慢权重全部是构造出来就固定的。
-2. **CA1 带 rate remapping。** 每个 CA3 细胞配 8 个 CA1 细胞（共 9248 个），位置野和 CA3 相同；每个 CA1 细胞对每个环境有一个固定的对数正态增益。换环境时位置野不动、rate 各自变：同一个位置两个环境的 CA1 pattern 余弦约 $e^{-m_e^2}$（$m_e$ = 0.7 时约 0.6）。
+2. **CA1 带 rate remapping。** 每个 CA3 细胞配 8 个 CA1 细胞（共 9248 个），位置野和 CA3 相同。每个 CA1 细胞对每个环境有一个固定的对数正态增益。换环境时位置野不动，rate 各自变。同一个位置两个环境的 CA1 pattern 余弦约 $e^{-m_e^2}$（默认 $m_e$ = 0.5 时约 0.78）。
 3. **内容用伪逆写（在线形式是 RLS）。** CA1 → EC 深层的快突触，始终是"把每个存过的 key 精确送到它的内容"的最小范数线性映射。同一个 landmark 在两个环境存两样东西，读回时互不混入；只在一个环境存过的东西，到相似的环境里还读得到约 $\rho$ 份（沿用）。
 4. **读出以后在本 episode 的物体词表上软补全。** "有没有东西"（空白）按补全之前的强度判断；失配用补全之后的内容算。
-5. **按内容跳转。** CA1 细胞按"存的内容像不像线索"做一次 softmax，取回 landmark 的位置 pattern，经固定的权重回到 MEC。
+5. **按内容跳转。** CA1 默认用带环境先验的反向 RLS 从线索取回位置 pattern，经固定权重得到 MEC 深层的候选位置，再交给浅层处理未命中回退和移动。
 6. **PFC** 每步读 HPC 的读数（看到的物体、读回的物体、空白、失配、进入 / 离开方向、位置读出 $r$），发移动或跳转指令、线索和答案；靠模仿脚本控制器训练。
 7. **任务。** 稀疏 landmark 上的路线任务：6 个基础任务、3 个用位置读出的空间任务、第一个需要 context 的任务（同一块场地两种"颜色"）。
-8. **下一步。** 不训练的检查 v3.5-M0（第 8.1 节），代码从 `lab/v3.4-m0` 切出。
+8. **v3.5.1 的改动。** LEC V → 浅层只转发 PFC 线索，MEC V → 浅层只转发跳转候选。两个接口分别可替换，无参数、无延迟，不复制状态。保留原来的 CA3 位置出口、环境增益和所有学习规则。
 
 **和 v3.4 相比只改了这些**（v3.4 是 v3.5 的一组开关取值，第 4.2 节）。前四行是 v3.5 的四处改动，后两行是跟着变的：
 
@@ -43,31 +40,35 @@
 
 ```mermaid
 flowchart LR
-    T["任务：观测 o_t、真实移动、write 标志、环境编号 e_t、token"] --> S1
-    T --> MEC
-    T -- "e_t" --> CA1
+    T["任务"] -- "观测" --> S1
+    T -- "真实移动优先" --> MEC
+    T -- "环境、write" --> CA1
     T -- "token" --> PFC
     PFC["PFC：GRU，N_z = 128"] -- "指令：移动 / 跳转" --> MEC
-    PFC -- "线索：选一个物体" --> S1
-    MEC["MEC：相位 grid，g，30 维"] -- "W_hg，固定" --> CA3["CA3：位置细胞，h，1156 个"]
+    PFC -- "选择物体，经 E 编码" --> LC["LEC V · 线索 cue_deep"]
+    LC -- "恒等 · 只传线索" --> S1
+    MEC["MEC II/III · 回退与移动，唯一 grid g"] -- "W_hg，固定" --> CA3["CA3：位置细胞，h，1156 个"]
     CA3 -- "每个细胞复制 8 份，乘环境增益" --> CA1["CA1：a，9248 个"]
-    S1["S 浅层（EC II/III）：x_perc、x_cue"] -- "远端：比较目标、写入的内容" --> CA1
-    CA1 -- "W，快，RLS：内容" --> S2["S 深层（EC V）：补全，x_rec"]
-    CA1 -- "W_gh，固定：跳转目标" --> MEC
+    S1["LEC II/III · x_perc、x_cue"] -- "按内容查、比较、写入" --> CA1
+    CA1 -- "W，快，RLS" --> S2["LEC V · 内容补全 x_rec"]
+    CA1 -- "W_gh，逐对归一化" --> MD["MEC V · 候选 candidate_deep"]
+    MD -- "恒等 · 只传候选" --> MEC
     CA1 -- "a_0、n、v_in、v_out" --> PFC
     CA3 -- "出口 1：r = P_r h" --> PFC
-    S1 -- "R_p，秩 32" --> PFC
+    S1 -- "仅 x_perc 经 R_p，秩 32" --> PFC
     S2 -- "R_r，秩 32" --> PFC
 ```
+
+图中的 II/III、V 表示计算分工。LEC V 的线索和回忆是两个独立信号。PFC 在下一步才读到本步的观测和回忆。深浅层中继本身不跨步。
 
 ### 1.2 尺寸
 
 | 模块 | 量 | 维度 |
 | --- | --- | --- |
-| MEC | $g$ | $N_g$ = 30（5 个模块 × 3 个方向 × (cos, sin)） |
+| MEC | 浅层 $g$、深层临时候选 | 各 $N_g$ = 30（5 个模块 × 3 个方向 × (cos, sin)），只保留一个 $g$ |
 | CA3 | $h$ | $N_h$ = 1156 |
 | CA1 | $a$、$\hat a$ | $N_a = R\,N_h$ = 9248 |
-| S | $x_{\text{perc}}$、$x_{\text{cue}}$、$x_{\text{rec}}$ | $N_s$ = 128 |
+| LEC（旧称 S） | $x_{\text{perc}}$、$x_{\text{cue}}$、$x_{\text{rec}}$ | 各 $N_s$ = 128 |
 | 词表 | $E$ | $(V + 3) \times N_s$ = 103 × 128（100 个物体，加 BEGIN、END、FLOOR） |
 | 出口 1 | $r$ | $d_r$ = 16 |
 | PFC | $z$ | $N_z$ = 128 |
@@ -79,10 +80,11 @@ flowchart LR
 | 波矢 $K$、相位偏移 $\varphi^0$ | MEC 内部 | 固定 | 构造；$\varphi^0$ 由 seed 抽 |
 | $W_{hg}$、$\theta$ | MEC → CA3 | 固定 | 构造（第 2.4 节） |
 | 近端权重 1 | CA3 细胞 $i$ → CA1 细胞 $(i, r)$ | 固定 | 构造 |
-| 增益 $\gamma(e)$ | LEC → CA1 | 固定 | 每个（seed，环境编号）抽一次 |
-| $W_{gh}$ | CA1 → 下托 → MEC | 固定 | 第 $(i, r)$ 列是 $g(p_i)$ |
-| $E$ | 物体 → S | 固定 | 随机 ±1/√128；训练时每个 episode 重抽物体行 |
-| $W$、$V^{\text{in}}$、$V^{\text{out}}$ | CA1 → EC 深层（$W$ 同时是 EC3 → CA1 远端）；CA1 → PFC | **快** | RLS 写入；每个 episode 清零 |
+| 增益 $\gamma(e)$ | 环境编号 → CA1（推测可经 LEC） | 固定 | 每个（seed，环境编号）抽一次 |
+| $W_{gh}$ | CA1 → MEC V（下托并入路径） | 固定 | 第 $(i, r)$ 列是 $g(p_i)$ |
+| $I_{\mathrm{LEC}}$、$I_{\mathrm{MEC}}$ | 各自的 V → 浅层 | 恒等 | `nn.Identity`，没有权重矩阵 |
+| $E$ | 物体 → LEC | 固定 | 随机 ±1/√128；训练时每个 episode 重抽物体行 |
+| $W$、$V^{\text{in}}$、$V^{\text{out}}$ | CA1 → LEC V 内容读出、CA1 → PFC 方向读出 | **快** | RLS 写入；每个 episode 清零 |
 | $P_r$ | 出口 1 | 慢，固定 | 岭回归拟合成固定格式 `x32`（第 2.9 节） |
 | GRU、$R_p$、$R_r$、输出头 | PFC 和它的接口 | 慢 | 跨 episode 用 Adam 训练 |
 
@@ -104,15 +106,19 @@ flowchart LR
 - 平面上 60 × 60 的方块，整数格点 $x, y \in \{0, \dots, 59\}$，**不绕回**。
 - 5 种移动：+x、−x、+y、−y、停，单位向量 $v$ = (1, 0)、(−1, 0)、(0, 1)、(0, −1)、(0, 0)。每步最多走 1 格。
 
-### 2.2 感觉层 S（EC）
+### 2.2 LEC 的知觉、线索与回忆
 
 - **词表 $E$。** 103 行：0–99 是物体，100 BEGIN、101 END、102 FLOOR（FLOOR 的类别在答案里表示"没有"）。每个元素独立取 ±1/√128，每行范数为 1；两个物体的余弦约 0 ± 0.09。
   训练时每个 episode 重抽物体的 100 行（`resample_items`），三个记号行固定。
-- $x_{\text{perc}} = E[o_t]$（这一步看到的物体；没有观测时为 0），$x_{\text{cue}} = E^{\top}c_t$（$c_t$ 是 PFC 线索头的 one-hot）。
+- **知觉**直接进入浅层，$x_{\text{perc}} = E[o_t]$，无观测时为 0。上游感觉处理折叠为词表查找。
+- **线索**先进入深层，$q^V_t=E^{\top}c_t$（$c_t$ 是 PFC 线索头的 one-hot），再由 `lec_cue_relay` 送到浅层，$x_{\text{cue}}=I_{\mathrm{LEC}}(q^V_t)$。浅层线索用于按内容查、无观测时的比较和可选的移动前写入。
+- **回忆** $x_{\text{rec}}$ 是 CA1 内容经补全后的深层读出，独立送给 PFC。它不进入中继。恒等映射假设两层的线索编码已对齐，保留与本 episode 知觉和记忆的可比性。
 - **比较目标** $x = x_{\text{perc}}$（有观测时），否则 $x_{\text{cue}}$。
 - 评估时把一个 pattern 解码成物体：$\mathrm{nearest}(x) = \arg\max_j E_j \cdot x$。
 
-### 2.3 MEC：连续相位 grid
+### 2.3 MEC 的连续相位 grid 与深层候选
+
+浅层维护唯一的跨步 grid $g$，负责路径积分和跳转选择。深层只在计算跳转分支时生成临时候选（第 2.8 节）。命令和真实移动均不经过 `mec_target_relay`。
 
 5 个模块，周期 $\lambda_m$ = 16、22.6、32、45.2、64 格（已定 11-13；22.6、45.2 就取这两个小数，不是 $16\sqrt2$、$32\sqrt2$）；每个模块 3 个平面波，方向 $a_k$ = 0°、60°、120°：
 
@@ -164,7 +170,7 @@ $$
 - $e$ 是**环境编号，由任务每一步给**（已定 11-21）。只有一个环境的任务用 $e$ = 0。
 - $z_{ire}$ 按（模型的 seed，环境编号）抽一次，之后固定（agent 定）。随机流（整理时补）：`z[e] = np.random.default_rng([seed, 1, e]).standard_normal((N_h, R))`，展平成 $iR + r$。这样同一个 $e$ 在任何 episode 里得到同一组增益，和 $\varphi^0$、$E$ 的随机流互不干扰。没见过的编号就是一个"全新的房间"。
 - **增益和位置无关**：同一个细胞在一个环境的所有位置上乘同一个数，所以野的位置和形状不变，只有高度变。这就是 rate remapping。$-m_e^2/2$ 让增益的平均为 1。
-- **$m_e$ = 0.7**（已定 11-24 作为参数；最终值跟着第一个 context 任务定，任务规格 v2.1 建议 0.5，**待定**，见第 5.6 节）。一个细胞在两个环境的 rate 之比，典型地差 $e^{m_e\sqrt 2}$ 倍（0.7 时约 2.7 倍）。
+- **$m_e$ 默认 0.5**。一个细胞在两个环境的 rate 之比，典型地差 $e^{m_e\sqrt 2}$ 倍（早期取 0.7 时约 2.7 倍）。
 - 同一个位置两个环境的 $\hat a$ 余弦 $\rho \to e^{-m_e^2}$（细胞多时）：$m_e$ = 0.5 / 0.7 / 1 时约 0.78 / 0.61 / 0.37。
 - **注意**：`context = "gain"` 时，即使只有一个环境（$e$ = 0），位置 pattern 也带着那组增益，形状被扭过（影响跳转的落点，第 2.8 节）。
 - `context = "off"`：所有增益为 1，$R$ 个复制完全相同。按位置读、写都只用 $\hat a$ 的方向和内积，所以这时和 $R$ = 1（v3.4）的读数相同。按内容查只差一点（第 2.8 节末尾）。
@@ -188,7 +194,7 @@ $$
 
 | 突触 | 通路 | 维度 | 存什么 |
 | --- | --- | --- | --- |
-| $W$（第 $(i,r)$ 列 $= K^x_{ir} = V^x_{ir}$） | CA1 → EC 深层；同一组量也是 EC3 → CA1 远端的输入突触 | $128 \times N_a$ | 内容 |
+| $W$ | CA1 → LEC V。仅 `w_columns` 对照直接用这些列匹配线索 | $128 \times N_a$ | 内容 |
 | $V^{\text{in}}$、$V^{\text{out}}$ | CA1 → PFC | $2 \times N_a$ 各一 | 到达这个 landmark 时的方向、离开时的方向 |
 
 每个 episode 开始时全为 0。**一条记忆** = 一对（key $\hat a_m$，目标 $y_m = [x_m;\ v^{\text{in}}_m;\ v^{\text{out}}_m] \in \mathbb R^{132}$），key 是写入时 CA1 的 pattern。
@@ -214,7 +220,7 @@ $$
 | 3. 改写 | $\nu < \tau_\nu$ | 找最像的已存 key $j^* = \arg\max_m \cos(\hat a, \hat a_m)$，把它的 key 换成 $\hat a$、内容换成 $x$，方向的目标不动；按伪逆重算 |
 
 - $P = I - \mathcal K\mathcal K^{+}$ 是到已存 key 张成的空间的正交补上的投影。$\nu \in [0, 1]$ 是 **key 的新颖度**：当前 pattern 有多少不能被已存的 key 解释。
-- $\tau_\nu$ = 0.2（agent 定；任务规格 v2.1 建议 0.1，**待定**）。它要把这些情况分对：
+- $\tau_\nu$ 默认 0.15（早期比较了 0.2 和 0.1）。它要把这些情况分对：
   - 同一个环境、同一个 landmark（跳转后指针偏 0.067 格、位置噪声到 0.5 格）：$\nu$ 约 0.0006–0.04，判成改写 ✓；
   - 相距 1 格：$\nu \approx 1 - 0.935^2 \approx 0.13$，判成同一个 ✓；
   - 同一个 landmark、另一个环境：$\nu = 1 - \rho^2$，$m_e$ = 0.5 / 0.7 / 1 时约 0.39 / 0.63 / 0.86，判成新的 ✓（$m_e$ = 0.5 时个别位点最小约 0.21，离 0.2 太近，这是 v2.1 建议改成 0.1 的原因）。
@@ -322,7 +328,9 @@ $$
 
 ### 2.8 按内容查和跳转
 
-**第一步：哪些细胞存着线索的内容。** 在绑过东西的细胞（$\rho_j = \lVert W[:, j]\rVert > 0$）上做一次带空槽的 softmax，每个细胞的权重再乘它的绑定强度：
+**第一步，浅层 LEC 线索查 CA1。** v3.5 和 v3.5.1 的当前预设都是 `content_query="reverse_rls"`、`content_query_gain="prior"`。以 $x_{\text{cue}}$ 查已存内容，用当前环境增益与各 key 的对齐程度加权反解，重建 CA1 pattern。取正部后，根据正部范数占比和内容回读匹配度计算未命中权重 $a^x_0$，其余权重归一到 $1-a^x_0$。空记忆直接返回 $a^x_0=1$。详见 [`_recall_reverse`](../agent-lab/hpcpfc_lab/model/ca1_rls.py)。
+
+**早期对照 `content_query="w_columns"`。** 在绑过东西的细胞（$\rho_j = \lVert W[:, j]\rVert > 0$）上做一次带空槽的 softmax，每个细胞的权重再乘它的绑定强度：
 
 $$
 d_j = \cos\big(W[:, j],\ x_{\text{cue}}\big),\qquad
@@ -334,15 +342,19 @@ $$
 - 用的就是 $W$ 这组突触（$K^x = V^x$）：改写以后旧物体自然不再匹配，不需要另外处理反向的绑定。
 - **为什么要竞争**：不竞争（直接 $W^{\top}x_{\text{cue}}$）时每条无关的记忆都以物体之间的相似度（±0.09）漏进来，存 64 条时落在 landmark 0.25 格以内的只有约一成（临时）。
 
-**第二步：回 MEC。**
+**第二步，两种查询共用的 MEC 路径。** 以默认的 `jump_decode="centres"` 为例，$N$ 表示每对相位分量分别归一化。
 
 $$
-g_{\text{jump}} = \mathrm{normalize}\Big((1 - a^x_0)\cdot\mathrm{normalize}\big(W_{gh}\,a^x_{1:}\big) + a^x_0\,g_{t-1}\Big),\qquad W_{gh}[:, (i,r)] = g(p_i)
+d^V_t = N(W_{gh}\,a^x_{1:}),\qquad d_t=I_{\mathrm{MEC}}(d^V_t),\qquad
+g_{\text{jump}} = N\big((1-a^x_0)d_t+a^x_0\,g_{t-1}\big).
 $$
 
-- $W_{gh}$ 固定：每个 CA1 细胞投回自己野中心处的 grid 码（就是 $15\,W_{hg}^{\top}$，$R$ 个复制相同）。没找到（$a^x_0 \approx 1$）就留在原地。
+- $W_{gh}[:, (i,r)] = g(p_i)$ 固定。`mec_target_relay` 只处理第一次归一化的结果 $d^V_t$。未命中时向上一位置回退，第二次归一化后再由 JUMP 指令选择（第 2.3 节）。全部为真实移动时跳过候选计算，混合批次逐行覆盖。
 - **落点（repo，v3.4，无增益）**：离 landmark 0.067 格，64 个位点上是同一个偏移 (+0.048, +0.047)，来自野中心格子的 0.25 格平移；所以两个 landmark 之间的相对位移没有误差，偏移也不累积。
-- **带增益以后没量过**（检查 F）：存下的 pattern 被增益扭歪，按野中心回 MEC 会偏。v3.4 的方案 B 临时量过：$m$ = 1 时 $R$ = 16 平均偏 0.21 格、$R$ = 64 偏 0.12 格；$m_e$ = 0.7、$R$ = 8 没量。
+- **早期落点估计**（11 月检查 F 之前）：存下的 pattern 被增益扭歪，按野中心回 MEC 会偏。v3.4 的方案 B 临时量过：$m$ = 1 时 $R$ = 16 平均偏 0.21 格、$R$ = 64 偏 0.12 格；$m_e$ = 0.7、$R$ = 8 没量。
+
+**以下四点是早期 `w_columns` 对照的分析。** 默认反向 RLS 用当前环境先验处理跨环境同物体的歧义，同环境重复内容仍可能引起混合。
+
 - **一个 landmark 存了两个环境时**（RLS），被两条记忆共用的细胞的列是两个物体的有正有负的混合；按"像不像线索"选出来的是偏向那个环境的细胞，位置应该仍然对，没量过（检查 F）。
 - **限制**：同一个内容存在两处（或两个环境）时，取回的是两个位置的混合，不是合法的位置。所以 context 任务里每次跳转的线索都要是只属于一个环境的物体（第 5.6 节）。
 - 梯度：$\beta_x$ = 50 时完全饱和，线索经跳转得到的梯度约为 0。
@@ -355,7 +367,7 @@ $$
 | `jump_decode = "stored_rls"` | grid 码作为同一个 key 的又一个 RLS 目标，跳转精确；但要一次可塑的 CA1 → MEC 突触（v3.4 想去掉的正是它）。**检查 F 不过时的第一备选** |
 | `jump_decode = "gain_corrected"` | $W_{gh}$ 的列除以当前环境的增益；要下游知道增益 |
 | `jump_decode = "stored"` | v3.3 式的一组快突触存 $g$；用来在检查里把"读数变了"和"落点偏了"分开 |
-| `content_query = "reverse_rls"` | EC3 → CA1 远端单独用 RLS 学一组反向突触（Vector-HaSH 的 `Wps`），去掉 $K^x = V^x$；检查 F 不过时先试它 |
+| `content_query = "w_columns"` | 用第 2.8 节早期的按列竞争方法替换当前的反向 RLS |
 | 每个细胞各自过一个门 | 线索干净时和 softmax 相同；softmax 比的是相对大小，线索有损时更好 |
 | 点积 softmax；同样内容的细胞平分 | 落点偏 0.34、0.14 格 |
 | 内容查询里加位置一路（$\lambda > 0$） | "跳到最近的那个"；默认 0 |
@@ -389,7 +401,7 @@ $$
 | 输出 | 形式 | 去向 |
 | --- | --- | --- |
 | 指令 | $W_{\text{cmd}}z$，6 类：+x、−x、+y、−y、停、跳到线索；straight-through one-hot | MEC |
-| 线索 | $\beta_{\text{head}}\,E\,U_c z$（103 类，和本 episode 的 $E$ 绑定）；straight-through one-hot | S 浅层 |
+| 线索 | $\beta_{\text{head}}\,E\,U_c z$（103 类，和本 episode 的 $E$ 绑定）；straight-through one-hot | LEC V 线索通道 → 恒等 → LEC 浅层 |
 | 答案 | $\beta_{\text{head}}\,E\,U_y z$（103 类：物体、BEGIN、END、FLOOR = "没有"）；B1、B3、B4 另加 $W_y z$ 的 28 个 logit，分成 4 组各自做 softmax（第 5.5 节） | 损失 |
 | 写门（默认关） | 2 类，straight-through | CA1（第 2.11 节） |
 
@@ -401,19 +413,19 @@ $$
 
 ### 2.11 写门（默认关，`pfc_write = False`）
 
-- PFC 多一个输出头 $w_t$（不写 / 写，straight-through）。**只在没有观测的步上起作用**；知觉写入仍由任务的 write 标志放行。
+- PFC 多一个输出头 $w_t$（不写 / 写，straight-through）。启用 `pfc_write` 后只允许在既无观测也无真实移动时写入。知觉写入仍由任务的 write 标志放行。
 - $w_t = 1$ 时，把线索选出的 $x_{\text{cue}}$ 用第 2.6.3 节的规则写到 PFC 刚读过的那个 key（上一步的 $\hat a$），写完再移动。不写方向。
-- 靠模仿脚本控制器学；目标是 $n \le 24$ 的 LBA（PFC 是有限控制器，HPC 是 $n$ 格的读写纸带；已定 11-18），一步跨一个 landmark，任务规格还没写。GRU 的这个头还没有实现；`step()` 里这一步已有，只有脚本控制器能给。
+- 靠模仿脚本控制器学；目标是 $n \le 24$ 的 LBA（PFC 是有限控制器，HPC 是 $n$ 格的读写纸带；已定 11-18），一步跨一个 landmark，任务规格还没写。当前 GRU 可通过 `pfc_write=True` 启用写门。
 - **由脚本控制器给写门时，指令集是图灵完备的（有界纸带）**：READ、WRITE、MOVE、读到空白、HALT 都在，纸带的一格是一个 landmark 位点。检查 K（第 8.1 节）用两台小图灵机确认这一点：v3.4 上全对，换成 RLS 以后要重跑。
 
 ---
 
 ## 3. 一个时间步
 
-顺序：PFC 读上一步的读数、发指令 → S 浅层 →（PFC 写）→ 离开方向 → MEC → CA3 → CA1 按位置读 → 知觉写 → 出口 1。
+顺序：PFC 读上一步的读数、发指令 → LEC 知觉与线索中继 →（PFC 写）→ 离开方向 → MEC 候选中继与位置更新 → CA3 → CA1 按位置读 → 知觉写 → 出口 1。
 
 ```python
-# One time step t of v3.5 (batch omitted). Task inputs: obs (item index, -1 = none), move (real move index,
+# One time step t of v3.5.1 (batch omitted). Task inputs: obs (item index, -1 = none), move (real move index,
 # -1 = none; "stay" is a real move with v = 0), write (bool), env (environment id), token.
 # State st: g, h, k (CA1 key), the readouts of step t-1, mem (stored keys and targets), z,
 # new_key (index of the stored key that last step's percept write created, or None).
@@ -423,13 +435,14 @@ def step(st, inp):
     cmd = st_onehot(out.cmd_logits)                        # +x, -x, +y, -y, stay, jump
     cue = st_onehot(out.cue_logits)                        # over the 103 rows of the episode's E
 
-    # 2. S, superficial layer
+    # 2. LEC: independent percept and deep cue. The recall readout is not relayed.
     x_perc = E[obs] if obs >= 0 else zeros(N_S)
-    x_cue = E.T @ cue
+    cue_deep = E.T @ cue
+    x_cue = lec_cue_relay(cue_deep)
 
     mem = st.mem
     # 2b. PFC's write (write gate; off by default): x_cue at the key it has just read, before the move
-    if cfg.pfc_write and st_onehot(out.w_logits)[1] == 1 and obs < 0:
+    if cfg.pfc_write and st_onehot(out.w_logits)[1] == 1 and obs < 0 and move < 0:
         mem, _ = mem.write(k=st.k, x=x_cue, v_in=None)    # no headings
 
     # 2c. departure heading of the memory created by last step's percept write
@@ -441,9 +454,10 @@ def step(st, inp):
         g = mec.shift(st.g, move)                          # rotate each pair by K . v (exact)
     else:
         g_move = mec.move(st.g, cmd[:5])                   # (sum_k p_k) R(sum_k p_k v_k) g
-        a_x = mem.recall(x_cue)                            # softmax over bound cells; a_x[0] = not found
-        g_back = mec.normalize(W_gh @ a_x[1:])             # W_gh[:, (i, r)] = g(p_i), fixed
-        g_jump = mec.normalize((1 - a_x[0]) * g_back + a_x[0] * st.g)
+        a_x = mem.recall(x_cue, mode="reverse_rls", gain=gamma[env])
+        candidate_deep = mec.jump(W_gh @ a_x[1:])          # pairwise normalization
+        target = mec_target_relay(candidate_deep)
+        g_jump = mec.jump((1 - a_x[0]) * target + a_x[0] * st.g)
         g = g_move + cmd[JUMP] * g_jump
 
     # 4. CA3; CA1 = R copies of each CA3 cell times the fixed gains of environment env
@@ -495,11 +509,14 @@ def write(mem, k, x, v_in):
 - 跳转的那一步 CA1 被查两次：先按内容（第 3 步），再按位置（第 5 步）。
 - **PFC alone 的损伤**（`lesion = "pfc_alone"`）：查询期 PFC 读到的 $x_{\text{rec}}$、$r$、$n$、$a_0$、两个方向都置 0，指令不动 MEC。
 
+伪代码展示了跳转分支的完整计算。在无需梯度、没有 JUMP 且未使用松弛指令时，实际实现可以跳过这一分支。
+
 ### 3.1 梯度
 
+- v3.5.1 的两个中继在同一步返回输入，局部雅可比分别为 $I_{128}$ 和 $I_{30}$。没有新参数、随机数或 `detach`。门控、未命中、冻结的出口和原有的 `write_grad=False` 仍可使某些路径的梯度为零或不存在。
 - 读数对位置的梯度走 $\hat x = W\hat a$，$\hat a$ 经固定的增益依赖 $h$，是位置核的导数；在 landmark 正上方为 0（峰顶）。repo（v3.4）：有限差分 = autograd；两个 landmark 之间梯度预测的变化和真走一格方向一致、大小比 0.16–4.0，**但正中间那一格方向相反**（余弦 −0.25）。
 - 补全的 softmax（$\beta_c$ = 50）基本饱和；失配和 $x_{\text{rec}}$ 的梯度主要来自 $b$。
-- 按内容查的梯度约为 0（饱和）。写入默认 detach。
+- 早期按列竞争时，softmax 饱和可使线索梯度接近 0。反向 RLS 下，线索可通过候选位置获得非零梯度。写入默认 detach。
 - 在脚本控制器"读到下一个物体就跳过去对齐"的走法下，答案损失给指令和线索的梯度恰好是 0（repo，v3-M2）：对齐的跳转把指针放回 landmark，落点只由线索决定。
 
 ---
@@ -518,9 +535,9 @@ def write(mem, k, x, v_in):
 | $N_h$ | 1156（由上一行算出） | — | |
 | context | `"gain"` | `context`：`"off"` / `"gain"` / `"paths"` | 已定 11-24 |
 | 每个 CA3 细胞配几个 CA1 细胞 $R$ | 8 | `ca1_copies` | 已定 11-24 |
-| 环境差别 $m_e$ | 0.7 | `context_gain_sd` | 已定作参数；**待定**（v2.1 建议 0.5） |
+| 环境差别 $m_e$ | 0.5 | `context_gain_sd` | v3.5 与 v3.5.1 |
 | 写入 | `"rls"` | `field_write`：`"delta"` / `"rls"` | 已定 11-24 |
-| 新颖度门槛 $\tau_\nu$ | 0.2 | `rls_novelty_tau` | agent 定；**待定**（v2.1 建议 0.1） |
+| 新颖度门槛 $\tau_\nu$ | 0.15 | `rls_novelty_tau` | v3.5 与 v3.5.1 |
 | 岭正则 $\lambda$ | 1e-10 | `rls_ridge` | agent 定（整理时从 1e-6 改，第 2.6.5 节） |
 | 写入跳过的门槛 | 1e-6 | `field_skip_eps` | agent 定 |
 | $\beta_h$、$\tau_h$ | 16、0.5 | `slot_beta_h`、`slot_tau_h` | agent 定（存东西的位置至少隔 8 格） |
@@ -528,9 +545,10 @@ def write(mem, k, x, v_in):
 | 读出的函数 | logistic | `field_readout`：`"logistic"` / `"divisive"` / `"raw"` | |
 | 补全 | context 开时 `"soft"`，关时 `"off"` | `item_cleanup`：`"off"` / `"soft"` / `"argmax"` | 已定 11-24 |
 | $\beta_c$ | 50 | `cleanup_beta` | agent 定 |
-| 严格空白信号 | 关 | `blank_strict`（建议的名字） | **待定**（v2.1） |
+| 严格空白信号 | 关 | `blank_strict` | 按任务启用 |
 | 回 MEC | `"centres"` | `jump_decode`：`"centres"` / `"stored"` / `"stored_rls"` / `"gain_corrected"` | |
-| 按内容查用哪组突触 | $W$ 的列 | `content_query`：`"w_columns"` / `"reverse_rls"` | agent 定 |
+| 内容查询与环境先验 | `"reverse_rls"`、`"prior"`、30 | `content_query`、`content_query_gain`、`content_query_gain_beta` | v3.5 与 v3.5.1 |
+| LEC 线索、MEC 候选中继 | 均开 | `lec_cue_relay`、`mec_target_relay` | 仅 v3.5.1 预设开启 |
 | 出口 1 读哪里 | CA3 的 $h$ | `exit1_source`：`"ca3"` / `"ca1"` | agent 定 |
 | 出口 1 的 $P_r$ | `x32` | （run 里的 `exit1_x32.pt`） | 已定 11-16 / 11-18 |
 | 方向 | 存在 landmark 上 | `heading = "landmark"` | 已定 11-13 |
@@ -547,7 +565,8 @@ def write(mem, k, x, v_in):
 ### 4.2 预设和开关
 
 - **`"v3.4"`**：`mec = "phasor"`、`memory = "fields"`、`ca3_code = "lattice"`、`phasor_periods = (16, 22.6, 32, 45.2, 64)`，其余同 repo 的字段默认（context 关、`ca1_copies = 1`、`field_write = "delta"`、补全关）。
-- **`"v3.5"`** = `"v3.4"` + `context = "gain"`、`ca1_copies = 8`、`context_gain_sd = 0.7`、`field_write = "rls"`、`item_cleanup = "soft"`、`exit1_source = "ca3"`。
+- **`"v3.5"`** = `"v3.4"` + `context = "gain"`、`ca1_copies = 8`、`context_gain_sd = 0.5`、`field_write = "rls"`、`rls_novelty_tau = 0.15`、`content_query = "reverse_rls"`、`content_query_gain = "prior"`、`item_cleanup = "soft"`、`exit1_source = "ca3"`。
+- **`"v3.5.1"`** = `"v3.5"` + `lec_cue_relay=True`、`mec_target_relay=True`。两项只适用于 `memory="fields"`，分别关闭即可做单因素对照。旧配置保留原来的预设，旧 checkpoint 可严格加载。用 JSON 选择新模型时设置 `"preset": "v3.5.1"`。
 - 一次只改一个变量：四处改动都能单独打开。`context = "off"` 且 `item_cleanup = "off"` 时，v3.5 的读数和 v3.4 相同（只有跳转后改写的那几步差到 1e-3，见检查 A）。
 - 更早的版本（v3.3 槽层：`memory = "slots"`）仍是预设，逐位不变。
 
@@ -712,6 +731,7 @@ $$
 
 | 去掉或换掉 | 预期的失败 | 构造使然还是要量 |
 | --- | --- | --- |
+| 绕过任一或两个恒等中继 | 预期完全等价。另将线索错位或以旧位置替换候选，脚本中的命中应受损 | 等价由构造保证，扰动用于检验接线 |
 | HPC（PFC alone：查询期读数置 0、指令不动指针，只训练答案） | repo（v3.3）：回放类在 $L$ = 4 是 0.01 / 0.27 / 0.65（GRU 128 / 256 / 512），$L \ge 8$ 是 0 | 要量（context 任务上重做） |
 | PFC（HPC alone：不读规则的固定驱动） | 只能做 B0；拐弯处没人发指令 | 构造使然 |
 | 增益（`context = "off"`，即 v3.4 的 CA1） | 同一个 landmark 只能存一样东西：后写的环境覆盖先写的 | 构造使然 |
@@ -806,6 +826,7 @@ $$
 | v3.3 | grid 周期 ×2（野半径 4）；稀疏的 landmark（β_h 16、τ_h 0.5）；路线方向存在 landmark 上；任务规格 v2.0 | 11-13 |
 | v3.4 | CA1 一一复制 CA3 的位置野，一批细胞一起绑定（误差 × 活动）；按内容查用 softmax；context 一路（`"paths"`）和写门写进规格，默认关 | 11-21 / 22 |
 | **v3.5** | CA1 ×8、环境增益（rate remapping）；RLS 写入；物体补全；出口 1 读 CA3 | 11-24 |
+| **v3.5.1** | LEC V 线索与 MEC V 跳转候选各经一个同一步恒等中继送到浅层，计算与 v3.5 等价 | 12-12 |
 
 ### 10.1 整理时补或改的地方（agent 定，请用户过目）
 
@@ -825,6 +846,7 @@ $$
 
 ## 11. 来源和文件
 
+- **v3.5.1**　[预设](../agent-lab/hpcpfc_lab/model/config.py) · [`_step_fields`](../agent-lab/hpcpfc_lab/model/step.py) · [中继与梯度测试](../agent-lab/tests/test_v35_step.py) · [逐步回放与反向检查](../agent-lab/handoffs/2026-12-12_v351_ec_relays.md)
 - **规格笔记**（Obsidian `01_Research/Active_Projects/hpc-pfc-model/`）：模型规格 v3.1、v3.2、v3.3、v3.4、v3.5（增量版）；任务规格 v2.0、v2.1；附篇"模型规格 v3.0 附"。
 - **代码起点**：repo 的 branch `lab/v3.4-m0`（`fb7a5b8`）：`agent-lab/hpcpfc_lab/model/`（`mec_phasor.py`、`ca3.py`、`ca1_fields.py`、`cortex.py`、`pfc.py`、`step.py`、`config.py`、`build.py`）、`tasks/route*.py`（环境、脚本控制器、训练），handoff `agent-lab/handoffs/2026-11-22_v34-m0-ca1-fields.md`。
 - **临时检查**（不在 repo 里）：
@@ -843,19 +865,20 @@ $$
 | $g$、$K$、$\varphi^0$、$\lambda_m$ | MEC 状态（15 对 cos / sin）、波矢、相位偏移、周期 | 30 维；16–64 格 |
 | $k(d)$ | grid 码的核：相隔 $d$ 的两个位置的 $g$ 余弦 | $k(4, 0)$ = 0.722 |
 | $p_i$、$W_{hg}$、$\theta$、$h$ | CA3 野中心、MEC → CA3 权重、阈值、CA3 活动 | 34 × 34；$g(p_i)/15$；0.72；1156 维 |
-| $R$、$e$、$\gamma_{ir}(e)$、$z_{ire}$、$m_e$ | 每个 CA3 细胞的 CA1 复制数、环境编号、增益、它的随机数、增益对数的标准差 | 8；任务给；—；—；0.7 |
+| $R$、$e$、$\gamma_{ir}(e)$、$z_{ire}$、$m_e$ | 每个 CA3 细胞的 CA1 复制数、环境编号、增益、它的随机数、增益对数的标准差 | 8；任务给；—；—；0.5 |
 | $a$、$\hat a$ | CA1 活动 $h \otimes \gamma$ 和它的单位向量（位置的 key） | 9248 维 |
 | $\rho$ | 同一位置两个环境的 key 的余弦 | ≈ $e^{-m_e^2}$ |
-| $W$、$V^{\text{in}}$、$V^{\text{out}}$ | 内容突触（$K^x = V^x$）、进入 / 离开方向突触 | 每个 episode 清零 |
-| $\mathcal K$、$Y$、$X$、$G$、$\lambda$ | 存下的 key、目标、内容目标、Gram 矩阵 $\mathcal K^{\top}\mathcal K + \lambda I$、岭正则 | $\lambda$ = 1e-6 |
-| $P$、$\nu$、$u$、$\tau_\nu$ | 到已存 key 的正交补的投影、新颖度 $\hat a^{\top}P\hat a$、写入时突触前那一项、新颖度门槛 | $\tau_\nu$ = 0.2 |
+| $W$、$V^{\text{in}}$、$V^{\text{out}}$ | 内容读出突触、进入 / 离开方向突触 | 每个 episode 清零 |
+| $\mathcal K$、$Y$、$X$、$G$、$\lambda$ | 存下的 key、目标、内容目标、Gram 矩阵 $\mathcal K^{\top}\mathcal K + \lambda I$、岭正则 | $\lambda$ = 1e-10 |
+| $P$、$\nu$、$u$、$\tau_\nu$ | 到已存 key 的正交补的投影、新颖度 $\hat a^{\top}P\hat a$、写入时突触前那一项、新颖度门槛 | $\tau_\nu$ = 0.15 |
 | $\hat x$、$s$、$b$ | 原始读出、它的强度、过阈值以后"有东西"的程度 | |
 | $\beta_h$、$\tau_h$ | 按位置读的增益和阈值 | 16、0.5 |
 | $q$、$\tilde x$、$\beta_c$ | 补全时在词表上的权重、补全以后的内容、补全的锐度 | 50 |
 | $x_{\text{rec}}$、$a_0$、$n$、$v_{\text{in}}$、$v_{\text{out}}$ | 给 PFC 的读数：读回的内容、空白、失配、两个方向 | |
-| $a_0^{\text{strict}}$ | 严格的空白信号 | 待定 |
+| $a_0^{\text{strict}}$ | 严格的空白信号 | 默认关闭 |
 | $a^x$、$a^x_0$、$\rho_j$、$\beta_x$、$\tau_x$ | 按内容查的权重、"没找到"、细胞的绑定强度 $\lVert W[:, j]\rVert$、增益、空槽得分 | 50、0.5 |
-| $W_{gh}$ | CA1 → MEC 的固定权重，第 $(i, r)$ 列 $g(p_i)$ | |
+| $q^V_t$、$d^V_t$ | LEC 深层线索、MEC 深层候选 | 128、30 维 |
+| $W_{gh}$ | CA1 → MEC V 的固定权重，第 $(i, r)$ 列 $g(p_i)$ | |
 | $r$、$P_r$ | 出口 1 和它的固定权重 | 16 维；`x32` |
 | $E$、$x_{\text{perc}}$、$x_{\text{cue}}$ | 词表、看到的物体、PFC 选的线索 | 103 × 128 |
-| $z$、$R_p$、$R_r$ | PFC 的 GRU 状态、读 S 浅层 / 深层的低秩映射 | 128；秩 32 |
+| $z$、$R_p$、$R_r$ | PFC 的 GRU 状态、读 LEC 知觉 / 回忆的低秩映射 | 128；秩 32 |
