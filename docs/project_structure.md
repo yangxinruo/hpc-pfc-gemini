@@ -28,6 +28,7 @@ hpc_pfc/
 │   ├── project_structure.md  本文件
 │   ├── PLAN.md               当前的科学计划和阶段（执行用）
 │   ├── decisions.md          决策记录
+│   ├── connectivity.md       模型连接的解剖对照与建议（每条连接的文献依据和状态）
 │   └── external.md           用到的第三方模型
 ├── core/                     用户自己写的代码
 ├── shared/                   task 生成器 + 评估指标（core 和 agent-lab 共用）
